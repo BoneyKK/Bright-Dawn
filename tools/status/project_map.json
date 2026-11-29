@@ -420,7 +420,7 @@
     {
       "part": "CI and releases",
       "status": "done",
-      "now": "Every change is built and tested on Linux and Windows; green changes on main become a pre-release. Its description gives the state first, then the big changes since the last one. Issue forms for bugs, a stuck game or wrong graphics, and wishes."
+      "now": "Every change is built and tested on Linux and Windows; a pre-release is made from main only when the owner asks for one (Actions, CI, Run workflow), after all checks pass. Its description gives the state first, then the big changes since the last one. Issue forms for bugs, a stuck game or wrong graphics, and wishes."
     }
   ],
   "next": [

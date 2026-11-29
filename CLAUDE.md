@@ -24,6 +24,15 @@ and make the map: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#code-map-graphify).
   `add` command or a model backend for it: the map must hold only the
   repository's own files.
 
+## Releases
+
+- Make a release only when the owner asks for one. A push or merge to
+  `main` is checked by CI but never released.
+- To release: run the CI workflow on `main` by hand (`workflow_dispatch`,
+  for example with the GitHub tools' workflow run trigger), wait for the
+  run, check that its release job passed, and give the owner the link to the
+  new release. If a check fails, nothing is published: report it.
+
 ## Issues
 
 - Work on an issue only when the owner chose it.

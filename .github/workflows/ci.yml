@@ -2,9 +2,14 @@ name: CI
 
 on:
   # Branches only: the tags are made by the release job, after the checks.
+  # A push (to main too) is checked, never released.
   push:
     branches: ['**']
   pull_request:
+  # A release is made only when the owner asks for one: Actions, CI, "Run
+  # workflow" on main (or the API's workflow dispatch). That run checks
+  # main as a push does, and the release job then publishes what it built.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,12 +49,15 @@ jobs:
           libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev
           libwayland-dev libxkbcommon-dev wayland-protocols libegl-dev libgl-dev libdrm-dev libgbm-dev
           libudev-dev libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdecor-0-dev mesa-vulkan-drivers
-      # Builds from main are published, so they carry their release label;
-      # the release job below derives the tag from the same run number.
+      # A release run (asked for, on main) is published, so its build carries
+      # its release label; the release job below derives the tag from the
+      # same run number. Every other build is a dev build.
       - name: Configure
         run: |
           build_id=dev
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then build_id="pre.$GITHUB_RUN_NUMBER"; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            build_id="pre.$GITHUB_RUN_NUMBER"
+          fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBD_STATIC_RUNTIME=ON \
             -DBD_BUILD_ID="$build_id" -DBD_COMMIT="${GITHUB_SHA::7}"
       - name: Build
@@ -136,8 +144,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   # The description of the pre-release: the state, the changes since the
-  # last pre-release, then how to start. Made on every push, so a branch's
-  # run shows (in its summary) what main's release would say.
+  # last pre-release, then how to start. Made on every run, so each run
+  # shows (in its summary) what a release made from it would say.
   notes:
     runs-on: ubuntu-24.04
     steps:
@@ -171,10 +179,11 @@ jobs:
           path: release-notes.md
           if-no-files-found: error
 
-  # Every push to main that passes the jobs above is published as a
-  # pre-release. Packages contain the tools only: no ROM and no game data.
+  # A release run (workflow_dispatch on main, when the owner asks for one)
+  # that passes the jobs above is published as a pre-release. Pushes are
+  # never published. Packages contain the tools only: no ROM and no game data.
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [build, sanitizers, clang, notes]
     runs-on: ubuntu-24.04
     permissions:

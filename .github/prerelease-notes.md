@@ -1,7 +1,7 @@
 ## Download and start
 
-Automated pre-release, built from `main` after all checks passed. No ROM and
-no game data are included.
+Pre-release, built from `main` when a release was asked for, after all
+checks passed. No ROM and no game data are included.
 
 - `bright-dawn-windows-x86_64.zip`: Windows, 64-bit
 - `bright-dawn-linux-x86_64.tar.gz`: Linux, 64-bit (needs X11 or Wayland)

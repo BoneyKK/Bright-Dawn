@@ -6,9 +6,14 @@ Players do not need any of this: they download a pre-release (see the
 
 ## Pre-built packages
 
-Every change that reaches `main` with all checks passing is published
-automatically as a pre-release on the repository's Releases page, for Windows
-and Linux (64-bit). A package holds what a player needs and nothing else:
+Every change is built and checked, but nothing is published by a push, not
+even to `main`. A pre-release is made only when the owner asks for one: on
+GitHub, *Actions*, *CI*, *Run workflow* on `main` (a `workflow_dispatch`
+run). That run builds and checks `main` as a push does; if every check
+passes, its release job publishes the packages it built on the repository's
+Releases page, for Windows and Linux (64-bit), tagged `vX.Y.Z-pre.N` with the
+run's number. A run asked for on another branch is checked, not published.
+Builds that are not published say `dev` in their version. A package holds what a player needs and nothing else:
 `bright-dawn`, this project's licence, the licences of the third-party code
 built into it (`licenses/`), and `builder/`, with which the launcher builds
 the game library (see below): the translator and the few headers the
@@ -22,7 +27,9 @@ start (`.github/prerelease-notes.md`). `tools/release/release_notes.py` writes
 it from the commits since the last pre-release's tag: each `Release-Note:`
 trailer of a commit is one entry, a commit without one is listed by its
 subject, and one with `Release-Note: none` is left out. Every run of the
-checks shows the description that `main` would get in its summary.
+checks shows in its summary the description a release made from it would
+get; the changes listed are those since the last pre-release, however many
+pushes to `main` there were in between.
 
 ## Using bright-dawn
 
