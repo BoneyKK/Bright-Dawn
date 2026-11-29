@@ -138,6 +138,9 @@ class Launcher {
   // A setting that is on or off, in either look; its buttons lined up with
   // those of the page's other switches, `columns`.
   void draw_toggle(std::string_view key, std::initializer_list<std::string_view> columns);
+  // A choice of the Debug page, as draw_toggle() draws a switch: a button
+  // for each value.
+  void draw_choice(std::string_view key, std::initializer_list<std::string_view> columns);
 
   // Pieces of the pages, in either look.
   void heading(const char* text) const;

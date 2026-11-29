@@ -255,6 +255,34 @@ brackets) and work only while their setting is on.
   timed too.
 - *GPU workarounds* (on by default): see the known GPU issues below. Off,
   none is applied, to check whether one is still needed.
+- *Dump assets* (`debug.dump_assets`: off, textures, sounds or both;
+  `--dump-assets WHAT`): writes what the game uses, as it is first used, to
+  `dumps` in the user data folder (`src/debug/asset_dump.h`; *Open the dump
+  folder* opens it). The files are made from the player's ROM: they stay on
+  their computer and never go in the repository or an issue.
+  - `textures/<hash>_<w>x<h>.png`: each 3D texture as the polygon renderer
+    decodes it for a scene, with its alpha (PNG by stb_image_write,
+    `third_party/stb`). With the processor drawing 3D, a scene is made of
+    each frame as well, only for its textures.
+  - `sounds/<hash>_<rate>hz.ogg`: each sampled sound a sequence's note
+    plays, decoded from main memory (8-bit, 16-bit or ADPCM; `src/nds/wave.h`)
+    at its own rate, with its loop in `LOOPSTART` and `LOOPLENGTH`. A rate
+    below 8,000 is held to a whole multiple of it, for the encoder.
+  - `music/<name>.ogg`: each sequence (music, and sound effects that are
+    sequences), recorded from the sound hardware's channels its notes are on
+    (`SoundHardware::on_channels`), as heard (full precision, with the chosen
+    interpolation), at 32,728 samples a second, from its start until it
+    stops, at most 5 minutes; silence at either end is cut. It is named as
+    in the sound archive, the name a replacement file takes. A sequence
+    whose music is replaced plays silently and is not recorded: switch
+    *Replacement music* off to dump it. Sounds the main program plays on
+    channels of its own, outside sequences, are not recorded.
+  Ogg Vorbis files are encoded (quality 0.6) by libogg 1.3.5 and libvorbis
+  1.3.7, which the build downloads like SDL (pinned, SHA-256 checked) and
+  compiles from their sources (`bd_vorbis_encoder`). A thread of its own
+  writes the files, so the game does not wait for the encoders; a file that
+  is there already is not written again. Off, the hooks are not set and
+  nothing changes.
 
 The overlay, the capture hotkey and the report time the frame as the frame
 log does: with one of them on, the frame waits for the swapchain before it
@@ -618,7 +646,7 @@ src/nds        The console around the processor: memory, registers, interrupts, 
 src/gfx        Where the screens go in a window; their pixels for the window system
 src/input      Bindings of keys and controller buttons, scripted input
 src/ui         Bright Dawn's settings, described; following the game builder
-src/debug      The frame log, the frame stepper, the performance report and the known GPU issues
+src/debug      The frame log, the frame stepper, the performance report, the known GPU issues and the asset dump
 src/app        bright-dawn: the window (SDL 3), launcher, settings book, game screen
 tools/gamebuilder  Builds bright-dawn-game from the user's ROM
 tools/translator   Machine code to C++

@@ -220,6 +220,11 @@ std::vector<SettingDef> game_setting_definitions() {
                         "Applies the workarounds for the graphics card and driver in use where they are known "
                         "to have a problem. Switch off to check whether they are still needed.",
                         true));
+  defs.push_back(choice(key::kDumpAssets, "", "Dump assets",
+                        "Writes the game's 3D textures (PNG), sounds and music (Ogg Vorbis) to the dumps folder "
+                        "as they are first used, from the next start of the game. For you only.",
+                        {{"off", "Off"}, {"textures", "Textures"}, {"sounds", "Sounds"}, {"both", "Both"}},
+                        "off"));
   // The bindings: not in a chapter of their own, as the Controls page draws
   // them; their defaults are input's.
   const auto bound_by_default = [](const Control& c, bool keyboard) {

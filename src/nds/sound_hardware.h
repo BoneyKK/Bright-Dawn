@@ -151,6 +151,13 @@ class SoundHardware : public Timeline::Source {
 
   // Called with every output sample, in order.
   std::function<void(Output)> on_output;
+  // Each channel's part of one output sample, left and right, at the scale
+  // of Output's fine levels (before the output choice; always at full
+  // precision, as Interpolation says); 0 for a channel not playing.
+  using ChannelLevels = std::array<std::array<float, 2>, kChannels>;
+  // Called with every output sample, in order, when set (the asset dump's
+  // recording of music, which takes a sequence's channels).
+  std::function<void(const ChannelLevels&)> on_channels;
   // Called when a capture unit has written to memory: address, bytes.
   std::function<void(std::uint32_t, std::size_t)> on_memory_written;
 

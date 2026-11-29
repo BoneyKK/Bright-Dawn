@@ -62,6 +62,7 @@ inline constexpr std::string_view kFrameOverlay = "debug.frame_overlay";
 inline constexpr std::string_view kCaptureHotkey = "debug.capture_hotkey";
 inline constexpr std::string_view kPerfReport = "debug.perf_report";
 inline constexpr std::string_view kGpuWorkarounds = "debug.gpu_workarounds";
+inline constexpr std::string_view kDumpAssets = "debug.dump_assets";
 }  // namespace key
 
 std::vector<platform::SettingDef> game_setting_definitions();

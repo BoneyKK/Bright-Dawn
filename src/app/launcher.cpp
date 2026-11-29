@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "core/version.h"
+#include "debug/asset_dump.h"
 #include "game_library_host.h"
 #include "imgui.h"
 #include "platform/paths.h"
@@ -1101,8 +1102,54 @@ void Launcher::draw_toggle(std::string_view key, std::initializer_list<std::stri
   ImGui::PopID();
 }
 
+void Launcher::draw_choice(std::string_view key, std::initializer_list<std::string_view> columns) {
+  const platform::SettingDef* def = app_.settings.find(key);
+  if (def == nullptr) return;
+  ImGui::PushID(def->key.c_str());
+  const std::string value = app_.settings.value(key);
+  std::string chosen = value;
+  if (look() != nullptr) {
+    ImGui::AlignTextToFramePadding();
+    menu::label(look(), def->label.c_str());
+    explain(def->help.c_str());
+    ImGui::PushFont(app_.gui.outlined_font(), 0.0f);
+    float widest = 0.0f;
+    for (std::string_view k : columns) {
+      if (const platform::SettingDef* d = app_.settings.find(k)) widest = std::max(widest, ImGui::CalcTextSize(d->label.c_str()).x);
+    }
+    ImGui::PopFont();
+    const float column = std::max(ImGui::GetFontSize() * 9, ImGui::GetCursorStartPos().x + widest + ImGui::GetStyle().ItemSpacing.x * 2);
+    ImGui::SameLine(column);
+    // The buttons in a row, going on under the first where the page ends.
+    const float right = ImGui::GetWindowContentRegionMax().x;
+    bool first = true;
+    for (const platform::SettingChoice& c : def->choices) {
+      if (!first) {
+        const float width = ImGui::CalcTextSize(c.label.c_str()).x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SameLine();
+        if (ImGui::GetCursorPosX() + width > right) {
+          ImGui::NewLine();
+          ImGui::SetCursorPosX(column);
+        }
+      }
+      first = false;
+      if (menu::choice_button(look(), c.label.c_str(), value == c.value)) chosen = c.value;
+      explain(def->help.c_str());
+    }
+  } else {
+    ImGui::TextUnformatted(def->label.c_str());
+    for (const platform::SettingChoice& c : def->choices) {
+      ImGui::SameLine();
+      if (ImGui::RadioButton(c.label.c_str(), value == c.value)) chosen = c.value;
+    }
+    note(def->help);
+  }
+  if (chosen != value) app_.set_setting(key, chosen);
+  ImGui::PopID();
+}
+
 void Launcher::draw_debug() {
-  const std::initializer_list<std::string_view> all = {ui::key::kFrameLog, ui::key::kFrameLogSync, ui::key::kProcessor2D, ui::key::kPauseStep, ui::key::kFrameOverlay, ui::key::kCaptureHotkey, ui::key::kPerfReport, ui::key::kGpuWorkarounds};
+  const std::initializer_list<std::string_view> all = {ui::key::kFrameLog, ui::key::kFrameLogSync, ui::key::kProcessor2D, ui::key::kPauseStep, ui::key::kFrameOverlay, ui::key::kCaptureHotkey, ui::key::kPerfReport, ui::key::kGpuWorkarounds, ui::key::kDumpAssets};
   heading("Debug");
   note("The frame log writes what each frame of the game costs, part by part, a line a frame; at its end, the "
        "average and the 95th percentile of each part. It starts with the game, the next time the game starts.");
@@ -1122,6 +1169,19 @@ void Launcher::draw_debug() {
   draw_toggle(ui::key::kPerfReport, all);
   ImGui::Spacing();
   draw_toggle(ui::key::kGpuWorkarounds, all);
+  ImGui::Spacing();
+  draw_choice(ui::key::kDumpAssets, all);
+  const std::filesystem::path dumps = debug::dump_folder(app_.user_data);
+  if (!dumps.empty()) {
+    ImGui::TextWrapped("The dumps: %s", utf8(dumps).c_str());
+    if (button("Open the dump folder")) {
+      std::error_code made;
+      std::filesystem::create_directories(dumps, made);
+      open_folder(dumps);
+    }
+    explain("Open the folder the dumped textures (textures), sounds (sounds) and music (music) are written to. "
+            "They are made from your ROM: keep them to yourself, and do not attach them to an issue.");
+  }
   ImGui::Spacing();
   const std::filesystem::path file = frame_log_path();
   ImGui::TextWrapped("The frame log: %s", utf8(file).c_str());

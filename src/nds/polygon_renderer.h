@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -163,6 +164,12 @@ class PolygonRenderer {
   // contents were not seen before.
   // `wide`: `frame` is the geometry engine's wide frame (HardwareScene::wide).
   const HardwareScene& build_scene(const GeometryEngine::Frame& frame, const VideoMemory& video, bool wide = false);
+  // Called with each texture build_scene() decodes, the first time its
+  // contents are seen (and again if it was let go of): its size and its
+  // texels (red in the low byte, then green, blue, alpha), for the asset
+  // dump. While it is set, the display makes a scene of every frame drawn
+  // by the processor too, for its textures (nds/display.cpp).
+  std::function<void(int width, int height, const std::vector<std::uint32_t>& rgba)> on_new_texture;
   const HardwareScene& scene() const { return scene_; }
 
   // State, for tests and reports.

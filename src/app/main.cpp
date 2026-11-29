@@ -135,6 +135,9 @@ constexpr const char* kUsage =
     "                        pass, so that the log has each pass's real time\n"
     "  --processor-2d        draw the 2D pictures with the processor, not the\n"
     "                        graphics hardware (to compare the two)\n"
+    "  --dump-assets WHAT    write the game's 3D textures (PNG), sounds and music\n"
+    "                        (Ogg Vorbis) to the dumps folder in the user data\n"
+    "                        directory as they are used: off, textures, sounds or both\n"
     "\n"
     "Other options:\n"
     "  --no-settings         use the default settings, and do not keep any changes\n"
@@ -810,6 +813,8 @@ int main(int argc, char** argv) {
       cl.overrides.emplace_back(ui::key::kSoundQuality, argv[++i]);
     } else if (arg == "--interpolation" && has_value) {
       cl.overrides.emplace_back(ui::key::kInterpolation, argv[++i]);
+    } else if (arg == "--dump-assets" && has_value) {
+      cl.overrides.emplace_back(ui::key::kDumpAssets, argv[++i]);
     } else if (arg == "--no-music-pack") {
       cl.overrides.emplace_back(ui::key::kReplaceMusic, "off");
     } else if (arg == "--log-level" && has_value) {

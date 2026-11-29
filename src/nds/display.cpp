@@ -169,6 +169,9 @@ void Display::line_begins(unsigned line) {
       have_3d_ = true;
       ++statistics_.pictures_3d;
       main_.set_3d_picture(&renderer_.image());
+      // The asset dump wants the frame's textures, which only a scene
+      // decodes.
+      if (renderer_.on_new_texture) renderer_.build_scene(geometry_.finished(), video_);
     }
   }
   {

@@ -96,6 +96,13 @@ class SequencePlayer {
   // replaced). A silent sequence runs as any other, note for note; only the
   // volume written for its channels is 0.
   std::function<bool(unsigned player, std::uint32_t starts, std::uint32_t data)> on_prepare;
+  // Called as a note of a sampled instrument begins, with where the wave's
+  // info is (nds/wave.h), for the asset dump.
+  std::function<void(std::uint32_t wave)> on_wave;
+  // The player whose note channel `channel` plays, or -1.
+  int channel_player(unsigned channel) const {
+    return channels_[channel].in_use ? channels_[channel].player : -1;
+  }
   // Makes a player's sequence silent, or heard again, from its next beat.
   void set_silent(unsigned player, bool silent);
   bool silent(unsigned player) const { return ((silent_ >> player) & 1) != 0; }

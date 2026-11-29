@@ -30,6 +30,7 @@
 #include "audio/mixer.h"
 #include "audio/music_replacer.h"
 #include "app/build_tools.h"
+#include "debug/asset_dump.h"
 #include "debug/frame_log_file.h"
 #include "debug/frame_stepper.h"
 #include "debug/gpu_info.h"
@@ -179,6 +180,10 @@ class GameScreen {
   // replacement music beside it.
   void connect_sound();
   void update_music();
+  // The asset dump (launcher, Debug, Dump assets; debug/asset_dump.h), made
+  // when first asked for; its hooks into the console, set as it asks.
+  void connect_dump();
+  std::unique_ptr<debug::AssetDump> dump_;
   audio::Mixer mixer_;
   std::unique_ptr<audio::MusicReplacer> music_;
   bool replace_music_ = false;

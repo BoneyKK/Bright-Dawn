@@ -38,6 +38,7 @@ add_executable(bd_tests
   test_save_summary.cpp
   test_update_check.cpp
   test_music_download.cpp
+  test_asset_dump.cpp
   test_workers.cpp
   test_opening_skip.cpp
   test_stick_walk.cpp
@@ -59,7 +60,7 @@ add_executable(bd_tests
   test_rom.cpp
 )
 target_compile_definitions(bd_tests PRIVATE BD_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
-target_link_libraries(bd_tests PRIVATE bd_test_support bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_debug)
+target_link_libraries(bd_tests PRIVATE bd_test_support bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_debug bd_asset_dump)
 add_test(NAME unit COMMAND bd_tests)
 
 # End-to-end checks of the command-line tool against a generated ROM.

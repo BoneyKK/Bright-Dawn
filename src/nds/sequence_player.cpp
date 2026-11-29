@@ -759,6 +759,7 @@ void SequencePlayer::note(Track& track, unsigned p, int key, int velocity, std::
         ch.loop_start = static_cast<std::uint16_t>(read(wave + 6, 2));
         ch.loop_length = read(wave + 8, 4) & 0x3FFFFF;
         ch.data = wave + 12;
+        if (on_wave) on_wave(wave);
       }
       ch.player = static_cast<std::int8_t>(p);
       ch.silent = silent(p);

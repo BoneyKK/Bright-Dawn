@@ -78,6 +78,11 @@ target_link_libraries(bd_core PUBLIC bd_build_flags Threads::Threads)
 add_library(bd_debug STATIC src/debug/frame_log_file.cpp src/debug/gpu_info.cpp src/debug/perf_report.cpp)
 target_link_libraries(bd_debug PUBLIC bd_core)
 
+# The asset dump (src/debug/asset_dump.h): the game's textures as PNG files,
+# its sounds and music as Ogg Vorbis files, in the user data folder.
+add_library(bd_asset_dump STATIC src/debug/asset_dump.cpp)
+target_link_libraries(bd_asset_dump PUBLIC bd_core PRIVATE bd_audio bd_gfx bd_nds)
+
 add_library(bd_platform STATIC
   src/platform/crash_log.cpp
   src/platform/frame_clock.cpp
@@ -117,6 +122,56 @@ else()
   target_compile_options(bd_stb_vorbis PRIVATE -w -O2)
 endif()
 
+# The Ogg Vorbis encoder, for the asset dump's sounds (Debug, Dump assets):
+# libogg and libvorbis (BSD-3-Clause licence, Xiph.Org), downloaded by the
+# build like SDL, at pinned releases checked by their SHA-256. Their own
+# CMake files are not used (libvorbis's looks for an installed libogg):
+# SOURCE_SUBDIR names a folder that does not exist, so only the sources are
+# fetched, and the encoder's files are built here, as they come, without
+# this project's warning flags or the sanitizers. ogg/config_types.h, which
+# libogg's own build makes, is written here from <stdint.h>.
+include(FetchContent)
+FetchContent_Declare(bd_libogg
+  URL https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.gz
+  URL_HASH SHA256=0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR not-built-by-its-own-cmake)
+FetchContent_Declare(bd_libvorbis
+  URL https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.gz
+  URL_HASH SHA256=0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  SOURCE_SUBDIR not-built-by-its-own-cmake)
+FetchContent_MakeAvailable(bd_libogg bd_libvorbis)
+set(bd_ogg_config ${CMAKE_BINARY_DIR}/generated/ogg_config)
+file(WRITE ${bd_ogg_config}/ogg/config_types.h.new
+  "#ifndef __CONFIG_TYPES_H__\n#define __CONFIG_TYPES_H__\n#include <stdint.h>\n"
+  "typedef int16_t ogg_int16_t;\ntypedef uint16_t ogg_uint16_t;\n"
+  "typedef int32_t ogg_int32_t;\ntypedef uint32_t ogg_uint32_t;\n"
+  "typedef int64_t ogg_int64_t;\ntypedef uint64_t ogg_uint64_t;\n#endif\n")
+configure_file(${bd_ogg_config}/ogg/config_types.h.new ${bd_ogg_config}/ogg/config_types.h COPYONLY)
+set(bd_vorbis_lib ${bd_libvorbis_SOURCE_DIR}/lib)
+add_library(bd_vorbis_encoder STATIC
+  ${bd_libogg_SOURCE_DIR}/src/bitwise.c ${bd_libogg_SOURCE_DIR}/src/framing.c
+  ${bd_vorbis_lib}/mdct.c ${bd_vorbis_lib}/smallft.c ${bd_vorbis_lib}/block.c ${bd_vorbis_lib}/envelope.c
+  ${bd_vorbis_lib}/window.c ${bd_vorbis_lib}/lsp.c ${bd_vorbis_lib}/lpc.c ${bd_vorbis_lib}/analysis.c
+  ${bd_vorbis_lib}/synthesis.c ${bd_vorbis_lib}/psy.c ${bd_vorbis_lib}/info.c ${bd_vorbis_lib}/floor1.c
+  ${bd_vorbis_lib}/floor0.c ${bd_vorbis_lib}/res0.c ${bd_vorbis_lib}/mapping0.c ${bd_vorbis_lib}/registry.c
+  ${bd_vorbis_lib}/codebook.c ${bd_vorbis_lib}/sharedbook.c ${bd_vorbis_lib}/lookup.c ${bd_vorbis_lib}/bitrate.c
+  ${bd_vorbis_lib}/vorbisenc.c)
+target_include_directories(bd_vorbis_encoder
+  PUBLIC ${bd_libogg_SOURCE_DIR}/include ${bd_ogg_config} ${bd_libvorbis_SOURCE_DIR}/include
+  PRIVATE ${bd_vorbis_lib})
+if(MSVC)
+  target_compile_options(bd_vorbis_encoder PRIVATE /w /O2)
+  target_compile_definitions(bd_vorbis_encoder PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+else()
+  target_compile_options(bd_vorbis_encoder PRIVATE -w -O2)
+  find_library(BD_LIBM m)
+  if(BD_LIBM)
+    target_link_libraries(bd_vorbis_encoder PRIVATE ${BD_LIBM})
+  endif()
+endif()
+
 # The program's sound: the mixer, the resampler and the replacement music
 # (src/audio). No window or device: the app plays what it mixes.
 add_library(bd_audio STATIC
@@ -124,10 +179,11 @@ add_library(bd_audio STATIC
   src/audio/music_pack.cpp
   src/audio/music_replacer.cpp
   src/audio/music_voice.cpp
+  src/audio/ogg_writer.cpp
   src/audio/resampler.cpp
   src/audio/vorbis_file.cpp
 )
-target_link_libraries(bd_audio PUBLIC bd_rom PRIVATE bd_stb_vorbis)
+target_link_libraries(bd_audio PUBLIC bd_rom PRIVATE bd_stb_vorbis bd_vorbis_encoder)
 
 # The fallback interpreter. This target wraps third-party code that is
 # compiled as it comes: without this project's warning flags, and without the
@@ -191,14 +247,24 @@ add_library(bd_nds STATIC
   src/nds/timers.cpp
   src/nds/user_settings.cpp
   src/nds/video_memory.cpp
-  src/nds/video_timing.cpp)
+  src/nds/video_timing.cpp
+  src/nds/wave.cpp)
 target_include_directories(bd_nds PUBLIC src)
 target_link_libraries(bd_nds PUBLIC bd_build_flags bd_runtime bd_rom)
 
 # Presentation rules and input mapping: what the window needs that does not
 # need a window, so that it can be tested without one.
-add_library(bd_gfx STATIC src/gfx/screen_image.cpp src/gfx/screen_layout.cpp)
-target_link_libraries(bd_gfx PUBLIC bd_core)
+# The PNG writer of the stb libraries (third_party/stb), for the asset dump,
+# compiled as it comes, like stb_vorbis.
+add_library(bd_stb_image_write STATIC src/gfx/stb_image_write_impl.c)
+target_include_directories(bd_stb_image_write PUBLIC third_party/stb)
+if(MSVC)
+  target_compile_options(bd_stb_image_write PRIVATE /w /O2)
+else()
+  target_compile_options(bd_stb_image_write PRIVATE -w -O2)
+endif()
+add_library(bd_gfx STATIC src/gfx/png_file.cpp src/gfx/screen_image.cpp src/gfx/screen_layout.cpp)
+target_link_libraries(bd_gfx PUBLIC bd_core PRIVATE bd_stb_image_write)
 add_library(bd_input STATIC src/input/bindings.cpp)
 target_link_libraries(bd_input PUBLIC bd_core)
 # What Bright Dawn knows of the game itself: the skip of the opening and
@@ -281,7 +347,7 @@ if(BD_BUILD_APP)
   target_include_directories(bd_app PUBLIC src)
   # The build type, for the performance report (empty when none was named).
   target_compile_definitions(bd_app PRIVATE "BD_BUILD_TYPE=\"$<CONFIG>\"")
-  target_link_libraries(bd_app PUBLIC bd_audio bd_nds bd_gfx bd_input bd_game bd_platform bd_ui bd_imgui bd_game_library_host bd_assets bd_debug
+  target_link_libraries(bd_app PUBLIC bd_audio bd_nds bd_gfx bd_input bd_game bd_platform bd_ui bd_imgui bd_game_library_host bd_assets bd_debug bd_asset_dump
                         ${BD_SDL_TARGET})
 
   # The game runs on the main thread, and translated code nests native calls
@@ -345,12 +411,15 @@ endif()
 # come with it, and what building the game from their ROM needs. The
 # developer tools, tests and documents stay in the repository. The GPL is
 # this project's; the MIT licences of SkyEmu and Dear ImGui must accompany
-# copies of their code, which the program contains; SDL's zlib licence does
-# not ask for it, but it is shipped too.
+# copies of their code, which the program contains, as must the BSD licences
+# of libogg and libvorbis; SDL's zlib licence does not ask for it, but it is
+# shipped too.
 if(TARGET bright-dawn)
   install(TARGETS bright-dawn RUNTIME DESTINATION .)
   install(FILES third_party/imgui/LICENSE.txt DESTINATION licenses RENAME DearImGui.txt)
-  install(FILES third_party/stb/LICENSE.txt DESTINATION licenses RENAME stb_vorbis.txt)
+  install(FILES third_party/stb/LICENSE.txt DESTINATION licenses RENAME stb.txt)
+  install(FILES ${bd_libogg_SOURCE_DIR}/COPYING DESTINATION licenses RENAME libogg.txt)
+  install(FILES ${bd_libvorbis_SOURCE_DIR}/COPYING DESTINATION licenses RENAME libvorbis.txt)
   install(FILES third_party/melonds/NOTICE.txt DESTINATION licenses RENAME melonDS.txt)
   if(NOT BD_SYSTEM_SDL)
     install(FILES ${sdl3_SOURCE_DIR}/LICENSE.txt DESTINATION licenses RENAME SDL3.txt)

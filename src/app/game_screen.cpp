@@ -69,9 +69,13 @@ GameScreen::~GameScreen() {
 void GameScreen::detach() {
   if (console_ != nullptr) {
     console_->sound_hardware().on_output = nullptr;
+    console_->sound_hardware().on_channels = nullptr;
     console_->sound_driver().sequences().on_prepare = nullptr;
+    console_->sound_driver().sequences().on_wave = nullptr;
+    console_->polygon_renderer().on_new_texture = nullptr;
   }
   if (music_) music_->stop_all();
+  if (dump_) dump_->finish_recordings();
   console_ = nullptr;
 }
 
@@ -81,15 +85,54 @@ void GameScreen::connect_sound() {
     mixer_.add_console(o.fine_left, o.fine_right);
   };
   console_->sound_driver().sequences().on_prepare = [this](unsigned player, std::uint32_t starts, std::uint32_t data) {
-    if (!music_ || !nds::Arm9Bus::in_main_memory(data)) return false;
+    if (!nds::Arm9Bus::in_main_memory(data)) return false;
     const ByteSpan memory(console_->bus().main_memory(), nds::Arm9Bus::kMainRamSize);
-    return music_->prepared(player, starts, memory, data & (nds::Arm9Bus::kMainRamSize - 1));
+    const std::size_t at = data & (nds::Arm9Bus::kMainRamSize - 1);
+    const bool replaced = music_ && music_->prepared(player, starts, memory, at);
+    if (dump_ && dump_->sounds())
+      dump_->sequence(player, music_ ? music_->catalog().identify(memory, at) : std::string(), data, replaced);
+    return replaced;
   };
+}
+
+void GameScreen::connect_dump() {
+  if (console_ == nullptr) return;
+  nds::SequencePlayer& sequences = console_->sound_driver().sequences();
+  if (dump_ && dump_->textures()) {
+    console_->polygon_renderer().on_new_texture = [this](int width, int height, const std::vector<std::uint32_t>& rgba) {
+      dump_->texture(width, height, rgba);
+    };
+  } else {
+    console_->polygon_renderer().on_new_texture = nullptr;
+  }
+  if (dump_ && dump_->sounds()) {
+    sequences.on_wave = [this](std::uint32_t wave) {
+      if (!nds::Arm9Bus::in_main_memory(wave)) return;
+      dump_->wave(ByteSpan(console_->bus().main_memory(), nds::Arm9Bus::kMainRamSize),
+                  wave & (nds::Arm9Bus::kMainRamSize - 1));
+    };
+    console_->sound_hardware().on_channels = [this, &sequences](const nds::SoundHardware::ChannelLevels& levels) {
+      std::array<int, debug::AssetDump::kChannels> players{};
+      for (unsigned c = 0; c < debug::AssetDump::kChannels; ++c) players[c] = sequences.channel_player(c);
+      dump_->channels(levels, players);
+    };
+  } else {
+    sequences.on_wave = nullptr;
+    console_->sound_hardware().on_channels = nullptr;
+  }
 }
 
 void GameScreen::set_music(std::unique_ptr<audio::MusicReplacer> music) { music_ = std::move(music); }
 
 void GameScreen::update_music() {
+  if (dump_ && console_ != nullptr) {
+    std::uint32_t busy = 0;
+    for (unsigned p = 0; p < nds::SequencePlayer::kPlayers; ++p) {
+      const nds::SequencePlayer::PlayerInfo info = console_->sound_driver().sequences().player_info(p);
+      if (info.prepared || info.playing) busy |= 1u << p;
+    }
+    dump_->update(busy);
+  }
   if (!music_ || console_ == nullptr) return;
   nds::SequencePlayer& sequences = console_->sound_driver().sequences();
   std::array<audio::PlayerState, audio::MusicReplacer::kPlayers> players{};
@@ -281,6 +324,15 @@ void GameScreen::apply_settings(bool first) {
     music_->set_enabled(replace);
     music_->set_volume(static_cast<float>(s.number(key::kMusicVolume)) / 100.0f);
   }
+  // Dump assets (launcher, Debug).
+  const std::string dump = s.value(key::kDumpAssets);
+  const bool dump_textures = dump == "textures" || dump == "both", dump_sounds = dump == "sounds" || dump == "both";
+  if ((dump_textures || dump_sounds) && !dump_ && !app_.user_data.empty()) {
+    dump_ = std::make_unique<debug::AssetDump>(debug::dump_folder(app_.user_data));
+    log::info("dump", "dumping " + dump + " to " + utf8(dump_->folder()));
+  }
+  if (dump_) dump_->set_kinds(dump_textures, dump_sounds);
+  connect_dump();
   if (!hardware) shown_3d_ = {};
   // Widescreen: the main engine's screen a third wider, where the graphics
   // hardware draws.

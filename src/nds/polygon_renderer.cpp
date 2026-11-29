@@ -268,6 +268,7 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
     decoded_bytes_ += std::size_t{texels} * 4;
     ++frame_log::state().counts.textures_decoded;
     frame_log::state().counts.decoded_bytes += std::size_t{texels} * 4;
+    if (on_new_texture) on_new_texture(shape.size_s, shape.size_t_, *pixels);
     found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0}).first;
   }
   found->second.last_used = scene_.serial;
