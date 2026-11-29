@@ -47,7 +47,9 @@ class ConsoleMemory : public game::GuestMemory {
 }  // namespace
 
 GameScreen::GameScreen(App& app, nds::Console& console, bool can_go_back)
-    : app_(app), console_(&console), can_go_back_(can_go_back) {}
+    : app_(app), console_(&console), can_go_back_(can_go_back) {
+  book_.set_music_folder(music_folder(app_.user_data));
+}
 
 GameScreen::~GameScreen() {
   if (app_.options.check_2d)

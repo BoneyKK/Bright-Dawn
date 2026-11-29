@@ -70,6 +70,8 @@ std::vector<platform::SettingDef> game_setting_definitions();
 // bindings, drawn by a page of their own (app/controls_page.h) rather than
 // from the definitions.
 inline constexpr std::string_view kControlsChapter = "Controls";
+// The chapter of the sound's settings, which ends with the music folder.
+inline constexpr std::string_view kSoundChapter = "Sound";
 
 // Something the window does, bound like a DS button.
 enum class Hotkey {

@@ -17,6 +17,7 @@
 #include "rom/game_id.h"
 #include "rom/rom.h"
 #include "ui/game_settings.h"
+#include "ui/music_download.h"
 #include "ui/update_check.h"
 
 namespace bd::app {
@@ -82,6 +83,7 @@ bool gear_button(ImDrawList* list, ImVec2 centre, float pixel) {
 
 Launcher::Launcher(App& app) : app_(app) {
   look_ = menu::Look{&skin_, app_.renderer, &app_.gui};
+  book_.set_music_folder(music_folder(app_.user_data));
   if (!app_.user_data.empty()) library_ = game_library_path(app_.user_data);
   if (Result<std::filesystem::path> self = platform::executable_path(); self) program_ = self.value();
   const std::string remembered = app_.settings.value(ui::key::kRom);
@@ -353,6 +355,7 @@ LauncherChoice Launcher::run() {
     }
     poll_build();
     update_.poll();
+    music_.poll();
     if (done) break;
     // The game's menus, read from a ROM just chosen: their font from now on,
     // once the setup is done (the setup shows nothing of the game).
@@ -479,6 +482,8 @@ void Launcher::draw_setup() {
       page_ = rom_check_.ok ? Page::Play : Page::Build;
     }
   }
+  ImGui::Spacing();
+  draw_music_pack();
   draw_build_output();
   ImGui::End();
 }
@@ -858,7 +863,65 @@ void Launcher::draw_build() {
 
   ImGui::Spacing();
   draw_build_controls();
+  ImGui::Spacing();
+  draw_music_pack();
   draw_build_output();
+}
+
+std::string Launcher::music_pack_link() const {
+  return app_.options.music_pack_url.empty() ? std::string(ui::kMusicPackLink) : app_.options.music_pack_url;
+}
+
+void Launcher::draw_music_pack() {
+  heading("Music pack");
+  note("Music of higher quality in place of the game's own, downloaded into the music folder in the user data "
+       "folder. It plays from the next start of the game; Settings, Sound, Replacement music switches it off.");
+  const std::filesystem::path music = music_folder(app_.user_data);
+  const std::optional<std::string> url = ui::download_url(music_pack_link());
+  const float em = ImGui::GetFontSize();
+  if (music_.busy()) {
+    if (button("Stop##music", ImVec2(em * 10, em * 2.2f))) music_.stop();
+    explain("Stop the music pack's download. What was downloaded is removed.");
+    char label[96];
+    const double megabytes = static_cast<double>(music_.received()) / (1024.0 * 1024.0);
+    if (music_.state() == MusicDownload::State::Downloading)
+      std::snprintf(label, sizeof label, "Downloading: %.1f MB", megabytes);
+    else
+      std::snprintf(label, sizeof label, "Unpacking");
+    // How large the pack is, the download does not say: the bar only moves.
+    ImGui::ProgressBar(-0.3f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 0), label);
+  } else {
+    ImGui::BeginDisabled(!url || music.empty());
+    const bool done = music_.state() == MusicDownload::State::Done;
+    if (button(done ? "Download it again" : "Download the music pack", ImVec2(em * 14, em * 2.2f))) {
+      std::string error;
+      if (!music_.start(*url, std::string(ui::kMusicPackSha256), app_.user_data, error))
+        log::warning("music", "the music pack: " + error);
+    }
+    ImGui::EndDisabled();
+    explain(url ? "Download the music pack from Google Drive and put it in the music folder."
+                : "The music pack is not available yet.");
+    if (!url) note("The music pack is not available yet: its link is still to come.");
+  }
+  if (music_.state() == MusicDownload::State::Done) coloured(true, music_.result());
+  if (music_.state() == MusicDownload::State::Failed)
+    coloured(false, "The music pack could not be downloaded: " + music_.error() + ".");
+  if (!music.empty()) {
+    // Counted again once a second, and as soon as a download is done.
+    const std::uint64_t now = SDL_GetTicks();
+    if (music_counted_at_ == 0 || now - music_counted_at_ > 1000 || music_.state() != music_counted_state_) {
+      music_count_ = ui::music_files(music);
+      music_counted_at_ = now;
+      music_counted_state_ = music_.state();
+    }
+    const std::size_t pieces = music_count_;
+    ImGui::TextWrapped("In the music folder now: %s", pieces == 0 ? "no music"
+                                                     : (std::to_string(pieces) + (pieces == 1 ? " piece" : " pieces"))
+                                                           .c_str());
+    ImGui::SameLine();
+    if (small_button("Open the folder##music")) open_folder(music);
+    explain("Open the music folder. Your own Ogg Vorbis files can go there too (SEQ_MAP1.ogg).");
+  }
 }
 
 bool Launcher::can_build() const {

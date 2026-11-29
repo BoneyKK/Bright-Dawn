@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app/app.h"
+#include "app/build_tools.h"
 #include "imgui.h"
 #include "ui/game_settings.h"
 
@@ -68,6 +70,7 @@ std::vector<std::string> SettingsBook::draw(platform::Settings& settings) {
   for (const SettingDef& def : settings.definitions())
     if (def.chapter == chapters[chapter_] && settings.shown(def)) draw_setting(settings, def, changed);
   if (chapters[chapter_] == ui::kControlsChapter) controls_.draw(settings, nullptr, changed);
+  if (chapters[chapter_] == ui::kSoundChapter) draw_music_folder();
   ImGui::EndChild();
   return changed;
 }
@@ -177,7 +180,54 @@ void SettingsBook::draw_in_look(platform::Settings& settings, const std::vector<
     controls_.draw(settings, look_, changed);
     if (!controls_.hovered_help().empty()) hovered_help_ = controls_.hovered_help();
   }
+  if (chapters[chapter_] == ui::kSoundChapter) draw_music_folder_in_look();
   ImGui::EndChild();
+}
+
+namespace {
+
+std::string music_folder_help(const std::filesystem::path& folder) {
+  return "Opens the folder the replacement music is read from: Ogg Vorbis files named after the game's music "
+         "(SEQ_MAP1.ogg), and music.ini. The music pack goes there too. It is " +
+         utf8(folder) + ".";
+}
+
+}  // namespace
+
+void SettingsBook::draw_music_folder() {
+  if (music_folder_.empty()) return;
+  ImGui::PushID("music_folder");
+  ImGui::Spacing();
+  ImGui::TextUnformatted("Music folder");
+  if (ImGui::Button("Open the music folder")) open_folder(music_folder_);
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  ImGui::Indent();
+  ImGui::TextWrapped("%s", music_folder_help(music_folder_).c_str());
+  ImGui::Unindent();
+  ImGui::PopStyleColor();
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::PopID();
+}
+
+void SettingsBook::draw_music_folder_in_look() {
+  if (music_folder_.empty()) return;
+  ImGui::PushID("music_folder");
+  menu::begin_strip(look_);
+  const float em = ImGui::GetFontSize();
+  const float room = ImGui::GetContentRegionAvail().x;
+  const bool beside = room >= em * 24;
+  if (beside) {
+    const float label_width = std::min(room * 0.42f, em * 13);
+    ImGui::AlignTextToFramePadding();
+    menu::label(look_, "Music folder");
+    ImGui::SameLine(label_width);
+  } else {
+    menu::label(look_, "Music folder");
+  }
+  if (menu::action_button(look_, "Open")) open_folder(music_folder_);
+  if (menu::end_strip(look_)) hovered_help_ = music_folder_help(music_folder_);
+  ImGui::PopID();
 }
 
 void SettingsBook::draw_setting_in_look(platform::Settings& settings, const SettingDef& def,

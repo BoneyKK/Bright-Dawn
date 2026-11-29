@@ -38,7 +38,10 @@ struct Options {
   std::uint64_t pause_at = 0, step_count = 0;
   // Write the performance report here at the end (debug/perf_report.h).
   std::filesystem::path perf_report;
-  std::filesystem::path record_sound;  // Keep the game's sound in this WAV file.  // Also write a frame every so many, named FILE-frame.bmp.
+  std::filesystem::path record_sound;  // Keep the game's sound in this WAV file.
+  // The launcher downloads the music pack from here instead of from its own
+  // link (ui/music_download.h): for trying a pack before its link is in.
+  std::string music_pack_url;  // Also write a frame every so many, named FILE-frame.bmp.
   std::vector<input::ScriptedPress> script;
   std::vector<input::ScriptedTouch> touches;
   std::vector<input::ScriptedStick> sticks;
@@ -81,6 +84,11 @@ void complain(SDL_Window* window, const std::string& message);
 
 // Opens a folder in the system's file manager, making it first if need be.
 void open_folder(const std::filesystem::path& folder);
+
+// The music folder in the user data folder (empty if there is none): the
+// replacement music is read from it (audio/music_pack.h), and the music
+// pack goes into it. Made at start, so that it is there to be filled.
+std::filesystem::path music_folder(const std::filesystem::path& user_data);
 
 // Where the frame log is written (launcher, Debug page): next to the
 // program.

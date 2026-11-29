@@ -154,7 +154,8 @@ about 0.08 ms more with all 16 channels playing. `--record-sound FILE` keeps the
 mix (16-bit, 48,000 a second).
 
 Replacement music plays Ogg Vorbis files in place of the game's music. Put
-them in the `music` folder in the user data folder, named after the piece
+them in the `music` folder in the user data folder (made at start; *Settings*,
+*Sound*, *Music folder* opens it), named after the piece
 they replace: `SEQ_MAINJ2.ogg` (or `MAINJ2.ogg`, in any case). The log names
 each piece of the game's music as it starts ("SEQ_MAP1 (the game's own) on
 player 0"), from the names in the ROM's sound archive (`src/rom/sdat.h`); the
@@ -191,6 +192,23 @@ about what music files are made to. *Replacement music* (`sound.music_pack`,
 `--no-music-pack`) switches it off; *Replacement music volume*
 (`sound.music_volume`) sets its level. Files are decoded as they play by
 stb_vorbis (`third_party/stb`).
+
+The setup page and the launcher's Build page offer the music pack: *Download
+the music pack* fetches a ZIP archive of such files from Google Drive and puts
+it in the music folder (`src/app/music_download.h`). curl downloads it into
+`music.download` in the user data folder; Windows's tar, or elsewhere
+Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
+nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
+music folder with files in it already is kept as `music.before-pack`. A web
+page in place of the archive (Google Drive's answer when the file is not
+shared with everyone, or was downloaded too often) is reported as such. The
+link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
+turned into the file's direct download. It is empty until the pack is made,
+and the button then says that the pack is not available yet. Set
+`kMusicPackSha256` there too to have the download checked.
+`--music-pack-url URL` (a Drive link, `https://` or `file://`) tries a pack
+before its link is in.
 
 To find out what makes a frame slow, switch on the *Frame log* on the
 launcher's Debug page (or start with `--frame-log`). From the next start of

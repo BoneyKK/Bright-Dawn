@@ -162,6 +162,8 @@ constexpr const char* kUsage =
     "                        the graphics hardware's differ\n"
     "  --record-sound FILE   keep the program's sound in FILE (WAV, 16-bit stereo,\n"
     "                        48,000 samples a second)\n"
+    "  --music-pack-url URL  the launcher's music pack from URL (a Google Drive link,\n"
+    "                        https:// or file://), to try a pack before its link is in\n"
     "  --interpret-only      do not use the translated code (bright-dawn-game only)\n"
     "  --video-drivers       list the window systems this build can use, and stop\n"
     "  --extract-code ROM DIR  check the ROM, write its program code to DIR (for the\n"
@@ -208,6 +210,8 @@ void start_log(const App& a, const CommandLine& cl, int argc, char** argv,
     const std::filesystem::path folder = a.user_data / "logs";
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
+    // The music folder is there from the start, to be filled.
+    std::filesystem::create_directories(app::music_folder(a.user_data), ec);
     const std::filesystem::path file = log::new_file_name(folder, "bright-dawn-");
     if (Status opened = log::open_file(file); !opened) {
       log_problem = opened.error().message;
@@ -373,7 +377,7 @@ struct Played {
 // game plays, for whoever makes a pack). Nothing without named sequences.
 std::unique_ptr<audio::MusicReplacer> replacement_music(const rom::Rom& rom, const std::filesystem::path& user_data) {
   if (user_data.empty()) return nullptr;
-  const std::filesystem::path folder = user_data / "music";
+  const std::filesystem::path folder = app::music_folder(user_data);
   std::vector<std::string> problems;
   audio::MusicPack pack = audio::MusicPack::scan(folder, problems);
   for (const std::string& p : problems) log::warning("music", p);
@@ -844,6 +848,8 @@ int main(int argc, char** argv) {
     } else if (arg == "--capture-every" && has_value && parse_number(argv[i + 1], 1, 1LL << 40, number)) {
       options.capture_every = static_cast<std::uint64_t>(number);
       ++i;
+    } else if (arg == "--music-pack-url" && has_value) {
+      options.music_pack_url = argv[++i];
     } else if (arg == "--record-sound" && has_value) {
       options.record_sound = argv[++i];
     } else if (arg == "--capture" && has_value) {

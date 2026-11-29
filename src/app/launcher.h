@@ -18,6 +18,7 @@
 //             it, its code translated to C++ and compiled for this computer,
 //             following the builder as it goes; what it needs and the
 //             computer lacks is fetched for the build and removed after it;
+//             and download the music pack (as on the setup's page too);
 //   Settings  the settings book;
 //   Updates   whether a newer Bright Dawn is out on GitHub (asked when the
 //             launcher starts, unless switched off), and its page; when
@@ -40,6 +41,7 @@
 #include "app/fetch.h"
 #include "app/menu_skin.h"
 #include "app/menu_widgets.h"
+#include "app/music_download.h"
 #include "app/settings_book.h"
 #include "app/update_check.h"
 #include "rom/rom.h"
@@ -118,6 +120,12 @@ class Launcher {
   void draw_build_controls();
   // Everything the build printed, in what is left of the page.
   void draw_build_output();
+  // The music pack: its button (or Stop, and how far it is), its result,
+  // and what is in the music folder now.
+  void draw_music_pack();
+  // The link the music pack is downloaded from: --music-pack-url, or the
+  // pack's own (ui/music_download.h); empty if there is none yet.
+  std::string music_pack_link() const;
   void draw_log();
   // The check for a newer version, and its result.
   void draw_updates();
@@ -187,6 +195,10 @@ class Launcher {
   bool build_failed_ = false;
 
   UpdateCheck update_;
+  MusicDownload music_;
+  std::size_t music_count_ = 0;  // The pieces of music in the music folder, as last counted,
+  std::uint64_t music_counted_at_ = 0;  // when (SDL's ticks),
+  MusicDownload::State music_counted_state_ = MusicDownload::State::Idle;  // and the download's state then.
 };
 
 }  // namespace bd::app

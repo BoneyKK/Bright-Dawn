@@ -3,8 +3,10 @@
 // (ui/game_settings.h), so a new setting needs no work here.
 #pragma once
 
+#include <filesystem>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app/controls_page.h"
@@ -28,6 +30,9 @@ class SettingsBook {
   // Whether the Controls page waits for a key or controller button to bind:
   // Escape and the like are then for it.
   bool waiting_for_input() const { return controls_.waiting(); }
+  // The music folder, which the Sound chapter has a button to open (none
+  // if empty).
+  void set_music_folder(std::filesystem::path folder) { music_folder_ = std::move(folder); }
 
  private:
   void draw_setting(platform::Settings& settings, const platform::SettingDef& def, std::vector<std::string>& changed);
@@ -35,11 +40,16 @@ class SettingsBook {
                             std::vector<std::string>& changed);
   void draw_in_look(platform::Settings& settings, const std::vector<std::string>& chapters,
                     std::vector<std::string>& changed);
+  // The Sound chapter's last entry: the music folder, and a button that
+  // opens it.
+  void draw_music_folder();
+  void draw_music_folder_in_look();
   // The chapters: the settings', with Controls after Game.
   static std::vector<std::string> chapters_of(const platform::Settings& settings);
 
   const menu::Look* look_ = nullptr;
   std::string hovered_help_;
+  std::filesystem::path music_folder_;
 
   std::size_t chapter_ = 0;
   // The chapter was chosen in the index: the tabs, when shown, follow.
