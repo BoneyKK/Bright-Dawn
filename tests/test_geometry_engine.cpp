@@ -1,6 +1,9 @@
 // The 3D hardware's command queue, matrices, tests and status register.
+#include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
+#include <vector>
 
 #include "nds/arm9_io.h"
 #include "nds/geometry_engine.h"
@@ -571,4 +574,76 @@ TEST(geometry_box_test_in_a_wide_frame_finds_the_wide_view) {
   CHECK(!box(false, 0xEE00, 0x100));
   CHECK(box(true, 0xE900, 0x100));
   CHECK(!box(true, 0xE600, 0x100));
+}
+
+namespace {
+
+// Four view planes as the columns of a matrix (x, y, z of the normal, then
+// the offset): left and right through the eye at x = ±z (the right and
+// forward directions 4096 long), top and bottom at y = ±3/4 z, as wide as a
+// 4 by 3 screen. Forward is -z.
+Matrix view_planes() {
+  Matrix m{};
+  m[0 * 4 + 0] = 4096, m[2 * 4 + 0] = -4096;   // Left: the right direction plus forward.
+  m[0 * 4 + 1] = -4096, m[2 * 4 + 1] = -4096;  // Right.
+  m[1 * 4 + 2] = -4096, m[2 * 4 + 2] = -3072;  // Top.
+  m[1 * 4 + 3] = 4096, m[2 * 4 + 3] = -3072;   // Bottom.
+  return m;
+}
+
+// The four distances POSTEST gives for the point (x, 0, -1), x in 1/4096.
+std::array<std::int32_t, 4> plane_distances(const Matrix& planes, bool wide, std::int32_t x) {
+  Fixture f;
+  bd::nds::Arm9Io io;
+  f.g.attach(io);
+  f.g.set_wide(wide);
+  f.mode(0);
+  std::vector<std::uint32_t> words;
+  for (std::int32_t v : planes) words.push_back(static_cast<std::uint32_t>(v));
+  for (std::uint32_t w : words) f.g.write_command(GeometryEngine::kMatrixLoad4x4, w);
+  f.send(GeometryEngine::kPositionTest, {static_cast<std::uint32_t>(x) & 0xFFFF, static_cast<std::uint32_t>(-kOne) & 0xFFFF});
+  std::array<std::int32_t, 4> d{};
+  for (unsigned i = 0; i < 4; ++i) d[i] = static_cast<std::int32_t>(io.read(GeometryEngine::kPositionResult + 4 * i, 4));
+  return d;
+}
+
+}  // namespace
+
+TEST(geometry_view_planes_are_found_and_widened) {
+  const std::optional<Matrix> wide = GeometryEngine::widened_view_planes(view_planes());
+  CHECK(wide.has_value());
+  if (!wide) return;
+  // The sides at x = ±3/2 z (kWideBoxTimes / kWideBoxOver), each as long as
+  // before (4096·√2): (∓4096, 0, -6144) times 0.7845.
+  CHECK((*wide)[0 * 4 + 0] == 3213 && (*wide)[2 * 4 + 0] == -4820 && (*wide)[1 * 4 + 0] == 0);
+  CHECK((*wide)[0 * 4 + 1] == -3213 && (*wide)[2 * 4 + 1] == -4820 && (*wide)[3 * 4 + 1] == 0);
+  // Top and bottom as they were.
+  for (int row = 0; row < 4; ++row)
+    for (int c = 2; c < 4; ++c) CHECK((*wide)[row * 4 + c] == view_planes()[row * 4 + c]);
+
+  // Not view planes: a projection, the identity, or planes not 4 by 3.
+  Matrix projection{};
+  projection[0] = 11515, projection[5] = 15352, projection[10] = -4102, projection[11] = -4096, projection[14] = -821;
+  CHECK(!GeometryEngine::widened_view_planes(projection));
+  CHECK(!GeometryEngine::widened_view_planes(GeometryEngine::kIdentity));
+  CHECK(!GeometryEngine::widened_view_planes(Matrix{}));
+  Matrix square = view_planes();
+  square[2 * 4 + 2] = square[2 * 4 + 3] = -4096;
+  CHECK(!GeometryEngine::widened_view_planes(square));
+}
+
+TEST(geometry_position_test_in_a_wide_frame_measures_from_the_wide_view) {
+  // The point (1.2, 0, -1) is right of the DS's view and in the wide one.
+  constexpr std::int32_t kInWideOnly = 4915, kPastWide = 6554;
+  // Native: the distances through the matrix as it is, as on the DS.
+  const auto native = plane_distances(view_planes(), false, kInWideOnly);
+  CHECK(native[0] == 4915 + 4096 && native[1] == -4915 + 4096 && native[2] == 3072 && native[3] == 3072);
+  // Wide: the right plane moved out; the point is in front of it.
+  const auto wide = plane_distances(view_planes(), true, kInWideOnly);
+  CHECK(wide[1] > 0 && wide[0] > 0 && wide[2] == native[2] && wide[3] == native[3]);
+  CHECK(plane_distances(view_planes(), true, kPastWide)[1] < 0);
+  // Any other projection: the same in a wide frame as without.
+  Matrix projection = GeometryEngine::kIdentity;
+  projection[0] = 11515, projection[5] = 15352, projection[11] = -4096;
+  CHECK(plane_distances(projection, true, kInWideOnly) == plane_distances(projection, false, kInWideOnly));
 }

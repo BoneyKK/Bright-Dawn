@@ -1121,7 +1121,13 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // HUD, a menu): as on the DS, as such polygons are placed on its screen;
   // but one across the whole screen (a box behind a message) goes on to
   // the wider picture's sides.
-  const bool cut = cut_to_view(corner, size, !polygon.flat);
+  // With perspective it is cut a little past the wide picture's 4/3 (at the
+  // box test's 3/2): a picture is a whole number of pixels, up to two
+  // thirds of one wider than 4/3 (1366 at 4x for 1365 1/3), and a side cut
+  // at 4/3 lands in sixteenths of a DS pixel rounded down, which at 4x is
+  // the last column's middle, so that column was left empty.
+  const bool cut = polygon.flat ? cut_to_view(corner, size, false)
+                                : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
   if (polygon.flat && size >= 3) widen_across(corner, size);
   // For the widescreen HUD: a flat polygon the DS's view cuts, as far as the
   // wide picture goes too, unless that is the same.

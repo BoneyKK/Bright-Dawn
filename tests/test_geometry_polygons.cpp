@@ -682,7 +682,8 @@ TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
   f.v(2 * W, 0);
   f.v(0, W);
   // With perspective (w = -z, here W): the DS's frame is cut at x = w, the
-  // wide one at 4/3 w, a third of the screen's width further.
+  // wide one past the wide picture's 4/3 w, at 3/2 w (kWideBoxTimes /
+  // kWideBoxOver).
   f.send(GeometryEngine::kMatrixMode, {0});
   GeometryEngine::Matrix projection = GeometryEngine::kIdentity;
   projection[11] = -W;
@@ -704,9 +705,15 @@ TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
   CHECK(ds.polygons[0].flat && wide.polygons[0].flat && !wide.polygons[1].flat && !wide.polygons[2].flat);
   CHECK(right_most(ds, 0) == 256 && right_most(wide, 0) == 256);
   CHECK(right_most(ds, 1) == 256);
-  // 4/3 of the way from the middle to the edge: 128 + 4 / 3 * 128, not
-  // wrapped to 9 bits.
-  CHECK(right_most(wide, 1) == 298);
+  // 3/2 of the way from the middle to the edge: 128 + 3 / 2 * 128, not
+  // wrapped to 9 bits; past the right side of a picture at 4x (1366
+  // pixels, 171 past the DS's screen on each side, so up to 256 + 171 / 4
+  // DS pixels), whose last column a cut at 4/3 left empty.
+  CHECK(right_most(wide, 1) == 320);
+  int fine_most = 0;
+  for (unsigned i = 0; i < wide.polygons[1].size; ++i)
+    fine_most = std::max(fine_most, wide.vertices[wide.polygons[1].first + i].fine_x);
+  CHECK(fine_most * 4 > (256 * 4 + 171) * 16);
   CHECK(right_most(wide, 2) == 288);
   // Each wide polygon has corners of its own, in the order they run.
   CHECK(wide.polygons[1].first == wide.polygons[0].first + wide.polygons[0].size && !wide.polygons[1].strip_order);

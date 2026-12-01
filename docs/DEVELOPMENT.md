@@ -379,10 +379,32 @@ menu the game shows a display capture of the field as a bitmap (background
 capture's own sides, changed to match (see the list below). The DS's box
 test (which the field uses to leave out models out of view) finds boxes by
 a view a little wider than the wide picture, so those models are drawn at
-the sides, and are ready before they come in. Its limits: models a game
-leaves out by a test of its own can still appear at the sides late; 3D on
-both screens at once (the title) stays 4:3; at 1x the polygon edges are not
-smoothed.
+the sides, and are ready before they come in; so does the position test
+when the game measures points against its view's planes (the people and
+objects of a town). Its limits: the view-plane test also moves people at
+the sides as if they were on screen, so they can stand in other places than
+on the DS; a battle's backdrop pieces, which the game tests on the
+processor, can still come in late at the sides while the camera sweeps at
+the battle's start; 3D on both screens at once (the title) stays 4:3; at 1x
+the polygon edges are not smoothed.
+
+What decides what is drawn, and what the wide view does with each (found
+on the Saha Town save, in the town, west of it on the field and in a
+battle, from the frame log, the geometry commands and the scene):
+
+| Check | Where | What it tests | At the wide sides |
+| --- | --- | --- | --- |
+| Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 3/2 (`kWideBoxTimes`) |
+| Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 3/2 (`widened_view_planes`) |
+| The game's own projection to pixels | battle backdrop pieces (0203FA9C keeps the clip matrix, 0203FB38 projects a point) | a point within the DS's 256 by 192 | not widened (battles; asked for the field only) |
+| Clip matrix read (CLIPMTX_RESULT) at 020432E4 | skinned models | none: used to place vertices | nothing to widen |
+| The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 3/2 (`add_wide_polygon`) |
+| Far side | polygons past the far plane | z past w | the same as the DS (not a side check) |
+| Polygon and vertex room | 2048 polygons, 6144 vertices | the DS's limits | the wide frame keeps twice as many of its own (`kMostWidePolygons`) |
+
+On these walks no distance cut-off or change of detail was found that
+depends on the view's width, and no map piece was missing at the sides
+(the cave save's side bands were checked as well).
 
 Rendering functions of our own: where the DS's way cannot give a higher
 resolution, the wide view or smoothing, the program has its own version.
@@ -402,6 +424,18 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
 - *Box test by a wider view* (`GeometryEngine::kWideBoxTimes`): the DS
   tests boxes against its 4:3 view. For widescreen: x within 3/2 of w (the
   wide picture shows 4/3). The game draws more models than it would.
+- *View planes by a wider view* (`GeometryEngine::widened_view_planes`):
+  the game loads its view's four planes as a matrix and measures points
+  against them with the position test. For widescreen: when a projection
+  is such planes (left and right, top and bottom, square to each other, 4
+  by 3), the position test uses one with the left and right planes moved
+  out to 3/2 of w, each as long as before; any other matrix is used as it
+  is. People and objects stay at the sides; it differs from the DS in that
+  the game then moves the people there as if they were on screen.
+- *Wide polygons cut past the picture* (`GeometryEngine::add_wide_polygon`):
+  a polygon with perspective in a wide frame is cut at 3/2 of w, not at the
+  wide picture's 4/3. A picture is a whole number of pixels (1366 at 4x for
+  1365 1/3), and a cut at 4/3 left its last column empty at 4x.
 - *Widescreen HUD* (`nds/wide_hud`; `engine2d.frag` and
   `DisplayEngine::draw_tiles_moved` for the 2D): the game places its HUD on
   the DS's 256 columns. For *Widescreen HUD: Wide*: each frame the HUD's
