@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "nds/arm9_io.h"
@@ -302,6 +303,33 @@ class GeometryEngine {
   // eighth of a side more), so that models just outside the picture are
   // ready when they come in.
   static constexpr std::int64_t kWideBoxTimes = 3, kWideBoxOver = 2;
+
+  // Planes of the view, tested with the position test. Besides the box
+  // test, a game can find what is in view by a matrix of planes in place of
+  // the projection: each column a plane (x, y and z of its normal, then its
+  // offset), so that the position test gives a point's distance to four
+  // planes at once. Golden Sun: Dark Dawn does this on the field (map
+  // pieces and models; measured, see docs/DEVELOPMENT.md) with the sides of
+  // the DS's view: a left and a right plane (columns 0 and 1), whose normals
+  // are -R + tH F and R + tH F (R the camera's right, F its forward, tH the
+  // tangent of half the view's width), and a top and a bottom plane
+  // (columns 2 and 3), the same with its up and tV, where tH = 4/3 tV, the
+  // DS's screen. Planes like that are recognised by those facts alone
+  // (within kPlaneSlack), with no game addresses.
+  //
+  // In a wide frame, the position test with such a matrix uses its left and
+  // right planes moved out to the box test's view (tH times kWideBoxTimes /
+  // kWideBoxOver), each kept as long as it was, so that a distance means
+  // what it did. Anything else, and every test outside a wide frame, is the
+  // DS's.
+  //
+  // `projection` widened so, if it is a matrix of planes like that; else
+  // nothing.
+  static std::optional<Matrix> widened_view_planes(const Matrix& projection);
+  // How far the facts above may be off, as a part of the lengths compared:
+  // the game makes its planes in 12-bit fixed point.
+  static constexpr double kPlaneSlack = 1.0 / 32;
+
   bool wide() const { return wide_; }
   const Frame& wide_finished() const { return wide_finished_; }
   const Statistics& statistics() const { return statistics_; }
@@ -388,6 +416,11 @@ class GeometryEngine {
   Frame wide_building_, wide_finished_;  // See set_wide().
   std::size_t wide_placed_ = 0;
   std::array<std::int32_t, 4> position_result_{};
+  // The last projection the position test looked at in a wide frame, and
+  // its planes widened (widened_view_planes), if it is a matrix of planes.
+  Matrix planes_projection_{};
+  std::optional<Matrix> planes_widened_;
+  bool planes_known_ = false;
   std::array<std::int16_t, 3> vector_result_{};
   std::uint32_t viewport_ = 0, swap_parameter_ = 0;
   Statistics statistics_;

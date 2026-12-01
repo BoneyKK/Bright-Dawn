@@ -297,6 +297,51 @@ void GeometryEngine::attach(Arm9Io& io) {
 
 Matrix GeometryEngine::clip_matrix() const { return times(position_, projection_); }
 
+std::optional<Matrix> GeometryEngine::widened_view_planes(const Matrix& projection) {
+  using Vec = std::array<double, 4>;
+  const auto column = [&](int c) {
+    return Vec{double(projection[c]), double(projection[4 + c]), double(projection[8 + c]), double(projection[12 + c])};
+  };
+  // Of x, y and z only: the normal.
+  const auto dot = [](const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  const auto length = [&](const Vec& a) { return std::sqrt(dot(a, a)); };
+  const auto half = [](const Vec& a, const Vec& b, double sign) {
+    return Vec{(a[0] + sign * b[0]) / 2, (a[1] + sign * b[1]) / 2, (a[2] + sign * b[2]) / 2, (a[3] + sign * b[3]) / 2};
+  };
+  const Vec left = column(0), right = column(1), top = column(2), bottom = column(3);
+  // Each pair: its middle (along the forward direction) and half the
+  // difference (the right or up direction).
+  const Vec forward = half(left, right, 1), across = half(right, left, -1);
+  const Vec forward2 = half(top, bottom, 1), up = half(top, bottom, -1);
+  const double f = length(forward), a = length(across), f2 = length(forward2), u = length(up);
+  if (f == 0 || a == 0 || f2 == 0 || u == 0) return std::nullopt;
+  // Right, up and forward square to each other; both pairs look forward
+  // the same way.
+  if (std::abs(dot(forward, across)) > kPlaneSlack * f * a) return std::nullopt;
+  if (std::abs(dot(up, across)) > kPlaneSlack * u * a) return std::nullopt;
+  if (std::abs(dot(up, forward)) > kPlaneSlack * u * f) return std::nullopt;
+  if (dot(forward, forward2) < (1 - kPlaneSlack) * f * f2) return std::nullopt;
+  // The view as wide as the DS's screen is to its height, 4 to 3.
+  const double width = f / a, height = f2 / u;
+  if (std::abs(width * 3 - height * 4) > kPlaneSlack * height * 4) return std::nullopt;
+  // The sides moved out, each plane as long as it was.
+  const double times = double(kWideBoxTimes) / double(kWideBoxOver);
+  Matrix out = projection;
+  for (int c = 0; c < 2; ++c) {
+    const double sign = c == 0 ? -1 : 1;
+    const Vec was = c == 0 ? left : right;
+    Vec plane{};
+    for (int i = 0; i < 4; ++i) plane[i] = times * forward[i] + sign * across[i];
+    const double scale = length(was) / length(plane);
+    for (int i = 0; i < 4; ++i) {
+      const double v = std::round(plane[i] * scale);
+      if (std::abs(v) > 2147483647.0) return std::nullopt;
+      out[i * 4 + c] = static_cast<std::int32_t>(v);
+    }
+  }
+  return out;
+}
+
 const Matrix& GeometryEngine::clip() {
   if (clip_stale_) {
     clip_ = times(position_, projection_);
@@ -727,7 +772,15 @@ void GeometryEngine::execute(unsigned command, const std::uint32_t* p) {
       // The position also becomes the current vertex position.
       vertex_ = {low16(p[0]), high16(p[0]), low16(p[1])};
       Vertex r = at(vertex_[0], vertex_[1], vertex_[2], kOne);
-      through(r, clip());
+      // In a wide frame, a matrix of the view's planes has its sides moved
+      // out (widened_view_planes): the game then finds what is at the
+      // wide picture's sides in view, as with the box test.
+      if (wide_ && (!planes_known_ || planes_projection_ != projection_)) {
+        planes_projection_ = projection_;
+        planes_widened_ = widened_view_planes(projection_);
+        planes_known_ = true;
+      }
+      through(r, wide_ && planes_widened_ ? times(position_, *planes_widened_) : clip());
       position_result_ = {r.x, r.y, r.z, r.w};
       break;
     }
