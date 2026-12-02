@@ -106,6 +106,17 @@ class Hardware3D {
   bool capture(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
                const std::vector<std::uint32_t>& source, std::uint64_t number, int scale,
                const std::array<std::uint64_t, 3>& keep = {}, const std::vector<std::uint32_t>* sides = nullptr);
+  // Frame rate (docs/DEVELOPMENT.md, "Frame rate"): a capture made for the
+  // screen only, between two of the game's: as capture() would make it of
+  // `scene` (a scene between two of the game's) and `source`, with the
+  // weights `first` and `second` (0 to 1, for a picture's share of the
+  // game's capture's time: scene_blend::feedback_per_picture()) and
+  // `loss` of the DS's rounding loss. Its second source is the last capture
+  // made so (`go_on`) or the game's. The game's captures are left as they
+  // are. Its number, for draw(); 0 if it could not be made.
+  std::uint64_t capture_between(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
+                                const std::vector<std::uint32_t>& source, int scale, float first, float second,
+                                float loss, bool go_on, const std::vector<std::uint32_t>* sides = nullptr);
   // A screen's 2D picture: the processor's (`pixels`: 256 * 192 colours
   // with marks), or the lines the graphics hardware draws it from.
   struct Picture {
@@ -123,8 +134,11 @@ class Hardware3D {
   // DisplayEngine::kCapturedBelow, as `lines` map it. With neither, nothing
   // is put in. The texture to show; null if it could not be made (`failed`)
   // or, without the scene, that capture is not kept.
+  // `amount`, where not negative: how far the brightness goes, in
+  // sixteenths, in place of the register's (blended by time).
   SDL_Texture* draw(int which, const Picture& picture, const nds::HardwareScene* scene, std::uint64_t capture,
-                    const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed);
+                    const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed,
+                    float amount = -1.0f);
   // The same with the processor's picture.
   SDL_Texture* draw(int which, const std::vector<std::uint32_t>& screen, const nds::HardwareScene* scene,
                     std::uint64_t capture, const nds::CaptureLines* lines, std::uint16_t brightness, int scale,
@@ -154,6 +168,7 @@ class Hardware3D {
   // numbers its captures from 1 again).
   void forget_captures() {
     for (Kept& k : kept_) k.number = 0;
+    for (Kept& k : chain_) k.number = 0;
   }
   // For tests and checks: the last scene as the compute shaders drew it, as
   // the processor would (six bits each of red, green, blue and alpha, plus
@@ -221,6 +236,11 @@ class Hardware3D {
   bool modern_effects() const { return scale_ > 1 || wide_; }
   // The kept capture numbered `number`; null for none.
   const Kept* kept(std::uint64_t number) const;
+  // capture() into `into`, with `second` as its second source if given;
+  // with `weights` (first, second, loss) in place of the recipe's.
+  bool capture_into(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
+                    const std::vector<std::uint32_t>& source, Kept& into, const Kept* second,
+                    const std::array<float, 3>* weights, const std::vector<std::uint32_t>* sides);
   // `lines` into put_map_ (each line's map of the capture put in, for the
   // compose shader: x0, y0, pa, pc; then pb, pd, the bank's row, and 1 if
   // shown + 2 if it repeats + its rows times 4).
@@ -330,6 +350,13 @@ class Hardware3D {
   std::array<SDL_GPUTexture*, 2> outputs_{};  // For the top and the bottom screen,
   std::array<SDL_Texture*, 2> shown_{};       // as textures of the renderer.
   std::array<Kept, 4> kept_{};
+  // Frame rate: the captures made between the game's (capture_between()),
+  // the last at chain_at_, and the numbers they are given: apart from the
+  // console's.
+  std::array<Kept, 2> chain_{};
+  std::size_t chain_at_ = 0;
+  std::uint64_t chain_numbers_ = 0;
+  static constexpr std::uint64_t kChainNumbers = std::uint64_t{1} << 62;
   // downscaled()'s pictures, for the top and the bottom screen, and their sizes.
   std::array<SDL_GPUTexture*, 2> smaller_{};
   std::array<SDL_Texture*, 2> smaller_shown_{};

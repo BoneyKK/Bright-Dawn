@@ -163,7 +163,16 @@ class PolygonRenderer {
   // Textures are read from `video` as it is now, and decoded only when their
   // contents were not seen before.
   // `wide`: `frame` is the geometry engine's wide frame (HardwareScene::wide).
-  const HardwareScene& build_scene(const GeometryEngine::Frame& frame, const VideoMemory& video, bool wide = false);
+  const HardwareScene& build_scene(const GeometryEngine::Frame& frame, const VideoMemory& video, bool wide = false) {
+    return build_into(scene_, frame, video, wide);
+  }
+  // The same into `into`, for a scene drawn between two of the game's
+  // (Display::scene_between): scene() and the frame log stay as they are.
+  // Its serial is its own, never one of scene()'s.
+  const HardwareScene& build_between(HardwareScene& into, const GeometryEngine::Frame& frame, const VideoMemory& video,
+                                     bool wide = false) {
+    return build_into(into, frame, video, wide);
+  }
   // Called with each texture build_scene() decodes, the first time its
   // contents are seen (and again if it was let go of): its size and its
   // texels (red in the low byte, then green, blue, alpha), for the asset
@@ -278,7 +287,11 @@ class PolygonRenderer {
     int width = 0, height = 0;
     std::uint64_t last_used = 0;
   };
+  const HardwareScene& build_into(HardwareScene& scene, const GeometryEngine::Frame& frame, const VideoMemory& video,
+                                  bool wide);
   HardwareScene scene_;
+  HardwareScene* building_ = &scene_;  // The scene build_into() makes.
+  std::uint64_t between_serials_ = 0;
   std::unordered_map<std::uint64_t, Decoded> decoded_;
   std::size_t decoded_bytes_ = 0;
   std::unordered_map<std::uint64_t, std::uint32_t> scene_textures_;  // This scene's, by texture and palette words.

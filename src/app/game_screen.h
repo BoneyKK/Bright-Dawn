@@ -100,7 +100,23 @@ class GameScreen {
   void add_gamepad(SDL_JoystickID id);
   void remove_gamepad(SDL_JoystickID id);
   void read_input();
-  void upload_screens();
+  // Both screens, as the frame last run left them; but for the bottom one
+  // with `bottom_later` (draw_between() draws it).
+  void upload_screens(bool bottom_later = false);
+  // Frame rate (Settings, Graphics): what the bottom screen shows between
+  // two of the game's pictures (nds::Display::scene_between()).
+  struct Between {
+    const nds::HardwareScene* scene = nullptr;  // Null: the game's.
+    std::uint64_t capture = 0;                   // A capture made between the game's (Hardware3D::capture_between), or 0.
+    unsigned direction = 0;                      // The master brightness, by time.
+    float amount = 0;
+  };
+  // Screen i, by the graphics hardware where it can (with `between`, if
+  // given), else uploaded.
+  void draw_screen(int i, const Between* between);
+  // The bottom screen `at` DS frames after the frame last run began. False
+  // where nothing changed since the last picture (`first`: drawn always).
+  bool draw_between(double at, bool first);
   // The graphics hardware's capture of the frame just run, if it made one.
   void keep_capture();
   // --check-2d: the 2D picture the graphics hardware drew of screen `i`
@@ -176,6 +192,23 @@ class GameScreen {
   // did, and the last capture it made.
   std::array<SDL_Texture*, 2> shown_3d_{};
   std::uint64_t capture_kept_ = 0;
+  // Frame rate (Settings, Graphics): pictures a second for the bottom
+  // screen's 3D, 0 for Original; the slot of time of the last picture
+  // drawn, and when, by the clock or (unthrottled) a clock of the frames
+  // run; what an extra picture costs (a running average), not to delay the
+  // next step; whether the bottom screen shows one between the game's.
+  int frame_rate_ = 0;
+  int picture_in_frame_ = 0;  // The pictures drawn of the frame last run so far.
+  std::uint64_t picture_slot_ = ~std::uint64_t{0}, picture_ns_ = 0;
+  double between_cost_ns_ = 0;
+  bool between_shown_ = false;
+  // The game's last capture, to make again between its captures.
+  struct Chain {
+    std::uint64_t number = 0, before = 0, frame = 0, period = 1, made_ns = 0;
+    nds::CaptureRecipe recipe;
+    std::vector<std::uint32_t> source, sides;
+  };
+  Chain chain_;
   // The game's sound (Settings, Sound), mixed a frame at a time, with the
   // replacement music beside it.
   void connect_sound();

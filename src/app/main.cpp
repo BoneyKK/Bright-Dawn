@@ -117,6 +117,9 @@ constexpr const char* kUsage =
     "                        the 3D resolution) or off\n"
     "  --widescreen          the 3D scene on the main screen a third wider (16:9),\n"
     "                        with the graphics hardware\n"
+    "  --frame-rate RATE     the bottom screen's 3D drawn at 60, 90 or 120 pictures a\n"
+    "                        second, blended between the game's (with the graphics\n"
+    "                        hardware), or original (the default)\n"
     "  --mute                no sound\n"
     "  --sound-quality MODE  the game's sound mixed at full precision: enhanced (the\n"
     "                        default) or original (rounded to 10 bits, as the DS)\n"
@@ -805,6 +808,8 @@ int main(int argc, char** argv) {
       cl.overrides.emplace_back(ui::key::k3DResolution, argv[++i]);
     } else if (arg == "--edge-marking" && has_value) {
       cl.overrides.emplace_back(ui::key::kEdgeMarking, argv[++i]);
+    } else if (arg == "--frame-rate" && has_value) {
+      cl.overrides.emplace_back(ui::key::kFrameRate, argv[++i]);
     } else if (arg == "--widescreen") {
       cl.overrides.emplace_back(ui::key::kWidescreen, "on");
     } else if (arg == "--textures" && has_value) {

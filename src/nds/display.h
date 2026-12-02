@@ -32,6 +32,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -213,6 +214,41 @@ class Display {
   };
   static Blur blur_between(const std::vector<std::uint32_t>& kept, const std::vector<std::uint8_t>& bank);
 
+  // Frame rate (nds/scene_blend.h; docs/DEVELOPMENT.md, "Frame rate"): the
+  // bottom screen's last two scenes are kept with the geometry engine's
+  // recordings of them (GeometryEngine::set_recording, to be on while this
+  // is), to draw its 3D between them. Off: as before.
+  void set_blending(bool on);
+  bool blending() const { return blending_; }
+  // Two scenes further apart than this many DS frames are not blended: the
+  // game made no 3D for a while (a menu opened, the screen faded to black).
+  // The game makes one each second frame, at most four apart as a menu
+  // opens.
+  static constexpr std::uint64_t kMostSceneGap = 4;
+  // The bottom screen's 3D `at` DS frames after the frame last completed
+  // began (0 up to 1: how far the clock is to the next frame): the scene
+  // before the newest blended towards it, which is reached one scene's time
+  // after it was made. Null where the newest is to be drawn as it is: it is
+  // reached, it is a cut, nothing moves, or there are not two scenes of
+  // the bottom screen close enough together. The scene is made anew each
+  // call.
+  const HardwareScene* scene_between(double at);
+  // The bottom screen's master brightness at the same time: the way it
+  // goes (as bits 14 and 15 of the register) and how far (0 to 16), its
+  // last change blended over the time between it and the change before.
+  struct Brightness {
+    unsigned direction = 0;
+    float amount = 0;
+  };
+  Brightness brightness_between(double at) const;
+  // What the last scene_between() did, for the frame log and checks.
+  struct BetweenStats {
+    std::size_t groups = 0, blended = 0, cuts = 0;
+    bool camera_cut = false;
+    double t = 1;
+  };
+  const BetweenStats& between_stats() const { return between_stats_; }
+
   DisplayEngine& main_engine() { return main_; }
   DisplayEngine& second_engine() { return second_; }
   std::uint32_t capture_control() const { return capture_control_; }
@@ -352,6 +388,25 @@ class Display {
   WideHud hud_;
   GeometryEngine::Frame hud_frame_;  // The wide frame as the HUD draws it.
   std::map<std::string, std::uint64_t> notes_;
+  // Frame rate: the bottom screen's last two scenes (the newest second),
+  // with the frame each was made in.
+  struct Kept3D {
+    std::shared_ptr<const GeometryEngine::Recording> recording;
+    std::uint64_t frame = 0;
+    bool on_bottom = false, wide = false;
+  };
+  bool blending_ = false;
+  std::array<Kept3D, 2> scenes_kept_{};
+  HardwareScene between_;
+  GeometryEngine::Frame between_hud_frame_;
+  BetweenStats between_stats_;
+  // The bottom screen's master brightness: its last two values, with the
+  // frame each began in.
+  struct Bright {
+    std::uint16_t value = 0;
+    std::uint64_t frame = 0;
+  };
+  Bright bright_before_, bright_now_;
 };
 
 }  // namespace bd::nds

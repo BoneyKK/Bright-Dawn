@@ -420,6 +420,10 @@ void Hardware3D::release_targets() {
     if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
     k = Kept{};
   }
+  for (Kept& k : chain_) {
+    if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
+    k = Kept{};
+  }
   for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_})
     if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
   scene_target_ = fog_marks_ = numbers_ = depth_ = edges_ = nearby_ = outlines_ = nullptr;
@@ -571,6 +575,8 @@ const Hardware3D::Kept* Hardware3D::kept(std::uint64_t number) const {
   if (number == 0) return nullptr;
   for (const Kept& k : kept_)
     if (k.number == number) return &k;
+  for (const Kept& k : chain_)
+    if (k.number == number) return &k;
   return nullptr;
 }
 
@@ -578,11 +584,7 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
                          const std::vector<std::uint32_t>& source, std::uint64_t number, int scale,
                          const std::array<std::uint64_t, 3>& keep, const std::vector<std::uint32_t>* sides) {
   if (!ready(scale)) return false;
-  // The second source: a kept capture, or the bank as it is.
-  SDL_GPUTexture* second = nullptr;
   const Kept* read = kept(recipe.second_capture);
-  if (read != nullptr) second = read->texture;
-  else if (recipe.second_pixels.size() == 0x10000) second = bank_;
   const Kept* put = kept(recipe.put_capture);
   // In place of one the console no longer keeps (`keep`), else of the
   // oldest; not of one it reads.
@@ -597,11 +599,52 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
       into = &k;
   }
   into->number = 0;
+  if (!capture_into(scene, recipe, source, *into, read, nullptr, sides)) return false;
+  into->number = number;
+  return true;
+}
+
+std::uint64_t Hardware3D::capture_between(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
+                                          const std::vector<std::uint32_t>& source, int scale, float first,
+                                          float second, float loss, bool go_on,
+                                          const std::vector<std::uint32_t>* sides) {
+  if (!ready(scale)) return 0;
+  Kept& into = chain_[1 - chain_at_];
+  if (into.texture == nullptr) {
+    into.texture = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width_, 256 * scale_);
+    if (into.texture == nullptr) return 0;
+  }
+  const Kept& last = chain_[chain_at_];
+  const Kept* second_source = go_on && last.number != 0 ? &last : kept(recipe.second_capture);
+  const std::array<float, 3> weights = {first, second, loss};
+  into.number = 0;
+  if (!capture_into(scene, recipe, source, into, second_source, &weights, sides)) return 0;
+  into.number = kChainNumbers | ++chain_numbers_;
+  chain_at_ = 1 - chain_at_;
+  return into.number;
+}
+
+bool Hardware3D::capture_into(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
+                              const std::vector<std::uint32_t>& source, Kept& into, const Kept* read,
+                              const std::array<float, 3>* weights, const std::vector<std::uint32_t>* sides) {
+  // The second source: a kept capture, or the bank as it is.
+  SDL_GPUTexture* second = nullptr;
+  if (read != nullptr) second = read->texture;
+  else if (recipe.second_pixels.size() == 0x10000) second = bank_;
+  const Kept* put = kept(recipe.put_capture);
   ComposeUniforms uniforms{};
   uniforms.options[0] = 1;
   uniforms.options[1] = modern_effects() ? 1.0f : 0.0f;
   uniforms.capture[0] = std::min(recipe.source, 2u) | (recipe.only_3d ? 4u : 0u);
   uniforms.capture[1] = recipe.weight_first | recipe.weight_second << 8;
+  if (weights != nullptr) {
+    // Weights by time, in place of the game's sixteenths.
+    uniforms.capture[1] |= 1u << 31;
+    uniforms.options[2] = (*weights)[0];
+    uniforms.options[3] = (*weights)[1];
+    uniforms.brightness[2] = (*weights)[2];
+  }
   uniforms.capture[2] = recipe.width | recipe.height << 16;
   uniforms.capture[3] = (recipe.write_start & 0xFFFF) | (recipe.read_start & 0xFFFF) << 16;
   if (recipe.source != 0 && second == nullptr) uniforms.capture[0] = recipe.only_3d ? 4u : 0u;
@@ -617,14 +660,12 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
   Picture picture;
   picture.pixels = &source;
   picture.sides = sides;
-  if (!run(&scene, picture, put != nullptr ? put->texture : nullptr, second, bank, into->texture, uniforms))
-    return false;
-  into->number = number;
-  return true;
+  return run(&scene, picture, put != nullptr ? put->texture : nullptr, second, bank, into.texture, uniforms);
 }
 
 SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::HardwareScene* scene, std::uint64_t capture,
-                              const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed) {
+                              const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed,
+                              float amount) {
   failed = true;
   if (!ready(scale)) return nullptr;
   const Kept* put = kept(capture);
@@ -650,7 +691,8 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   uniforms.put_info[2] = scene == nullptr ? 1u : 0u;
   const unsigned direction = brightness >> 14;
   uniforms.brightness[0] = direction == 1 || direction == 2 ? static_cast<float>(direction) : 0.0f;
-  uniforms.brightness[1] = static_cast<float>(std::min(brightness & 0x1F, 16)) / 16.0f;
+  uniforms.brightness[1] = amount >= 0 ? std::min(amount, 16.0f) / 16.0f
+                                       : static_cast<float>(std::min(brightness & 0x1F, 16)) / 16.0f;
   log_compose_column_ = (which & 1) == 0 ? frame_log::kComposeTop : frame_log::kComposeBottom;
   if (!run(scene, picture, uniforms.put_info[0] != 0 ? put->texture : nullptr, nullptr, nullptr,
            outputs_[static_cast<std::size_t>(which & 1)], uniforms, scene != nullptr || capture != 0))

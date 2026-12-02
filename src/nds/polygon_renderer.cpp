@@ -272,18 +272,21 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
     found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0}).first;
   }
   found->second.last_used = scene_.serial;
-  scene_.textures.push_back({hash, found->second.width, found->second.height, found->second.pixels});
-  const auto index = static_cast<std::uint32_t>(scene_.textures.size() - 1);
+  building_->textures.push_back({hash, found->second.width, found->second.height, found->second.pixels});
+  const auto index = static_cast<std::uint32_t>(building_->textures.size() - 1);
   scene_textures_.emplace(words, index);
   return index;
 }
 
-const HardwareScene& PolygonRenderer::build_scene(const GeometryEngine::Frame& frame, const VideoMemory& video, bool wide) {
-  if (keep_inputs_) keep(frame, video);
+const HardwareScene& PolygonRenderer::build_into(HardwareScene& scene, const GeometryEngine::Frame& frame,
+                                                  const VideoMemory& video, bool wide) {
+  const bool own = &scene == &scene_;
+  if (keep_inputs_ && own) keep(frame, video);
   frame_ = &frame;
   video_ = &video;
+  building_ = &scene;
   make_shapes(frame);
-  {
+  if (own) {
     frame_log::Counts& c = frame_log::state().counts;
     c.polygons = frame.polygons.size();
     c.vertices = frame.vertices.size();
@@ -291,8 +294,9 @@ const HardwareScene& PolygonRenderer::build_scene(const GeometryEngine::Frame& f
     c.anti_aliasing = (control_ & kAntiAliasing) != 0;
     c.fog = (control_ & kFog) != 0;
   }
-  HardwareScene& scene = scene_;
-  ++scene.serial;
+  // A scene between two of the game's: a serial apart from theirs.
+  if (own) ++scene.serial;
+  else scene.serial = (std::uint64_t{1} << 63) | ++between_serials_;
   scene.wide = wide;
   scene.vertices.clear();
   scene.runs.clear();
@@ -519,7 +523,7 @@ const HardwareScene& PolygonRenderer::build_scene(const GeometryEngine::Frame& f
   add(true);
 
   // Textures not used for a second are forgotten once many are kept.
-  if (decoded_bytes_ > (std::size_t{64} << 20)) {
+  if (own && decoded_bytes_ > (std::size_t{64} << 20)) {
     for (auto it = decoded_.begin(); it != decoded_.end();) {
       if (it->second.last_used + 60 < scene.serial) {
         decoded_bytes_ -= it->second.pixels->size() * 4;
@@ -529,9 +533,12 @@ const HardwareScene& PolygonRenderer::build_scene(const GeometryEngine::Frame& f
       }
     }
   }
-  frame_log::state().counts.scene_textures = scene.textures.size();
-  frame_log::state().counts.gpu_vertices = scene.vertices.size();
-  frame_log::state().counts.scene_draws = scene.runs.size();
+  if (own) {
+    frame_log::state().counts.scene_textures = scene.textures.size();
+    frame_log::state().counts.gpu_vertices = scene.vertices.size();
+    frame_log::state().counts.scene_draws = scene.runs.size();
+  }
+  building_ = &scene_;
   frame_ = nullptr;
   video_ = nullptr;
   return scene;

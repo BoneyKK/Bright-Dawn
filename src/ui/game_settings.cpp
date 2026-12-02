@@ -103,6 +103,13 @@ std::vector<SettingDef> game_setting_definitions() {
                         "Sets the outlines the game draws around 3D models (edge marking): as wide as a DS pixel at "
                         "any resolution, one pixel wide, or none.",
                         {{"original", "Original thickness"}, {"pixel", "1 pixel"}, {"off", "Off"}}, "original"));
+  defs.push_back(choice(key::kFrameRate, "Graphics", "Frame rate",
+                        "Draws the bottom screen's 3D at this many pictures a second, with the graphics hardware: "
+                        "between two of the game's pictures, each model is drawn where it is at that time. The "
+                        "game still runs at its own speed, and the top screen, the text and the menus stay as it "
+                        "draws them. At most as many as the screen refreshes when it waits for the screen's "
+                        "refresh. The 3D is shown up to 33 ms later than with Original.",
+                        {{"original", "Original"}, {"60", "60"}, {"90", "90"}, {"120", "120"}}, "original"));
   defs.push_back(toggle(key::kWidescreen, "Graphics", "Widescreen (3D)",
                         "With the graphics hardware, shows the 3D scene on the main screen a third wider (16:9). "
                         "The 2D pictures stay 4:3, but for the HUD (Widescreen HUD).",
@@ -377,6 +384,12 @@ nds::EdgeMarking edge_marking(const platform::Settings& settings) {
   using Marking = nds::EdgeMarking;
   const std::string chosen = settings.choice(key::kEdgeMarking);
   return chosen == "off" ? Marking::Off : chosen == "pixel" ? Marking::OnePixel : Marking::OriginalThickness;
+}
+
+int frame_rate(const platform::Settings& settings) {
+  const std::string chosen = settings.choice(key::kFrameRate);
+  const int rate = chosen == "60" ? 60 : chosen == "90" ? 90 : chosen == "120" ? 120 : 0;
+  return std::min(rate, kMostFrameRate);
 }
 
 int resolution_3d(const platform::Settings& settings, int shown_height) {

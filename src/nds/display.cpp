@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "debug/frame_log.h"
+#include "nds/scene_blend.h"
 
 namespace bd::nds {
 
@@ -166,6 +167,13 @@ void Display::line_begins(unsigned line) {
         }
         have_scene_ = true;
         ++statistics_.pictures_3d;
+        // Frame rate: the scene's recording, once (the scene can be made
+        // again of the same frame).
+        if (blending_ && geometry_.recorded() != nullptr && geometry_.recorded() != scenes_kept_[1].recording) {
+          scenes_kept_[0] = scenes_kept_[1];
+          scenes_kept_[1] = Kept3D{geometry_.recorded(), statistics_.frames, (power_control_ & kMainOnTop) == 0,
+                                   geometry_.wide()};
+        }
       }
       // A capture is also written to video memory, where the game can read
       // it back (as a texture or a background, as the start of a battle
@@ -519,7 +527,75 @@ void Display::vertical_blank() {
       capture_at_sides(main_fill, &sides);
   }
   if (by_hardware_[0] && main_.sides()) capture_at_sides(main_fill, nullptr);
+  if (blending_ && frame_fills_[1].brightness != bright_now_.value) {
+    bright_before_ = bright_now_;
+    bright_now_ = Bright{frame_fills_[1].brightness, statistics_.frames};
+  }
   ++statistics_.frames;
+}
+
+void Display::set_blending(bool on) {
+  blending_ = on;
+  scenes_kept_ = {};
+  bright_before_ = bright_now_ = Bright{};
+  between_stats_ = {};
+}
+
+const HardwareScene* Display::scene_between(double at) {
+  between_stats_ = {};
+  const Kept3D& a = scenes_kept_[0];
+  const Kept3D& b = scenes_kept_[1];
+  if (!blending_ || a.recording == nullptr || b.recording == nullptr || !a.on_bottom || !b.on_bottom ||
+      a.wide != b.wide || statistics_.frames == 0)
+    return nullptr;
+  // The scene before and the newest each count from the frame it was made
+  // in; the newest is reached one scene's time after its own.
+  const std::uint64_t period = b.frame - a.frame;
+  if (period == 0 || period > kMostSceneGap || statistics_.frames - 1 < b.frame) return nullptr;
+  const double t = (static_cast<double>(statistics_.frames - 1 - b.frame) + at) / static_cast<double>(period);
+  between_stats_.t = t;
+  if (t >= 1) return nullptr;
+  const scene_blend::Blended blended = scene_blend::blend_scene(a.recording->groups, b.recording->groups, std::max(t, 0.0));
+  between_stats_.groups = b.recording->groups.size();
+  between_stats_.cuts = blended.cuts;
+  between_stats_.camera_cut = blended.camera_cut;
+  for (const auto& clip : blended.clips) between_stats_.blended += clip ? 1 : 0;
+  if (between_stats_.blended == 0) return nullptr;
+  const GeometryEngine::Replayed replayed = GeometryEngine::replay(*b.recording, blended.clips);
+  if (b.wide && hud_.on()) {
+    // On a copy: what the HUD found stays the game's scene's.
+    WideHud hud = hud_;
+    hud.apply_3d(replayed.wide, between_hud_frame_);
+    renderer_.build_between(between_, between_hud_frame_, video_, true);
+  } else if (b.wide) {
+    renderer_.build_between(between_, replayed.wide, video_, true);
+  } else {
+    renderer_.build_between(between_, replayed.frame, video_);
+  }
+  return &between_;
+}
+
+Display::Brightness Display::brightness_between(double at) const {
+  const auto direction = [](std::uint16_t v) { return static_cast<unsigned>(v >> 14); };
+  const auto amount = [&](std::uint16_t v) {
+    return direction(v) == 1 || direction(v) == 2 ? static_cast<float>(std::min(v & 0x1F, 16)) : 0.0f;
+  };
+  const std::uint16_t now = frame_fills_[1].brightness;
+  Brightness result{direction(now), amount(now)};
+  if (!blending_ || statistics_.frames == 0 || now != bright_now_.value) return result;
+  const std::uint64_t period = bright_now_.frame - bright_before_.frame;
+  if (period == 0 || period > kMostSceneGap || statistics_.frames - 1 < bright_now_.frame) return result;
+  const double t = (static_cast<double>(statistics_.frames - 1 - bright_now_.frame) + at) / static_cast<double>(period);
+  if (t >= 1) return result;
+  // From nothing, or towards nothing, it goes the way of the other; a
+  // change of way is not blended.
+  const float before = amount(bright_before_.value);
+  unsigned way = result.direction;
+  if (result.amount == 0) way = direction(bright_before_.value);
+  else if (before != 0 && direction(bright_before_.value) != result.direction) return result;
+  result.direction = way;
+  result.amount = before + (result.amount - before) * static_cast<float>(std::max(t, 0.0));
+  return result;
 }
 
 bool Display::in_video_memory(const Kept& kept) const {

@@ -16,6 +16,7 @@
 #include "debug/frame_log.h"
 #include "gfx/screen_image.h"
 #include "imgui.h"
+#include "nds/scene_blend.h"
 #include "nds/scene_dump.h"
 #include "ui/game_settings.h"
 
@@ -346,6 +347,17 @@ void GameScreen::apply_settings(bool first) {
   // puts it (nds::WideHud).
   wide_hud_ = wide_ && s.choice(key::kWidescreenHud) == "wide";
   console_->geometry().set_wide_hud(wide_hud_);
+  // Frame rate: the bottom screen's 3D drawn between the game's scenes,
+  // with the graphics hardware. Original: as before, nothing recorded.
+  const int rate = hardware ? ui::frame_rate(s) : 0;
+  if (rate != frame_rate_) {
+    frame_rate_ = rate;
+    console_->geometry().set_recording(rate != 0);
+    console_->display().set_blending(rate != 0);
+    chain_ = Chain{};
+    between_shown_ = false;
+    between_cost_ns_ = 0;
+  }
   console_->polygon_renderer().set_edge_marking(ui::edge_marking(s));
   console_->polygon_renderer().keep_inputs(!app_.options.dump_3d.empty());
   const bool smooth = ui::smooth_textures(s);
@@ -433,8 +445,39 @@ bool GameScreen::frame() {
     count_rates(true, false);
     return true;
   }
-  upload_screens();
+  // Frame rate: the bottom screen is drawn by draw_between(), at the times
+  // of its pictures. Unthrottled, those are evenly spaced on a clock of the
+  // frames run, so that each is as it would be shown.
+  const double step_ns = 1e9 * static_cast<double>(platform::FrameClock::kCyclesPerFrame) /
+                         static_cast<double>(platform::FrameClock::kCyclesPerSecond);
+  const double slot_ns = frame_rate_ != 0 ? 1e9 / frame_rate_ : 0;
+  const double frame_start_ns = static_cast<double>(frames_run_ - 1) * step_ns;
+  double next_slot = frame_rate_ != 0 ? std::ceil(frame_start_ns / slot_ns) : 0;
+  upload_screens(frame_rate_ != 0);
+  picture_in_frame_ = 0;
   for (bool first = true;; first = false) {
+    if (frame_rate_ != 0) {
+      if (app_.options.unthrottled) {
+        const double at_ns = std::max(next_slot * slot_ns, frame_start_ns);
+        picture_ns_ = static_cast<std::uint64_t>(at_ns);
+        draw_between((at_ns - frame_start_ns) / step_ns, first);
+        next_slot += 1;
+      } else {
+        const std::uint64_t now = SDL_GetTicksNS();
+        const auto slot = static_cast<std::uint64_t>(static_cast<double>(now) * frame_rate_ / 1e9);
+        // A picture for each slot of the rate's time, but not where it
+        // would make the next step late.
+        if (first || (slot != picture_slot_ &&
+                      static_cast<double>(clock_.until_due()) > 1.5 * between_cost_ns_ + 500'000.0)) {
+          picture_slot_ = slot;
+          picture_ns_ = now;
+          if (draw_between(clock_.alpha(), first)) {
+            const double cost = static_cast<double>(SDL_GetTicksNS() - now);
+            between_cost_ns_ = between_cost_ns_ == 0 ? cost : 0.9 * between_cost_ns_ + 0.1 * cost;
+          }
+        }
+      }
+    }
     // With the frame log on, the filter passes are recorded and the wait
     // for the swapchain is made before the picture is presented, so that
     // each has a time of its own.
@@ -443,7 +486,7 @@ bool GameScreen::frame() {
       draw();
       if (frame_log::enabled()) SDL_FlushRenderer(app_.renderer);
     }
-    if (first && capture_now) capture(capture_last);
+    if ((first || (frame_rate_ != 0 && app_.options.unthrottled)) && capture_now) capture(capture_last);
     if (first && capture_asked_) capture_this_frame();
     if (overlay_shown_) {
       frame_log::Scope frame_log_scope(frame_log::kFilter);
@@ -463,9 +506,20 @@ bool GameScreen::frame() {
     }
     ++frame_log::state().counts.pictures;
     count_rates(first, true);
-    if (app_.options.unthrottled) break;
+    ++picture_in_frame_;
+    if (app_.options.unthrottled) {
+      // The next picture of the rate, if its time is in this frame.
+      if (frame_rate_ != 0 && next_slot * slot_ns < frame_start_ns + step_ns) continue;
+      break;
+    }
     if (!vsync_) {
-      const std::uint64_t wait = clock_.until_due();
+      std::uint64_t wait = clock_.until_due();
+      // Frame rate: to the next picture's time, if that comes first.
+      if (frame_rate_ != 0) {
+        const double next = (std::floor(static_cast<double>(SDL_GetTicksNS()) * frame_rate_ / 1e9) + 1) * 1e9 / frame_rate_;
+        const double until = next - static_cast<double>(SDL_GetTicksNS());
+        if (until > 0 && until < static_cast<double>(wait)) wait = static_cast<std::uint64_t>(until);
+      }
       frame_log::Scope frame_log_scope(frame_log::kPaceWait);
       if (wait != 0) SDL_DelayPrecise(wait);
     }
@@ -793,7 +847,12 @@ void GameScreen::read_input() {
   }
 }
 
-void GameScreen::upload_screens() {
+void GameScreen::upload_screens(bool bottom_later) {
+  for (int i = 0; i < 2; ++i)
+    if (i == 0 || !bottom_later) draw_screen(i, nullptr);
+}
+
+void GameScreen::draw_screen(int i, const Between* between) {
   const auto upload = [&](SDL_Texture* texture, const std::vector<std::uint32_t>& screen) {
     if (screen.size() != std::size_t{gfx::kScreenWidth} * gfx::kScreenHeight) return;
     frame_log::Scope frame_log_scope(frame_log::kUpload);
@@ -802,20 +861,20 @@ void GameScreen::upload_screens() {
     SDL_UpdateTexture(texture, nullptr, pixels_.data(), gfx::kScreenWidth * 4);
   };
   const nds::Display& display = console_->display();
-  // Each screen with what the graphics hardware puts in where it is marked
+  const auto n = static_cast<std::size_t>(i);
+  enlarged_stale_[n] = true;
+  // The screen with what the graphics hardware puts in where it is marked
   // (the frame's scene, or a capture it made), at the resolution for the
   // screens as they were last laid out.
   // A screen whose 2D picture the processor did not draw is drawn by the
   // graphics hardware from its lines (nds/frame_2d.h), with nothing put in
   // where nothing is.
-  for (int i = 0; i < 2; ++i) {
-    shown_3d_[static_cast<std::size_t>(i)] = nullptr;
-    const nds::Display::ScreenFill& fill = display.frame_fill(i);
-    const nds::Frame2D& lines = display.screen_2d(i);
-    const gfx::Rect& place = i == 0 ? screens_.top : screens_.bottom;
-    if ((fill.fill == nds::Display::Fill::kNone && !lines.by_hardware) || !hardware_.is_open() || hardware_failed_ ||
-        place.h <= 0)
-      continue;
+  shown_3d_[n] = nullptr;
+  const nds::Display::ScreenFill& fill = display.frame_fill(i);
+  const nds::Frame2D& lines = display.screen_2d(i);
+  const gfx::Rect& place = i == 0 ? screens_.top : screens_.bottom;
+  if (!((fill.fill == nds::Display::Fill::kNone && !lines.by_hardware) || !hardware_.is_open() || hardware_failed_ ||
+        place.h <= 0)) {
     Hardware3D::Picture picture;
     if (lines.by_hardware) {
       picture.lines = &lines;
@@ -824,22 +883,85 @@ void GameScreen::upload_screens() {
       picture.pixels = i == 0 ? &display.top_screen() : &display.bottom_screen();
       if (!display.screen_sides(i).empty()) picture.sides = &display.screen_sides(i);
     }
+    const nds::HardwareScene* scene =
+        fill.fill == nds::Display::Fill::kScene ? &console_->polygon_renderer().scene() : nullptr;
+    std::uint64_t capture = fill.capture;
+    std::uint16_t brightness = fill.brightness;
+    float amount = -1;
+    if (between != nullptr) {
+      // Frame rate: the scene, the capture and the brightness between two
+      // of the game's.
+      if (scene != nullptr && between->scene != nullptr) scene = between->scene;
+      if (between->capture != 0) capture = between->capture;
+      brightness = static_cast<std::uint16_t>((brightness & 0x3FFF) | between->direction << 14);
+      amount = between->amount;
+    }
     bool failed = false;
-    SDL_Texture* t = hardware_.draw(i, picture,
-                                    fill.fill == nds::Display::Fill::kScene ? &console_->polygon_renderer().scene() : nullptr,
-                                    fill.capture, &fill.lines, fill.brightness, scale_3d(), failed);
+    SDL_Texture* t =
+        hardware_.draw(i, picture, scene, capture, &fill.lines, brightness, scale_3d(), failed, amount);
     if (failed) {
       give_up_hardware(lines.by_hardware ? "draw a 2D picture" : "draw a 3D scene");
-      break;
+    } else {
+      if (lines.by_hardware && app_.options.check_2d) check_2d(i, fill.fill != nds::Display::Fill::kNone);
+      if (t != nullptr)
+        SDL_SetTextureScaleMode(t, filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+      shown_3d_[n] = t;
     }
-    if (lines.by_hardware && app_.options.check_2d) check_2d(i, fill.fill != nds::Display::Fill::kNone);
-    if (t != nullptr)
-      SDL_SetTextureScaleMode(t, filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-    shown_3d_[static_cast<std::size_t>(i)] = t;
   }
-  if (shown_3d_[0] == nullptr) upload(top_, display.top_screen());
-  if (shown_3d_[1] == nullptr) upload(bottom_, display.bottom_screen());
-  enlarged_stale_ = {true, true};
+  if (shown_3d_[n] == nullptr) upload(i == 0 ? top_ : bottom_, i == 0 ? display.top_screen() : display.bottom_screen());
+}
+
+bool GameScreen::draw_between(double at, bool first) {
+  nds::Display& display = console_->display();
+  const nds::Display::ScreenFill& fill = display.frame_fill(1);
+  Between between;
+  {
+    frame_log::Scope frame_log_scope(frame_log::kBuildScene);
+    between.scene = display.scene_between(at);
+  }
+  const nds::Display::Brightness bright = display.brightness_between(at);
+  between.direction = bright.direction;
+  between.amount = bright.amount;
+  const float register_amount =
+      (fill.brightness >> 14) == 1 || (fill.brightness >> 14) == 2 ? static_cast<float>(std::min(fill.brightness & 0x1F, 16)) : 0.0f;
+  const bool brightness_between = bright.amount != register_amount || bright.direction != (fill.brightness >> 14);
+  // A capture the screen shows, made of the scene and fed back (a trail):
+  // made again for this picture, of the scene between, with weights for
+  // the time since the last (scene_blend::feedback_per_picture), so that
+  // the trail keeps its length and strength.
+  const std::uint64_t now = picture_ns_;
+  const double step_ns = 1e9 * static_cast<double>(platform::FrameClock::kCyclesPerFrame) /
+                         static_cast<double>(platform::FrameClock::kCyclesPerSecond);
+  // The screen shows the game's newest capture, or (in the frame that makes
+  // it) the one before.
+  if (fill.fill == nds::Display::Fill::kCapture && chain_.number != 0 &&
+      (fill.capture == chain_.number || fill.capture == chain_.before) && chain_.recipe.source != 1) {
+    const bool go_on = chain_.made_ns != 0 && now > chain_.made_ns &&
+                       static_cast<double>(now - chain_.made_ns) < 3 * step_ns;
+    double first_weight = 1, second_weight = 0;
+    if (chain_.recipe.source == 2) {
+      first_weight = std::min(chain_.recipe.weight_first, 16u) / 16.0;
+      second_weight = std::min(chain_.recipe.weight_second, 16u) / 16.0;
+    }
+    // Pictures in the time of one of the game's captures.
+    const double pictures =
+        go_on ? std::max(1.0, static_cast<double>(chain_.period) * step_ns / static_cast<double>(now - chain_.made_ns))
+              : 1.0;
+    const nds::scene_blend::Weights w = nds::scene_blend::feedback_per_picture(first_weight, second_weight, pictures);
+    const double loss = pictures <= 1 ? 1.0 : second_weight >= 1 ? 1 / pictures : (1 - w.second) / (1 - second_weight);
+    const nds::HardwareScene& scene = between.scene != nullptr ? *between.scene : console_->polygon_renderer().scene();
+    between.capture = hardware_.capture_between(scene, chain_.recipe, chain_.source, scale_3d(),
+                                                static_cast<float>(w.first), static_cast<float>(w.second),
+                                                static_cast<float>(loss), go_on,
+                                                chain_.sides.empty() ? nullptr : &chain_.sides);
+    if (between.capture != 0) chain_.made_ns = now;
+  }
+  const bool changed = between.scene != nullptr || between.capture != 0 || brightness_between;
+  // Nothing moves: the game's own picture, drawn once.
+  if (!first && !changed && !between_shown_) return false;
+  draw_screen(1, changed ? &between : nullptr);
+  between_shown_ = changed;
+  return true;
 }
 
 void GameScreen::check_2d(int i, bool with_marks) {
@@ -869,6 +991,17 @@ void GameScreen::keep_capture() {
   const std::uint64_t number = display.frame_capture();
   if (number == 0 || number == capture_kept_ || !hardware_.is_open() || hardware_failed_) return;
   capture_kept_ = number;
+  if (frame_rate_ != 0) {
+    // Frame rate: the capture as the game made it, to make again between
+    // its captures (draw_between()), and how many frames since the last.
+    chain_.period = chain_.frame != 0 ? std::min<std::uint64_t>(frames_run_ - chain_.frame, nds::Display::kMostSceneGap) : 1;
+    chain_.frame = frames_run_;
+    chain_.before = chain_.number;
+    chain_.number = number;
+    chain_.recipe = display.capture_recipe();
+    chain_.source = display.capture_source();
+    chain_.sides = display.capture_sides();
+  }
   if (!hardware_.capture(console_->polygon_renderer().scene(), display.capture_recipe(), display.capture_source(), number,
                          scale_3d(), display.kept_numbers(),
                          display.capture_sides().empty() ? nullptr : &display.capture_sides()))
@@ -884,6 +1017,9 @@ void GameScreen::give_up_hardware(const char* why) {
                          ", so the processor draws the 3D pictures from now on");
   hardware_failed_ = true;
   shown_3d_ = {};
+  frame_rate_ = 0;
+  console_->geometry().set_recording(false);
+  console_->display().set_blending(false);
   wide_ = false;
   hardware_.set_wide(false);
   console_->geometry().set_wide(false);
@@ -1047,7 +1183,12 @@ void GameScreen::capture(bool last) {
     return;
   }
   std::filesystem::path file = app_.options.capture;
-  if (!last) file.replace_filename(file.stem().string() + "-" + std::to_string(frames_run_) + file.extension().string());
+  // Frame rate, unthrottled: a frame's later pictures are numbered after
+  // its own (-1200.1).
+  if (!last)
+    file.replace_filename(file.stem().string() + "-" + std::to_string(frames_run_) +
+                          (picture_in_frame_ > 0 ? "." + std::to_string(picture_in_frame_) : std::string()) +
+                          file.extension().string());
   const std::string name = file.string();
   if (SDL_SaveBMP(surface, name.c_str())) {
     if (last) {

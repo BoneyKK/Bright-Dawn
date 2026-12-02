@@ -35,6 +35,7 @@ inline constexpr std::string_view k3DResolution = "graphics.resolution_3d";
 inline constexpr std::string_view kFineCoordinates = "graphics.fine_coordinates";
 inline constexpr std::string_view kEdgeMarking = "graphics.edge_marking";
 inline constexpr std::string_view kWidescreen = "graphics.widescreen";
+inline constexpr std::string_view kFrameRate = "graphics.frame_rate";
 inline constexpr std::string_view kWidescreenHud = "graphics.widescreen_hud";
 inline constexpr std::string_view kSound = "sound.enabled";
 inline constexpr std::string_view kVolume = "sound.volume";
@@ -129,6 +130,10 @@ int resolution_3d(const platform::Settings& settings, int shown_height);
 // The outlines the game asks for (edge marking): off, one DS pixel wide at
 // any resolution, or one pixel of the resolution drawn at.
 nds::EdgeMarking edge_marking(const platform::Settings& settings);
+// The pictures a second the bottom screen's 3D is drawn at (60 to
+// kMostFrameRate), or 0 for Original: as the game draws it.
+inline constexpr int kMostFrameRate = 120;
+int frame_rate(const platform::Settings& settings);
 // The language the console is set to, which the game reads at its start.
 nds::UserSettings::Language game_language(const platform::Settings& settings);
 

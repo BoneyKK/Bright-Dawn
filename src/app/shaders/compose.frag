@@ -407,18 +407,23 @@ void main() {
   if (u_put_info.y != 0u) second = kept_colour(u_second, from, false);
   else if (in_bank) second = texture(u_second, from / 256.0).rgb;
   uint source = u_capture.x & 3u;
-  if (modern()) {
+  // Bit 31 of y: a capture between two of the game's (the frame rate set
+  // above the game's), with weights by time in u_options.z and w and the
+  // share of the rounding loss in u_brightness.z.
+  const bool by_time = (u_capture.y & 0x80000000u) != 0u;
+  if (modern() || by_time) {
     // Eight bits a part; blended in sixteenths, as the DS's weights are.
     // The DS rounds each blend down to its five bits: a fifteen
     // thirty-seconds of a step lost on average (kBlendLoss), which keeps a
     // fed-back capture a little darker and makes the swirl whiten more
     // slowly. That loss is taken off, so that they look as on the DS.
     const float kBlendLoss = 15.0 / 32.0 / 31.0;
-    const float weight_first = float(min(u_capture.y & 31u, 16u)) / 16.0;
-    const float weight_second = float(min((u_capture.y >> 8) & 31u, 16u)) / 16.0;
+    const float weight_first = by_time ? u_options.z : float(min(u_capture.y & 31u, 16u)) / 16.0;
+    const float weight_second = by_time ? u_options.w : float(min((u_capture.y >> 8) & 31u, 16u)) / 16.0;
+    const float loss = by_time ? kBlendLoss * u_brightness.z : kBlendLoss;
     o_colour.rgb = source == 0u   ? first
                    : source == 1u ? second
-                                  : clamp(first * weight_first + second * weight_second - kBlendLoss, 0.0, 1.0);
+                                  : clamp(first * weight_first + second * weight_second - loss, 0.0, 1.0);
     return;
   }
   uvec3 kept;
