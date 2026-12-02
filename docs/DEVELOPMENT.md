@@ -725,6 +725,106 @@ they are, as many emulators keep a DS save. Beside it, `.sav.backup` is the
 save as it was before the last run that changed it. A save file that cannot
 be used is said so at the start and never written over.
 
+## Performance: threads and where the time goes
+
+Measured before the work on worker threads, on the computer the program is
+developed on, which is like the CI machines: 4 cores of an Intel Xeon at
+2.1 GHz, no graphics card, Vulkan by Mesa's llvmpipe (lavapipe 25.2), which
+does the graphics hardware's work on 4 threads of its own. Its numbers are
+therefore far larger than with a graphics card, and its "GPU" times are
+processor time on those threads. The cave save, unthrottled, a scripted
+run: the field (frames 850 to 960, walking), a battle (1200 to 1600,
+attacks and Psynergy) and the field's menu (860 to 990, open, the cursor
+moving). Mean per DS frame in ms, from the frame log in sync mode
+(`--frame-log-sync`: each GPU pass is waited for, so each has its own
+time). "1x" is 4:3; "4x" is 4x widescreen. *Original* and 120 are the
+*Frame rate* setting.
+
+| Part | 1x field | 1x battle | 1x menu | 1x 120 field | 1x 120 battle | 4x field | 4x battle | 4x menu | 4x 120 field | 4x 120 battle | 4x 120 menu |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ARM9 game code (translated, and its bus and BIOS calls) | 3.42 | 2.84 | 2.21 | 3.70 | 3.00 | 4.74 | 2.61 | 2.11 | 3.61 | 2.98 | 1.97 |
+| ARM7 and sound (IPC, sound driver, sequences, sound hardware) | 0.37 | 0.76 | 0.38 | 0.38 | 0.79 | 0.47 | 0.70 | 0.35 | 0.37 | 0.77 | 0.34 |
+| DMA, timers, interrupts | 0.37 | 0.46 | 0.35 | 0.38 | 0.50 | 0.53 | 0.42 | 0.35 | 0.36 | 0.47 | 0.32 |
+| Geometry engine | 1.14 | 0.52 | 0.04 | 1.41 | 0.70 | 1.74 | 0.52 | 0.05 | 1.69 | 0.72 | 0.06 |
+| 3D scene for the GPU (processor; at 120 with the scenes between) | 0.31 | 0.14 | 0.03 | 4.48 | 2.94 | 0.57 | 0.17 | 0.03 | 6.02 | 3.03 | 0.30 |
+| 3D by the processor (the captures in video memory) | 0.00 | 0.95 | 0.00 | 0.00 | 0.94 | 0.00 | 0.99 | 0.00 | 0.00 | 0.98 | 0.00 |
+| 3D raster (GPU; at 1x the compute rasterizer) | 38.04 | 15.54 | 4.04 | 161.13 | 78.72 | 29.34 | 6.17 | 3.27 | 99.49 | 31.81 | 10.20 |
+| Upload to the GPU | 0.40 | 0.90 | 0.31 | 0.91 | 2.27 | 0.47 | 0.95 | 0.30 | 0.84 | 2.65 | 0.46 |
+| 2D lines (processor: battles, and the captures' frames) | 0.16 | 2.51 | 0.17 | 0.15 | 2.66 | 0.26 | 2.96 | 0.19 | 0.22 | 3.34 | 0.15 |
+| 2D pictures (GPU) | 8.68 | 0.00 | 8.44 | 13.47 | 0.00 | 10.49 | 0.00 | 9.47 | 14.72 | 0.00 | 13.08 |
+| Compose of 2D and 3D (GPU) | 1.82 | 0.92 | 1.50 | 3.56 | 1.75 | 26.91 | 8.39 | 15.83 | 55.41 | 17.29 | 22.06 |
+| Display captures and effects (processor and GPU) | 0.01 | 1.31 | 0.01 | 0.02 | 3.83 | 0.02 | 7.78 | 0.27 | 0.02 | 39.69 | 0.23 |
+| Scaling (filter, downscale) and present | 1.56 | 1.49 | 1.50 | 3.26 | 3.14 | 13.26 | 11.80 | 10.98 | 23.11 | 23.95 | 20.21 |
+| Vsync and pacing wait | 0.01 | 0.01 | 0.01 | 0.02 | 0.02 | 0.01 | 0.01 | 0.01 | 0.02 | 0.02 | 0.01 |
+| Host: events, input, sound mix and out, the save | 0.24 | 0.15 | 0.15 | 0.23 | 0.24 | 0.57 | 0.28 | 0.33 | 0.75 | 0.61 | 0.46 |
+| **Total** | **56.5** | **28.5** | **19.1** | **193.1** | **101.5** | **89.4** | **43.8** | **43.5** | **206.6** | **128.3** | **69.8** |
+| Pictures a DS frame | 1.00 | 1.00 | 1.00 | 2.01 | 2.01 | 1.00 | 1.00 | 1.00 | 2.01 | 2.01 | 2.01 |
+
+(1x 120 menu: 35.9 ms in all, 14.6 of it the 3D raster and 12.3 the 2D
+pictures.) The pictures between game frames cost the difference between a
+120 column and its *Original* column: at 4x, 117 ms on the field, 85 ms in
+the battle, 26 ms in the menu, nearly all of it GPU work (the 3D pass, the
+compose, the trail's capture made again, present).
+
+The main thread's own time (frame log in normal mode, 4x widescreen; the
+rest of the frame it waits in present for llvmpipe):
+
+| | Field | Battle | Menu | 120 field | 120 battle | 120 menu |
+| --- | --- | --- | --- | --- | --- | --- |
+| Frame | 71.4 | 42.7 | 42.7 | 204.3 | 141.4 | 80.4 |
+| Waiting for the GPU (present) | 63.8 | 32.1 | 38.9 | 187.9 | 122.6 | 75.3 |
+| Own work | 7.6 | 10.5 | 3.9 | 16.4 | 18.8 | 5.1 |
+| of it the emulation (all above the 3D raster but the upload) | 6.3 | 9.3 | 3.3 | 6.5 | 11.8 | 3.7 |
+
+`perf` over the battle run (4x widescreen, *Original*): the four llvmpipe
+threads have 88 % of the samples, the main thread 9 %. The main thread's
+hottest functions are the 2D lines (`DisplayEngine::draw_extended`,
+`draw_layers`, `blend`, and `VideoMemory::peek` for every pixel read), the
+processor's 3D lines for the captures (`PolygonRenderer::draw_line`,
+`texel`), the bus (`Arm9Bus`, `Cpu::rd32`/`wr32`) and the sound hardware's
+channels; each is under 0.3 % of all samples.
+
+In real time (throttled, as a player runs it; 1,600 frames, 26.7 s on a
+console): at 4x widescreen the game ran at 14.4 frames a second on the field
+and 23.1 in the battle, and took 77.1 s (at 120, 80.8 s, with the pictures
+between left out for a while once); at 1x, 19.3 and 35.7, 48.1 s. Each frame
+waits for llvmpipe before the next is run: the computer cannot keep up, so
+the frame clock shows every frame and the game runs slower.
+
+Threads before this work:
+
+- The main thread: the emulation (both processors, all the hardware), then
+  the host's part of each frame (events, input, the sound's mix, the GPU's
+  passes, present, the pacing).
+- The processor's 3D: `PolygonRenderer::draw` hands its lines to
+  `core::Workers` (one fewer than the cores, at most 7), each line written
+  by one thread only; the main thread waits for all of them.
+- SDL's audio thread takes the mixed sound from an `SDL_AudioStream` (SDL
+  locks it).
+- The hang watch reads the address the game's code last entered (an
+  atomic); the asset dump has a thread that writes its files (a queue under
+  a mutex).
+- The graphics driver's: llvmpipe's 4 rasterizer threads, its swapchain
+  threads and the shader cache's.
+
+What depends on what, per DS frame:
+
+- Before the next DS frame can start: the emulation of this one (game
+  code, ARM7, DMA, timers, the geometry engine), the 2D lines and the
+  display capture into video memory (the game reads captures back, as the
+  start of a battle does; those are always drawn by the processor, never
+  by the GPU), the scene for the GPU (it reads textures from video memory as
+  they are at the frame's end), the input for the next frame, and the
+  settings that change the console.
+- What can run a frame behind, from a copy of what the frame left: the
+  GPU's captures, the upload, the 2D and 3D passes, the compose, the
+  scaling and present, the vsync wait and the pictures between game frames
+  (they read the last two scenes, the copies of video memory they need, and
+  the clock). Nothing the GPU makes goes back into the emulated machine.
+- The sound: the sound hardware's samples are made during the emulation;
+  the mix with the replacement music and the resampling could run anywhere
+  after.
+
 ## Building the game from your ROM
 
 `bright-dawn` interprets every instruction of the game. The game builder makes
