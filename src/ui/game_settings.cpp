@@ -120,6 +120,13 @@ std::vector<SettingDef> game_setting_definitions() {
                           {{"wide", "Wide"}, {"centred", "Centred"}}, "wide");
   hud.shown_with = std::string(key::kWidescreen);
   defs.push_back(hud);
+  defs.push_back(choice(key::kWorkerThreads, "Graphics", "Worker threads",
+                        "Runs the game on one thread and draws and shows its pictures on another, and splits "
+                        "the drawing of a picture between this many threads in all. The game, its timing and "
+                        "its pictures stay the same; with Off, everything runs on one thread. Auto uses as "
+                        "many as this computer has processors, at most 8 (Off with one). Off, or Off no "
+                        "more, from the next start of the game.",
+                        {{"auto", "Auto"}, {"off", "Off"}, {"2", "2"}, {"4", "4"}, {"8", "8"}}, "auto"));
   defs.push_back(choice(key::kTextures, "Graphics", "Textures in 3D scenes",
                         "Sets whether 3D textures are drawn sharp, as on the DS, or smoothed.",
                         {{"sharp", "Sharp (nearest)"}, {"smooth", "Smooth (bilinear)"}}, "sharp"));
@@ -390,6 +397,15 @@ int frame_rate(const platform::Settings& settings) {
   const std::string chosen = settings.choice(key::kFrameRate);
   const int rate = chosen == "60" ? 60 : chosen == "90" ? 90 : chosen == "120" ? 120 : 0;
   return std::min(rate, kMostFrameRate);
+}
+
+unsigned worker_threads(const platform::Settings& settings, unsigned cores) {
+  const std::string chosen = settings.choice(key::kWorkerThreads);
+  if (chosen == "off") return 1;
+  if (chosen == "2") return 2;
+  if (chosen == "4") return 4;
+  if (chosen == "8") return 8;
+  return cores <= 1 ? 1 : std::min(cores, 8u);
 }
 
 int resolution_3d(const platform::Settings& settings, int shown_height) {

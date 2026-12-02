@@ -20,6 +20,16 @@ std::string text(const std::filesystem::path& path) {
 
 SaveKeeper::SaveKeeper(SaveMemory& save, std::filesystem::path path) : save_(save), path_(std::move(path)) {}
 
+SaveKeeper::~SaveKeeper() {
+  if (!thread_.joinable()) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopping_ = true;
+  }
+  changed_.notify_all();
+  thread_.join();
+}
+
 std::filesystem::path SaveKeeper::backup_path() const {
   std::filesystem::path backup = path_;
   backup += ".backup";
@@ -68,22 +78,73 @@ Status SaveKeeper::frame() {
     quiet_frames_ = 0;
     return {};
   }
-  if (now == written_edits_) return {};
-  if (++quiet_frames_ < kQuietFrames) return {};
-  return write();
+  if (now != written_edits_ && ++quiet_frames_ >= kQuietFrames) write();
+  // An earlier write's error, once.
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!failed_) return {};
+  Error error = *failed_;
+  failed_.reset();
+  return error;
 }
 
 Status SaveKeeper::flush() {
   seen_edits_ = edits();
-  if (seen_edits_ == written_edits_) return {};
-  return write();
+  if (seen_edits_ != written_edits_) write();
+  return wait_for_writer();
 }
 
-Status SaveKeeper::write() {
+std::uint64_t SaveKeeper::writes() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  changed_.wait(lock, [&] { return !pending_ && !writing_; });
+  return writes_;
+}
+
+void SaveKeeper::write() {
   // Whatever happens, this change is not tried again until the next one.
   written_edits_ = edits();
   quiet_frames_ = 0;
-  if (!keeping_) return {};
+  if (!keeping_) return;
+  const ByteSpan bytes = save_.contents();
+  {
+    // A copy not yet written is replaced: the newest is the one to keep.
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_.emplace(bytes.data(), bytes.data() + bytes.size());
+    if (!thread_.joinable()) thread_ = std::thread([this] { writer(); });
+  }
+  changed_.notify_all();
+}
+
+void SaveKeeper::writer() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  for (;;) {
+    changed_.wait(lock, [&] { return pending_ || stopping_; });
+    if (!pending_) return;
+    std::vector<std::uint8_t> bytes = std::move(*pending_);
+    pending_.reset();
+    writing_ = true;
+    lock.unlock();
+    Status status = write_file(bytes);
+    lock.lock();
+    writing_ = false;
+    if (status) {
+      ++writes_;
+    } else if (!failed_) {
+      failed_ = status.error();
+    }
+    changed_.notify_all();
+  }
+}
+
+Status SaveKeeper::wait_for_writer() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  changed_.wait(lock, [&] { return !pending_ && !writing_; });
+  if (!failed_) return {};
+  Error error = *failed_;
+  failed_.reset();
+  return error;
+}
+
+Status SaveKeeper::write_file(const std::vector<std::uint8_t>& contents) {
   std::error_code ec;
   std::filesystem::create_directories(path_.parent_path(), ec);
   if (!backed_up_) {
@@ -96,8 +157,7 @@ Status SaveKeeper::write() {
   temporary += ".new";
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    const ByteSpan bytes = save_.contents();
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
     out.flush();
     if (!out) {
       out.close();
@@ -111,7 +171,6 @@ Status SaveKeeper::write() {
     std::filesystem::remove(temporary, ec);
     return Error{ErrorCode::Io, "cannot replace the save file " + text(path_) + ": " + why};
   }
-  ++writes_;
   return {};
 }
 

@@ -37,6 +37,7 @@ inline constexpr std::string_view kEdgeMarking = "graphics.edge_marking";
 inline constexpr std::string_view kWidescreen = "graphics.widescreen";
 inline constexpr std::string_view kFrameRate = "graphics.frame_rate";
 inline constexpr std::string_view kWidescreenHud = "graphics.widescreen_hud";
+inline constexpr std::string_view kWorkerThreads = "graphics.worker_threads";
 inline constexpr std::string_view kSound = "sound.enabled";
 inline constexpr std::string_view kVolume = "sound.volume";
 inline constexpr std::string_view kSoundQuality = "sound.quality";
@@ -134,6 +135,12 @@ nds::EdgeMarking edge_marking(const platform::Settings& settings);
 // kMostFrameRate), or 0 for Original: as the game draws it.
 inline constexpr int kMostFrameRate = 120;
 int frame_rate(const platform::Settings& settings);
+// Worker threads (docs/DEVELOPMENT.md, "The thread model"): how many
+// threads the game's frames are worked on by, for a computer with `cores`
+// processors; 1 for Off: everything on one thread, as before there was a
+// choice. Auto is Off with one processor, and else as many as it has, at
+// most 8.
+unsigned worker_threads(const platform::Settings& settings, unsigned cores);
 // The language the console is set to, which the game reads at its start.
 nds::UserSettings::Language game_language(const platform::Settings& settings);
 

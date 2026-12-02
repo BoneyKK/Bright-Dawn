@@ -180,6 +180,56 @@ class PolygonRenderer {
   // by the processor too, for its textures (nds/display.cpp).
   std::function<void(int width, int height, const std::vector<std::uint32_t>& rgba)> on_new_texture;
   const HardwareScene& scene() const { return scene_; }
+  // How many threads draw() splits the lines between (the Worker threads
+  // setting): 1, the calling thread alone. The picture is the same with any.
+  void set_threads(unsigned threads) {
+    threads = std::max(threads, 1u);
+    if (threads == threads_) return;
+    threads_ = threads;
+    workers_.reset();
+  }
+  unsigned threads() const { return threads_; }
+  // The registers and settings a scene is made with, to make scenes
+  // between the game's on another thread with another renderer
+  // (app/frame_packet.h): the same registers give the same scene.
+  struct Registers {
+    TextureFilter texture_filter = TextureFilter::Nearest;
+    EdgeMarking edge_marking = EdgeMarking::OriginalThickness;
+    bool fine_positions = false;
+    std::uint32_t control = 0;
+    std::array<std::uint16_t, 8> edge_colours{};
+    std::uint32_t alpha_reference = 0;
+    std::uint32_t clear_colour = 0, clear_depth = 0, clear_image_offset = 0;
+    std::uint32_t fog_colour = 0, fog_offset = 0;
+    std::array<std::uint8_t, 32> fog_table{};
+    std::array<std::uint16_t, 32> toon_table{};
+  };
+  Registers registers() const {
+    return {texture_filter_, edge_marking_,  fine_positions_, control_,     edge_colours_, alpha_reference_, clear_colour_,
+            clear_depth_,    clear_image_offset_, fog_colour_, fog_offset_, fog_table_,    toon_table_};
+  }
+  void set_registers(const Registers& r) {
+    texture_filter_ = r.texture_filter;
+    edge_marking_ = r.edge_marking;
+    fine_positions_ = r.fine_positions;
+    control_ = r.control;
+    edge_colours_ = r.edge_colours;
+    alpha_reference_ = r.alpha_reference;
+    clear_colour_ = r.clear_colour;
+    clear_depth_ = r.clear_depth;
+    clear_image_offset_ = r.clear_image_offset;
+    fog_colour_ = r.fog_colour;
+    fog_offset_ = r.fog_offset;
+    fog_table_ = r.fog_table;
+    toon_table_ = r.toon_table;
+  }
+  // A renderer that only makes scenes between (build_between) keeps every
+  // texture it decodes: this lets them go once many are kept.
+  void forget_textures_if_many() {
+    if (decoded_bytes_ <= (std::size_t{64} << 20)) return;
+    decoded_.clear();
+    decoded_bytes_ = 0;
+  }
 
   // State, for tests and reports.
   std::uint32_t clear_colour() const { return clear_colour_; }
@@ -279,6 +329,7 @@ class PolygonRenderer {
   // writes only that line, and reads only what no line's drawing changes
   // (finish_line reads the lines next to its own, so all are drawn first).
   std::unique_ptr<core::Workers> workers_;
+  unsigned threads_ = core::Workers::default_threads() + 1;
 
   // For the graphics hardware: the last scene, and the textures decoded so
   // far by their contents, each with the scene that last used it.

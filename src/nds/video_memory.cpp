@@ -30,6 +30,13 @@ void VideoMemory::set_control(Bank bank, std::uint8_t value) {
   place_banks();
 }
 
+void VideoMemory::copy_from(const VideoMemory& other) {
+  for (unsigned b = 0; b < kBanks; ++b) banks_[b] = other.banks_[b];
+  page_writes_ = other.page_writes_;
+  control_ = other.control_;
+  place_banks();
+}
+
 void VideoMemory::place_banks() {
   main_backgrounds_.fill(Page{});
   sub_backgrounds_.fill(Page{});

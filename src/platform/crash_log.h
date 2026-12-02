@@ -17,6 +17,11 @@ void log_crashes();
 // While a game runs, the guest address its code was last entered at (see
 // runtime::Machine::last_entered); a crash's line then names it. Null when
 // no game runs. The atomic must outlive its use here.
+// On a thread of the program's own (the game's: app/main.cpp), before it
+// runs: its crashes are logged as the main thread's are, with room for the
+// handler if its stack overflows.
+void guard_thread();
+
 void set_crash_guest_address(const std::atomic<std::uint32_t>* address);
 
 }  // namespace bd::platform

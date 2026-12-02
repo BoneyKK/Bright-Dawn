@@ -1,5 +1,6 @@
 // The save kept in a file between runs.
 #include <cstdint>
+#include <fstream>
 #include <string>
 
 #include "nds/save_keeper.h"
@@ -104,4 +105,35 @@ TEST(save_keeper_never_writes_over_a_file_it_cannot_use) {
   CHECK(keeper.flush());
   CHECK(keeper.writes() == 0);
   CHECK(dir.read("BO5E.sav") == "not a save");
+}
+
+TEST(save_keeper_writes_from_its_own_thread_and_reports_its_errors) {
+  bd_test::TempDir dir;
+  // A file where the save's folder should be: no write can succeed.
+  { std::ofstream(dir.path() / "saves") << "not a folder"; }
+  SaveMemory save;
+  SaveKeeper keeper(save, dir.path() / "saves" / "BO5E.sav");
+  REQUIRE(keeper.load());
+  write_byte(save, 0x10, 0x01);
+  // flush() hands the write over and waits for it: its error comes back.
+  run_frames(keeper, SaveKeeper::kQuietFrames);
+  CHECK(!keeper.flush());
+  CHECK(keeper.writes() == 0);
+  CHECK(keeper.flush());  // Reported once; nothing new to write.
+
+  // Many saves in a row, each due while the one before may still be
+  // written: the file ends as the chip, once flush() returns.
+  SaveMemory second;
+  SaveKeeper writer(second, dir.path() / "other" / "BO5E.sav");
+  REQUIRE(writer.load());
+  for (std::uint8_t i = 0; i < 20; ++i) {
+    write_byte(second, 0x20, i);
+    for (std::uint32_t f = 0; f <= SaveKeeper::kQuietFrames; ++f) CHECK(writer.frame());
+  }
+  CHECK(writer.flush());
+  CHECK(writer.writes() >= 1 && writer.writes() <= 20);
+  SaveMemory read_back;
+  SaveKeeper reader(read_back, writer.path());
+  REQUIRE(reader.load());
+  CHECK(read_back.read(0x20) == 19);
 }

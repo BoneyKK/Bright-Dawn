@@ -141,6 +141,9 @@ class VideoMemory {
   bool layout_2d(std::uint32_t* layout) const;
 
   const Statistics& statistics() const { return statistics_; }
+  // Becomes a copy of `other`'s banks and how they are placed (not its
+  // statistics, nor where it is attached), to read on another thread.
+  void copy_from(const VideoMemory& other);
 
  private:
   // What is at one page of an address range: the same page of up to seven

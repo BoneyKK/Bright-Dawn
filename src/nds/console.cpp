@@ -1,5 +1,7 @@
 #include "nds/console.h"
 
+#include <cstring>
+
 #include "debug/frame_log.h"
 #include "nds/bios_rom.h"
 #include "rom/arm9.h"
@@ -170,6 +172,45 @@ Status Console::direct_boot() {
 void Console::set_touch(bool touched, unsigned x, unsigned y) {
   touched_ = touched;
   second_processor_.set_touch(touched, x, y);
+}
+
+namespace {
+
+// 64-bit FNV-1a over 8 bytes at a time: fast enough for every frame of a
+// test run, and any changed byte changes it.
+std::uint64_t hash_bytes(std::uint64_t h, const std::uint8_t* data, std::size_t size) {
+  constexpr std::uint64_t kPrime = 0x100000001B3ull;
+  std::size_t i = 0;
+  for (; i + 8 <= size; i += 8) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, data + i, 8);
+    h = (h ^ word) * kPrime;
+  }
+  for (; i < size; ++i) h = (h ^ data[i]) * kPrime;
+  return h;
+}
+
+}  // namespace
+
+std::uint64_t Console::state_hash() {
+  std::uint64_t h = 0xCBF29CE484222325ull;
+  h = hash_bytes(h, bus_.main_memory(), Arm9Bus::kMainRamSize);
+  VideoMemory& video = bus_.video_memory();
+  for (unsigned bank = 0; bank < VideoMemory::kBanks; ++bank) {
+    const std::vector<std::uint8_t>& contents = video.contents(static_cast<VideoMemory::Bank>(bank));
+    h = hash_bytes(h, contents.data(), contents.size());
+    const std::uint8_t control = video.control(static_cast<VideoMemory::Bank>(bank));
+    h = hash_bytes(h, &control, 1);
+  }
+  h = hash_bytes(h, bus_.palette_memory(), 0x800);
+  h = hash_bytes(h, bus_.sprite_memory(), 0x800);
+  const ds::Cpu& cpu = machine_.cpu();
+  h = hash_bytes(h, reinterpret_cast<const std::uint8_t*>(cpu.r), sizeof cpu.r);
+  const std::uint8_t flags[5] = {cpu.N, cpu.Z, cpu.C, cpu.V, cpu.Q};
+  h = hash_bytes(h, flags, sizeof flags);
+  const std::uint32_t mode[2] = {cpu.cpsr_ctrl, cpu.spsr};
+  h = hash_bytes(h, reinterpret_cast<const std::uint8_t*>(mode), sizeof mode);
+  return h;
 }
 
 RunResult Console::run(std::uint64_t instruction_limit, std::uint64_t frame_limit) {

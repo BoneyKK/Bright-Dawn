@@ -123,6 +123,30 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  # ThreadSanitizer: the tests that run work on more than one thread (the
+  # worker threads, the frame pipe of the pipelined emulation, the 3D
+  # renderer with each thread count) are checked for data races.
+  threads:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the ARM cross-toolchain and SDL's build dependencies
+        run: >
+          sudo apt-get update && sudo apt-get install -y clang lld llvm
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev
+          libwayland-dev libxkbcommon-dev wayland-protocols libegl-dev libgl-dev libdrm-dev libgbm-dev
+          libudev-dev libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdecor-0-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBD_SANITIZE_THREAD=ON -DBD_WERROR=ON
+      - name: Build
+        run: cmake --build build --target bd_tests
+      # Ubuntu 24.04's kernel places memory where ThreadSanitizer cannot run
+      # unless the address space is less random.
+      - name: Test
+        run: |
+          sudo sysctl vm.mmap_rnd_bits=28
+          TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1" ./build/tests/bd_tests
+
   # A second compiler: Clang reports things GCC and MSVC accept.
   clang:
     runs-on: ubuntu-24.04
@@ -184,7 +208,7 @@ jobs:
   # never published. Packages contain the tools only: no ROM and no game data.
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: [build, sanitizers, clang, notes]
+    needs: [build, sanitizers, threads, clang, notes]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

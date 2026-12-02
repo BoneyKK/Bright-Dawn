@@ -145,6 +145,7 @@ SDL_GPUTexture* make_texture(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
 
 Hardware3D::~Hardware3D() {
   if (device_ == nullptr) return;
+  wait_in_flight(0);
   release_targets();
   for (SDL_GPUGraphicsPipeline* p : scene_pipelines_)
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
@@ -740,8 +741,32 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
   SDL_PushGPUFragmentUniformData(commands, 0, from, sizeof from);
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
   SDL_EndGPURenderPass(pass);
-  if (!SDL_SubmitGPUCommandBuffer(commands)) return nullptr;
+  if (!submit(commands)) return nullptr;
   return smaller_shown_[n];
+}
+
+void Hardware3D::set_most_in_flight(unsigned most) {
+  most_in_flight_ = most;
+  if (most == 0) wait_in_flight(0);
+}
+
+bool Hardware3D::submit(SDL_GPUCommandBuffer* commands) {
+  if (most_in_flight_ == 0) return SDL_SubmitGPUCommandBuffer(commands);
+  SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+  if (fence == nullptr) return false;
+  in_flight_.push_back(fence);
+  wait_in_flight(most_in_flight_);
+  return true;
+}
+
+// Until at most `most` passes are in flight: waits for the oldest first.
+void Hardware3D::wait_in_flight(std::size_t most) {
+  while (in_flight_.size() > most) {
+    SDL_GPUFence* oldest = in_flight_.front();
+    in_flight_.pop_front();
+    SDL_WaitForGPUFences(device_, true, &oldest, 1);
+    SDL_ReleaseGPUFence(device_, oldest);
+  }
 }
 
 bool Hardware3D::read_downscaled(int which, std::vector<std::uint32_t>& pixels) {
@@ -1372,7 +1397,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     SDL_ReleaseGPUFence(device_, fence);
     return true;
   }
-  if (!SDL_SubmitGPUCommandBuffer(commands)) {
+  if (!submit(commands)) {
     log::warning("3d", std::string("cannot hand a 3D scene to the graphics hardware: ") + SDL_GetError());
     return false;
   }

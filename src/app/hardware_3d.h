@@ -53,6 +53,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -84,6 +85,13 @@ class Hardware3D {
     if (device_ != nullptr) release_targets();
   }
   bool wide() const { return wide_; }
+
+  // At most `most` of its passes handed to the GPU and not yet done; 0 for
+  // no limit (the default). With more, a pass waits for the oldest. The
+  // pipelined main thread (docs/DEVELOPMENT.md, "The thread model") only
+  // hands work over, faster than a slow GPU (llvmpipe) does it: without a
+  // limit, the work waiting and what it holds grow without end.
+  void set_most_in_flight(unsigned most);
   // How many pixels across the scene and the screens are at `scale`: 256
   // times it, or (wide) an even number near a third more.
   static int picture_width(int scale, bool wide) {
@@ -223,6 +231,12 @@ class Hardware3D {
   struct Place {
     std::uint16_t x = 0, y = 0;
   };
+
+  // Hands `commands` to the GPU, within set_most_in_flight()'s limit.
+  bool submit(SDL_GPUCommandBuffer* commands);
+  void wait_in_flight(std::size_t most);
+  unsigned most_in_flight_ = 0;
+  std::deque<SDL_GPUFence*> in_flight_;
 
   struct Kept {
     SDL_GPUTexture* texture = nullptr;

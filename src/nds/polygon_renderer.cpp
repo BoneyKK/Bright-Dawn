@@ -203,7 +203,7 @@ const PolygonRenderer::Image& PolygonRenderer::draw(const GeometryEngine::Frame&
   const std::size_t pixels = static_cast<std::size_t>(kWidth) * kHeight;
   for (std::vector<Pixel>& layer : layers_) layer.assign(pixels, Pixel{});
   stencil_.assign(pixels, 0);
-  if (!workers_) workers_ = std::make_unique<core::Workers>();
+  if (!workers_) workers_ = std::make_unique<core::Workers>(threads_ - 1);
   workers_->for_each(kHeight, [this](std::size_t line) { draw_line(static_cast<int>(line)); });
   workers_->for_each(kHeight, [this](std::size_t line) { finish_line(static_cast<int>(line)); });
 

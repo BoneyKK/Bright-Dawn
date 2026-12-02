@@ -1,5 +1,7 @@
 #include "nds/display.h"
 
+#include "core/pixel_kernels.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -56,6 +58,7 @@ u32 put_in_3d(u32 below, u32 mark, u32 pixel) {
 
 // The sizes a capture can have, across and down.
 constexpr unsigned kCaptureSizes[4][2] = {{128, 128}, {256, 64}, {256, 128}, {256, 192}};
+constexpr unsigned kCaptureMostWidth = 256;
 
 }  // namespace
 
@@ -379,6 +382,17 @@ void Display::capture_line(unsigned line) {
     };
     const u32 sign = (statistics_.frames + 1) & 7;
     const u32 signature = (sign & 1) | ((sign >> 1) & 1) << 5 | ((sign >> 2) & 1) << 10;
+    // Both sources blended: sixteenths of each, five bits a part, the line
+    // at once (core/pixel_kernels.h). The sources are only read.
+    std::array<u32, kCaptureMostWidth> blended;
+    if (source >= 2) {
+      std::array<u32, kCaptureMostWidth> a, b;
+      for (unsigned x = 0; x < width; ++x) {
+        a[x] = first(x);
+        b[x] = second(x);
+      }
+      core::pixels::blend_555(a.data(), b.data(), weight_first, weight_second, blended.data(), width);
+    }
     for (unsigned x = 0; x < width; ++x) {
       u32 pixel;
       if (source == 0) {
@@ -386,11 +400,7 @@ void Display::capture_line(unsigned line) {
       } else if (source == 1) {
         pixel = second(x);
       } else {
-        // Sixteenths of each, five bits a part.
-        const u32 a = first(x), b = second(x);
-        pixel = 0x8000;
-        for (unsigned shift = 0; shift < 15; shift += 5)
-          pixel |= std::min<u32>((((a >> shift) & 0x1F) * weight_first + ((b >> shift) & 0x1F) * weight_second) / 16, 31) << shift;
+        pixel = blended[x];
       }
       if (is_3d(x)) pixel ^= signature;
       const u32 place = (write_at + x * 2) & 0x1FFFF;
@@ -542,57 +552,65 @@ void Display::set_blending(bool on) {
 }
 
 const HardwareScene* Display::scene_between(double at) {
-  between_stats_ = {};
-  const Kept3D& a = scenes_kept_[0];
-  const Kept3D& b = scenes_kept_[1];
-  if (!blending_ || a.recording == nullptr || b.recording == nullptr || !a.on_bottom || !b.on_bottom ||
-      a.wide != b.wide || statistics_.frames == 0)
+  return scene_between(between_inputs(), hud_, at, renderer_, video_, between_, between_hud_frame_, between_stats_);
+}
+
+const HardwareScene* Display::scene_between(const BetweenInputs& in, const WideHud& hud, double at,
+                                            PolygonRenderer& renderer, const VideoMemory& video, HardwareScene& into,
+                                            GeometryEngine::Frame& hud_frame, BetweenStats& stats) {
+  stats = {};
+  const Kept3D& a = in.scenes[0];
+  const Kept3D& b = in.scenes[1];
+  if (!in.blending || a.recording == nullptr || b.recording == nullptr || !a.on_bottom || !b.on_bottom ||
+      a.wide != b.wide || in.frames == 0)
     return nullptr;
   // The scene before and the newest each count from the frame it was made
   // in; the newest is reached one scene's time after its own.
   const std::uint64_t period = b.frame - a.frame;
-  if (period == 0 || period > kMostSceneGap || statistics_.frames - 1 < b.frame) return nullptr;
-  const double t = (static_cast<double>(statistics_.frames - 1 - b.frame) + at) / static_cast<double>(period);
-  between_stats_.t = t;
+  if (period == 0 || period > kMostSceneGap || in.frames - 1 < b.frame) return nullptr;
+  const double t = (static_cast<double>(in.frames - 1 - b.frame) + at) / static_cast<double>(period);
+  stats.t = t;
   if (t >= 1) return nullptr;
   const scene_blend::Blended blended = scene_blend::blend_scene(a.recording->groups, b.recording->groups, std::max(t, 0.0));
-  between_stats_.groups = b.recording->groups.size();
-  between_stats_.cuts = blended.cuts;
-  between_stats_.camera_cut = blended.camera_cut;
-  for (const auto& clip : blended.clips) between_stats_.blended += clip ? 1 : 0;
-  if (between_stats_.blended == 0) return nullptr;
+  stats.groups = b.recording->groups.size();
+  stats.cuts = blended.cuts;
+  stats.camera_cut = blended.camera_cut;
+  for (const auto& clip : blended.clips) stats.blended += clip ? 1 : 0;
+  if (stats.blended == 0) return nullptr;
   const GeometryEngine::Replayed replayed = GeometryEngine::replay(*b.recording, blended.clips);
-  if (b.wide && hud_.on()) {
+  if (b.wide && hud.on()) {
     // On a copy: what the HUD found stays the game's scene's.
-    WideHud hud = hud_;
-    hud.apply_3d(replayed.wide, between_hud_frame_);
-    renderer_.build_between(between_, between_hud_frame_, video_, true);
+    WideHud moved = hud;
+    moved.apply_3d(replayed.wide, hud_frame);
+    renderer.build_between(into, hud_frame, video, true);
   } else if (b.wide) {
-    renderer_.build_between(between_, replayed.wide, video_, true);
+    renderer.build_between(into, replayed.wide, video, true);
   } else {
-    renderer_.build_between(between_, replayed.frame, video_);
+    renderer.build_between(into, replayed.frame, video);
   }
-  return &between_;
+  return &into;
 }
 
-Display::Brightness Display::brightness_between(double at) const {
+Display::Brightness Display::brightness_between(double at) const { return brightness_between(between_inputs(), at); }
+
+Display::Brightness Display::brightness_between(const BetweenInputs& in, double at) {
   const auto direction = [](std::uint16_t v) { return static_cast<unsigned>(v >> 14); };
   const auto amount = [&](std::uint16_t v) {
     return direction(v) == 1 || direction(v) == 2 ? static_cast<float>(std::min(v & 0x1F, 16)) : 0.0f;
   };
-  const std::uint16_t now = frame_fills_[1].brightness;
+  const std::uint16_t now = in.brightness;
   Brightness result{direction(now), amount(now)};
-  if (!blending_ || statistics_.frames == 0 || now != bright_now_.value) return result;
-  const std::uint64_t period = bright_now_.frame - bright_before_.frame;
-  if (period == 0 || period > kMostSceneGap || statistics_.frames - 1 < bright_now_.frame) return result;
-  const double t = (static_cast<double>(statistics_.frames - 1 - bright_now_.frame) + at) / static_cast<double>(period);
+  if (!in.blending || in.frames == 0 || now != in.now.value) return result;
+  const std::uint64_t period = in.now.frame - in.before.frame;
+  if (period == 0 || period > kMostSceneGap || in.frames - 1 < in.now.frame) return result;
+  const double t = (static_cast<double>(in.frames - 1 - in.now.frame) + at) / static_cast<double>(period);
   if (t >= 1) return result;
   // From nothing, or towards nothing, it goes the way of the other; a
   // change of way is not blended.
-  const float before = amount(bright_before_.value);
+  const float before = amount(in.before.value);
   unsigned way = result.direction;
-  if (result.amount == 0) way = direction(bright_before_.value);
-  else if (before != 0 && direction(bright_before_.value) != result.direction) return result;
+  if (result.amount == 0) way = direction(in.before.value);
+  else if (before != 0 && direction(in.before.value) != result.direction) return result;
   result.direction = way;
   result.amount = before + (result.amount - before) * static_cast<float>(std::max(t, 0.0));
   return result;

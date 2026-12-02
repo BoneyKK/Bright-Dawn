@@ -249,6 +249,42 @@ class Display {
   };
   const BetweenStats& between_stats() const { return between_stats_; }
 
+  // What scene_between() and brightness_between() are made from, as the
+  // frame last completed left it: a copy, for the main thread to make them
+  // with while the next frame runs (app/frame_packet.h). The recordings are
+  // shared and never change.
+  // The bottom screen's last two scenes (the newest second), with the frame
+  // each was made in.
+  struct Kept3D {
+    std::shared_ptr<const GeometryEngine::Recording> recording;
+    std::uint64_t frame = 0;
+    bool on_bottom = false, wide = false;
+  };
+  // The bottom screen's master brightness: its last two values, with the
+  // frame each began in.
+  struct Bright {
+    std::uint16_t value = 0;
+    std::uint64_t frame = 0;
+  };
+  struct BetweenInputs {
+    bool blending = false;
+    std::array<Kept3D, 2> scenes{};
+    std::uint64_t frames = 0;  // Frames completed.
+    Bright before, now;
+    std::uint16_t brightness = 0;  // The bottom screen's master brightness in the frame.
+  };
+  BetweenInputs between_inputs() const {
+    return {blending_, scenes_kept_, statistics_.frames, bright_before_, bright_now_, frame_fills_[1].brightness};
+  }
+  const WideHud& hud() const { return hud_; }
+  // scene_between() from a copy: `renderer` set as the frame's (its
+  // registers), `video` as it was, and `hud` the frame's. Made into `into`,
+  // with `hud_frame` for the HUD's work.
+  static const HardwareScene* scene_between(const BetweenInputs& in, const WideHud& hud, double at,
+                                            PolygonRenderer& renderer, const VideoMemory& video, HardwareScene& into,
+                                            GeometryEngine::Frame& hud_frame, BetweenStats& stats);
+  static Brightness brightness_between(const BetweenInputs& in, double at);
+
   DisplayEngine& main_engine() { return main_; }
   DisplayEngine& second_engine() { return second_; }
   std::uint32_t capture_control() const { return capture_control_; }
@@ -388,24 +424,11 @@ class Display {
   WideHud hud_;
   GeometryEngine::Frame hud_frame_;  // The wide frame as the HUD draws it.
   std::map<std::string, std::uint64_t> notes_;
-  // Frame rate: the bottom screen's last two scenes (the newest second),
-  // with the frame each was made in.
-  struct Kept3D {
-    std::shared_ptr<const GeometryEngine::Recording> recording;
-    std::uint64_t frame = 0;
-    bool on_bottom = false, wide = false;
-  };
   bool blending_ = false;
   std::array<Kept3D, 2> scenes_kept_{};
   HardwareScene between_;
   GeometryEngine::Frame between_hud_frame_;
   BetweenStats between_stats_;
-  // The bottom screen's master brightness: its last two values, with the
-  // frame each began in.
-  struct Bright {
-    std::uint16_t value = 0;
-    std::uint64_t frame = 0;
-  };
   Bright bright_before_, bright_now_;
 };
 

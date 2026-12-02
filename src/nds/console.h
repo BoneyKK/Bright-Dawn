@@ -106,6 +106,10 @@ class Console : private runtime::System {
   // interpreted and `frame_limit` the frames displayed (0 = no bound);
   // translated code is not counted.
   RunResult run(std::uint64_t instruction_limit, std::uint64_t frame_limit = 0);
+  // A hash of the emulated state, for tests that the host's work changes
+  // none of it (the Worker threads; --state-hash): main memory, video
+  // memory, the palettes and sprite attributes, and the ARM9's registers.
+  std::uint64_t state_hash();
 
   // Called at the start of each vertical blank, when both screens of the
   // frame are complete, after the hardware's own vertical blank work and

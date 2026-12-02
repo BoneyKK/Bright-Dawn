@@ -21,6 +21,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -30,6 +31,8 @@
 #include "audio/mixer.h"
 #include "audio/music_replacer.h"
 #include "app/build_tools.h"
+#include "app/frame_packet.h"
+#include "app/frame_pipe.h"
 #include "debug/asset_dump.h"
 #include "debug/frame_log_file.h"
 #include "debug/frame_stepper.h"
@@ -77,6 +80,20 @@ class GameScreen {
   // hotkeys read, and nothing of the game runs. False if the run is to end.
   bool hold_if_paused();
   bool captured() const { return captured_; }
+
+  // Worker threads (docs/DEVELOPMENT.md, "The thread model"). Pipelined:
+  // the game runs on a thread of its own (main.cpp), which calls
+  // emulation_frame() at each frame's end instead of frame(), log_frame()
+  // and hold_if_paused(); the main thread meanwhile draws and shows the
+  // frames it hands over in run_pipelined(), which returns when the game
+  // ends (the window closed, the menu's Quit or Back, or the emulation
+  // ended: emulation_ended()). Else frame() does both, on one thread.
+  bool pipelined() const { return pipelined_; }
+  bool emulation_frame();
+  void emulation_ended() { pipe_->end(); }
+  // Before the emulation thread starts (each start of the game).
+  void begin_pipelined();
+  void run_pipelined();
   // Replacement music (Settings, Sound): the sequences of the ROM's sound
   // archive, and the music pack. Kept across resets.
   void set_music(std::unique_ptr<audio::MusicReplacer> music);
@@ -99,7 +116,43 @@ class GameScreen {
   void switch_bottom_screen_only();
   void add_gamepad(SDL_JoystickID id);
   void remove_gamepad(SDL_JoystickID id);
+  // The player's input: what the window and the controllers hold now
+  // (sampled on the main thread), then the frame's input made of it and
+  // the script's, given to the console (on the thread the game runs on).
+  struct LiveInput {
+    std::uint32_t held = 0;
+    int stick_x = 0, stick_y = 0;
+    bool touching = false;
+    gfx::Point at;
+  };
+  // What the emulation thread uses of the settings and the window, made on
+  // the main thread (publish_config()), so that it reads neither.
+  struct EmulationConfig {
+    bool fine_positions = false, modern_effects = false, between = false;
+    int hud_shift = 0;
+    bool analog_walking = false, skip_opening = false;
+    bool hud_touch = false;  // The widescreen HUD's moves apply to the touch screen.
+  };
+  LiveInput sample_input(const nds::HudPlan& plan);
+  void apply_input(const LiveInput& live, const EmulationConfig& config);
+  EmulationConfig emulation_config() const;
   void read_input();
+  void publish_config();
+  bool present_frame(bool capture_now, bool capture_last, bool rate_on);
+  void wait_for_swapchain();
+  void show_packet(FramePacket& packet, bool unthrottled);
+  void finish_row(FramePacket& packet);
+  struct Row {
+    std::uint64_t frame = 0;
+    const std::uint64_t* spent = nullptr;
+    std::uint64_t switches = 0;
+    const frame_log::Counts* counts = nullptr;
+    std::uint64_t instructions = 0, interpreted = 0;
+    std::uint32_t main_control = 0;
+    double main_thread_us = 0, emulation_thread_us = 0;
+    bool late = false;
+  };
+  void write_row(const Row& row);
   // Both screens, as the frame last run left them; but for the bottom one
   // with `bottom_later` (draw_between() draws it).
   void upload_screens(bool bottom_later = false);
@@ -162,6 +215,30 @@ class GameScreen {
   void draw_menu();
 
   App& app_;
+  // The frame drawn: the console's own (Worker threads Off), or a packet.
+  FrameView view_;
+  bool pipelined_ = false;
+  static constexpr std::size_t kPipeDepth = 8;
+  static constexpr unsigned kGpuPassesAhead = 3;  // Frames handed over, at most, before the emulation waits.
+  unsigned held_ = 0;  // How many hold the emulation (hold_emulation()).
+  void hold_emulation();
+  void release_emulation();
+  std::unique_ptr<FramePipe<FramePacket>> pipe_;
+  FramePacket* shown_packet_ = nullptr;  // The newest packet drawn, kept while pictures between are made of it.
+  // The pictures between, made on the main thread from a packet.
+  nds::PolygonRenderer between_renderer_;
+  nds::HardwareScene between_scene_;
+  nds::GeometryEngine::Frame between_hud_frame_;
+  nds::Display::BetweenStats between_stats_;
+  // Handed from the main thread to the emulation thread.
+  std::mutex live_mutex_;
+  LiveInput live_;
+  EmulationConfig config_;
+  platform::FrameClock emulation_clock_;  // The emulation thread's pace.
+  std::uint64_t emulation_drops_ = 0;
+  bool late_ = false;  // Off: the frame last run finished after the next was due.
+  std::uint64_t late_drops_seen_ = 0;
+  double main_thread_us_ = 0;  // Pipelined: the main thread's time since the last row.
   nds::Console* console_;  // Null once detached.
   const bool can_go_back_;
   gfx::LayoutOptions layout_;

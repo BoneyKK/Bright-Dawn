@@ -42,6 +42,9 @@ add_executable(bd_tests
   test_music_download.cpp
   test_asset_dump.cpp
   test_workers.cpp
+  test_frame_pipe.cpp
+  test_pixel_kernels.cpp
+  ${PROJECT_SOURCE_DIR}/src/app/frame_packet.cpp
   test_opening_skip.cpp
   test_stick_walk.cpp
   test_settings.cpp

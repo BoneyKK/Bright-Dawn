@@ -38,7 +38,11 @@ struct Options {
   std::uint64_t pause_at = 0, step_count = 0;
   // Write the performance report here at the end (debug/perf_report.h).
   std::filesystem::path perf_report;
-  std::filesystem::path record_sound;  // Keep the game's sound in this WAV file.
+  std::filesystem::path record_sound;
+  // Write a hash of the emulated state at each frame's end here
+  // (nds::Console::state_hash), a line a frame: for the Worker threads'
+  // tests, that every thread count leaves the game as Off does.
+  std::filesystem::path state_hash;  // Keep the game's sound in this WAV file.
   // The launcher downloads the music pack from here instead of from its own
   // link (ui/music_download.h): for trying a pack before its link is in.
   std::string music_pack_url;  // Also write a frame every so many, named FILE-frame.bmp.

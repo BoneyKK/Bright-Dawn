@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(BD_BUILD_TESTS "Build the unit tests" ON)
 option(BD_SANITIZE "Build with AddressSanitizer and UBSan (GCC/Clang)" OFF)
+option(BD_SANITIZE_THREAD "Build with ThreadSanitizer (GCC/Clang); not with BD_SANITIZE" OFF)
 option(BD_WERROR "Treat compiler warnings as errors" OFF)
 option(BD_BUILD_APP "Build the game window, bright-dawn (needs SDL 3)" ON)
 option(BD_SYSTEM_SDL "Use an installed SDL 3 instead of building the pinned release" OFF)
@@ -57,6 +58,15 @@ else()
     target_compile_options(bd_build_flags INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(bd_build_flags INTERFACE -fsanitize=address,undefined)
   endif()
+  # ThreadSanitizer: the worker threads and the pipelined emulation
+  # (docs/DEVELOPMENT.md, "The thread model") checked for data races.
+  if(BD_SANITIZE_THREAD)
+    if(BD_SANITIZE)
+      message(FATAL_ERROR "BD_SANITIZE_THREAD cannot be used with BD_SANITIZE")
+    endif()
+    target_compile_options(bd_build_flags INTERFACE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(bd_build_flags INTERFACE -fsanitize=thread)
+  endif()
 endif()
 
 # Module dependency rule: core <- platform, core <- rom. Nothing in core, platform
@@ -65,6 +75,7 @@ endif()
 add_library(bd_core STATIC
   src/core/checksum.cpp
   src/core/log.cpp
+  src/core/pixel_kernels.cpp
   src/core/result.cpp
   src/core/sha256.cpp
   src/core/workers.cpp
@@ -333,6 +344,7 @@ if(BD_BUILD_APP)
     src/app/game_font.cpp
     src/app/hang_watch.cpp
     src/app/fetch.cpp
+    src/app/frame_packet.cpp
     src/app/game_screen.cpp
     src/app/hardware_3d.cpp
     src/app/gui.cpp

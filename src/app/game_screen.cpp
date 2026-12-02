@@ -222,6 +222,25 @@ bool GameScreen::open(std::string& error) {
   stepper_.script(app_.options.pause_at, app_.options.step_count);
   describe_gpu();
   apply_settings(true);
+  // Worker threads: the game on a thread of its own, but where a debug
+  // option needs both on one (each frame held, a frame's scene written,
+  // the 2D checked against the processor's, each GPU pass waited for, the
+  // performance report's frames).
+  {
+    const unsigned threads = ui::worker_threads(app_.settings, static_cast<unsigned>(std::max(SDL_GetNumLogicalCPUCores(), 1)));
+    std::string why_not;
+    if (threads <= 1) why_not = "Worker threads is Off";
+    else if (pause_step_) why_not = "frame by frame (debug) is on";
+    else if (!app_.options.dump_3d.empty()) why_not = "--dump-3d is given";
+    else if (app_.options.check_2d) why_not = "--check-2d is given";
+    else if (frame_log::state().sync) why_not = "the frame log is in sync mode";
+    else if (perf_) why_not = "the performance report is on";
+    pipelined_ = why_not.empty();
+    if (pipelined_) pipe_ = std::make_unique<FramePipe<FramePacket>>(kPipeDepth);
+    log::writef(log::Level::Info, "game", "worker threads: %u; %s", threads,
+                pipelined_ ? "the game runs on a thread of its own, the main thread draws"
+                           : ("everything on one thread: " + why_not).c_str());
+  }
   if (frame_log::enabled()) {
     // From here the console runs the game's code until the first frame ends.
     frame_log::restart(frame_log::kArm9);
@@ -236,6 +255,10 @@ bool GameScreen::open(std::string& error) {
 void GameScreen::apply_settings(bool first) {
   const platform::Settings& s = app_.settings;
   settings_seen_ = s.revision();
+  // Worker threads: the processor's 3D lines split between them (the game
+  // on a thread of its own is chosen as it starts, in open()).
+  console_->polygon_renderer().set_threads(
+      ui::worker_threads(s, static_cast<unsigned>(std::max(SDL_GetNumLogicalCPUCores(), 1))));
   // The bindings (Settings, Controls), named as SDL names keys and
   // controller buttons. A name it does not know is reported once.
   keys_.clear();
@@ -415,6 +438,7 @@ void GameScreen::apply_settings(bool first) {
 
 bool GameScreen::frame() {
   ++frames_run_;
+  view_ = FrameView::of(*console_, frames_run_);
   update_music();
   audio_.play(mixer_.mix());
   keep_capture();
@@ -422,16 +446,14 @@ bool GameScreen::frame() {
   if (menu_open_ && !run_menu()) return false;
   if (app_.settings.revision() != settings_seen_) apply_settings(false);
   read_input();
-  // The scene is made during the frame, for the resolution it is drawn at.
-  console_->polygon_renderer().set_fine_positions(app_.settings.toggle(key::kFineCoordinates) && scale_3d() > 1);
-  // The HUD moves by a side's width, in whole DS pixels.
-  console_->display().set_wide_hud(wide_hud_ ? Hardware3D::side_shift(scale_3d()) : 0);
-  // The modern versions of the effects, as Hardware3D::modern_effects().
-  console_->display().set_modern_effects(scale_3d() > 1 || wide_);
   const bool capture_last = app_.options.frames != 0 && frames_run_ == app_.options.frames && !app_.options.capture.empty();
   const bool capture_now = capture_last || (app_.options.capture_every != 0 && !app_.options.capture.empty() &&
                                             frames_run_ >= app_.options.capture_from && frames_run_ % app_.options.capture_every == 0);
   const bool show = app_.options.unthrottled || clock_.frame_done(SDL_GetTicksNS());
+  // Late: the frame ended after the next was due (a frame left unshown, or
+  // time dropped), as the emulation thread counts it when pipelined.
+  late_ = !app_.options.unthrottled && (!show || clock_.drops() != late_drops_seen_);
+  late_drops_seen_ = clock_.drops();
   if (clock_.drops() != drops_logged_) {
     const std::uint64_t now = SDL_GetTicksNS();
     if (drops_logged_at_ == 0 || now - drops_logged_at_ >= 10'000'000'000ull) {
@@ -466,6 +488,13 @@ bool GameScreen::frame() {
     count_rates(true, false);
     return true;
   }
+  return present_frame(capture_now, capture_last, rate_on);
+}
+
+// The pictures of the frame in view_: its own, and with Frame rate those
+// between it and the next; each presented. Unthrottled, all of the frame's
+// at once; else as the clock says, until the next frame is due.
+bool GameScreen::present_frame(bool capture_now, bool capture_last, bool rate_on) {
   // Frame rate: the bottom screen is drawn by draw_between(), at the times
   // of its pictures. Unthrottled, those are evenly spaced on a clock of the
   // frames run, so that each is as it would be shown.
@@ -481,7 +510,7 @@ bool GameScreen::frame() {
   }
   if (!rate_on) rate = 0;
   const double slot_ns = rate != 0 ? 1e9 / rate : 0;
-  const double frame_start_ns = static_cast<double>(frames_run_ - 1) * step_ns;
+  const double frame_start_ns = static_cast<double>(view_.frame - 1) * step_ns;
   double next_slot = rate != 0 ? std::ceil(frame_start_ns / slot_ns) : 0;
   upload_screens(rate != 0);
   picture_in_frame_ = 0;
@@ -562,6 +591,286 @@ bool GameScreen::frame() {
   return true;
 }
 
+// Pipelined (Worker threads; docs/DEVELOPMENT.md, "The thread model"): the
+// emulation thread's part of frame(), at each frame's end. The input and
+// the settings it uses come from the main thread (live_, config_); the
+// frame's outputs go to it in a packet. Throttled, it keeps the console's
+// pace on a clock of its own, and never waits for the screen.
+bool GameScreen::emulation_frame() {
+  bool held = false;
+  {
+    frame_log::Scope frame_log_scope(frame_log::kPaceWait);
+    if (!pipe_->between_frames()) return false;
+    held = pipe_->was_held();
+  }
+  // The time held (the menu, a setting changed) is no frame's.
+  if (held) emulation_clock_.restart(SDL_GetTicksNS());
+  ++frames_run_;
+  update_music();
+  audio_.play(mixer_.mix());
+  LiveInput live;
+  EmulationConfig config;
+  {
+    std::lock_guard<std::mutex> lock(live_mutex_);
+    live = live_;
+    config = config_;
+  }
+  apply_input(live, config);
+  FramePacket& p = pipe_->free_packet();
+  p.frame = frames_run_;
+  p.capture_last = app_.options.frames != 0 && frames_run_ == app_.options.frames && !app_.options.capture.empty();
+  p.capture_now = p.capture_last ||
+                  (app_.options.capture_every != 0 && !app_.options.capture.empty() &&
+                   frames_run_ >= app_.options.capture_from && frames_run_ % app_.options.capture_every == 0);
+  {
+    frame_log::Scope frame_log_scope(frame_log::kHost);
+    p.take(*console_, config.between);
+  }
+  p.late = false;
+  p.next_due_ns = 0;
+  if (!app_.options.unthrottled) {
+    const std::uint64_t now = SDL_GetTicksNS();
+    p.late = !emulation_clock_.frame_done(now) || emulation_clock_.drops() != emulation_drops_;
+    emulation_drops_ = emulation_clock_.drops();
+    p.next_due_ns = now + emulation_clock_.until_due();
+  }
+  // The frame log's row so far: this thread's times and counts.
+  p.logged = frame_log::enabled();
+  if (p.logged) {
+    frame_log::State& s = frame_log::state();
+    frame_log::switch_to(s.current);
+    std::copy(std::begin(s.spent), std::end(s.spent), std::begin(p.spent));
+    p.switches = s.switches;
+    p.counts = s.counts;
+    const std::uint64_t executed = console_->machine().executed();
+    const std::uint64_t interpreted = console_->machine().statistics().interpreted_instructions;
+    p.instructions = executed - log_executed_;
+    p.interpreted = interpreted - log_interpreted_;
+    log_executed_ = executed;
+    log_interpreted_ = interpreted;
+    for (std::uint64_t& t : s.spent) t = 0;
+    s.switches = 0;
+    const frame_log::Counts kept = s.counts;
+    s.counts = frame_log::Counts{};
+    s.counts.edge_marking = kept.edge_marking;
+    s.counts.anti_aliasing = kept.anti_aliasing;
+    s.counts.fog = kept.fog;
+  }
+  if (!pipe_->push(p)) return false;
+  if (app_.options.unthrottled) return true;
+  // The console's pace: asleep until the next frame is due.
+  frame_log::Scope frame_log_scope(frame_log::kPaceWait);
+  for (;;) {
+    emulation_clock_.tick(SDL_GetTicksNS());
+    if (emulation_clock_.step_due()) break;
+    SDL_DelayPrecise(emulation_clock_.until_due());
+  }
+  return true;
+}
+
+// Pipelined: the main thread's loop, while the emulation thread runs. Each
+// packet's capture is made, in order; the newest is drawn and shown, and
+// with Frame rate the pictures between it and the next are made from it
+// until the next comes. Unthrottled (tests), every packet is drawn as
+// frame() draws it, so that every picture is as with Worker threads Off.
+void GameScreen::run_pipelined() {
+  publish_config();
+  const double step_ns = 1e9 * static_cast<double>(platform::FrameClock::kCyclesPerFrame) /
+                         static_cast<double>(platform::FrameClock::kCyclesPerSecond);
+  const auto hold = [&](const auto& work) {
+    hold_emulation();
+    const bool go_on = work();
+    release_emulation();
+    return go_on;
+  };
+  for (;;) {
+    if (!handle_events()) break;
+    if (menu_open_ && !hold([&] { return run_menu(); })) break;
+    if (app_.settings.revision() != settings_seen_) hold([&] {
+        apply_settings(false);
+        return true;
+      });
+    {
+      const LiveInput live = sample_input(shown_packet_ != nullptr ? shown_packet_->hud_plan : nds::HudPlan{});
+      std::lock_guard<std::mutex> lock(live_mutex_);
+      live_ = live;
+    }
+    const bool unthrottled = app_.options.unthrottled;
+    // The packets handed over: each one's capture, in order; the newest
+    // drawn (unthrottled: each).
+    FramePacket* newest = nullptr;
+    while (FramePacket* p = pipe_->take()) {
+      if (newest != nullptr) {
+        finish_row(*newest);
+        pipe_->give_back(newest);
+        count_rates(true, false);
+      }
+      newest = p;
+      if (unthrottled) {
+        show_packet(*p, true);
+        finish_row(*p);
+        pipe_->give_back(shown_packet_);
+        shown_packet_ = p;
+        newest = nullptr;
+        if (!handle_events()) break;
+      } else {
+        view_ = FrameView::of(*p);
+        keep_capture();
+      }
+    }
+    if (end_ != GameEnd::Running) break;
+    if (newest != nullptr) {
+      show_packet(*newest, false);
+      finish_row(*newest);
+      pipe_->give_back(shown_packet_);
+      shown_packet_ = newest;
+      continue;
+    }
+    if (pipe_->ended() && pipe_->waiting() == 0) break;
+    // Frame rate: a picture between, at the next slot of the rate's time.
+    const int rate = frame_rate_ != 0 && !unthrottled && shown_packet_ != nullptr && shown_packet_->between ? frame_rate_ : 0;
+    double wait_ns = step_ns / 2;
+    if (rate != 0) {
+      double slot_ns = 1e9 / rate;
+      if (vsync_) {
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app_.window));
+        if (mode != nullptr && mode->refresh_rate > 0) slot_ns = std::max(slot_ns, 1e9 / mode->refresh_rate);
+      }
+      const std::uint64_t now = SDL_GetTicksNS();
+      const auto slot = static_cast<std::uint64_t>(static_cast<double>(now) / slot_ns);
+      if (slot != picture_slot_) {
+        picture_slot_ = slot;
+        picture_ns_ = now;
+        const double at = std::clamp(1.0 - (static_cast<double>(shown_packet_->next_due_ns) - static_cast<double>(now)) / step_ns,
+                                     0.0, 0.999);
+        if (draw_between(at, false)) {
+          {
+            frame_log::Scope frame_log_scope(frame_log::kFilter);
+            draw();
+          }
+          if (overlay_shown_) draw_overlay();
+          wait_for_swapchain();
+          {
+            frame_log::Scope frame_log_scope(frame_log::kPresent);
+            SDL_RenderPresent(app_.renderer);
+          }
+          ++frame_log::state().counts.pictures;
+          ++picture_in_frame_;
+          count_rates(false, true);
+          continue;
+        }
+      }
+      wait_ns = std::min(wait_ns, (std::floor(static_cast<double>(now) / slot_ns) + 1) * slot_ns - static_cast<double>(now));
+    }
+    // Nothing to show: asleep until a packet comes, or the next picture's
+    // time.
+    frame_log::Scope frame_log_scope(frame_log::kPaceWait);
+    pipe_->wait(std::chrono::nanoseconds(static_cast<std::int64_t>(std::max(wait_ns, 100'000.0))));
+  }
+  // The emulation stops at its next frame (or now, if it waits for room).
+  pipe_->stop();
+}
+
+// Pipelined: draws and shows `packet`'s own picture (after its capture,
+// which unthrottled is made here too).
+void GameScreen::show_packet(FramePacket& packet, bool unthrottled) {
+  view_ = FrameView::of(packet);
+  if (unthrottled) {
+    keep_capture();
+    present_frame(packet.capture_now, packet.capture_last, frame_rate_ != 0 && packet.between);
+    return;
+  }
+  const bool rate = frame_rate_ != 0 && packet.between;
+  upload_screens(rate);
+  picture_in_frame_ = 0;
+  if (rate) {
+    const std::uint64_t now = SDL_GetTicksNS();
+    picture_ns_ = now;
+    const double step_ns = 1e9 * static_cast<double>(platform::FrameClock::kCyclesPerFrame) /
+                           static_cast<double>(platform::FrameClock::kCyclesPerSecond);
+    const double at =
+        std::clamp(1.0 - (static_cast<double>(packet.next_due_ns) - static_cast<double>(now)) / step_ns, 0.0, 0.999);
+    draw_between(at, true);
+  }
+  {
+    frame_log::Scope frame_log_scope(frame_log::kFilter);
+    draw();
+  }
+  if (capture_asked_) capture_this_frame();
+  if (overlay_shown_) draw_overlay();
+  wait_for_swapchain();
+  {
+    frame_log::Scope frame_log_scope(frame_log::kPresent);
+    SDL_RenderPresent(app_.renderer);
+  }
+  ++frame_log::state().counts.pictures;
+  ++picture_in_frame_;
+  count_rates(true, true);
+}
+
+// Pipelined: before a picture is presented, until the graphics hardware has
+// room for it. The main thread hands it work (each packet's capture, the
+// pictures) faster than a slow one does it; without a wait, the work and what
+// it holds would pile up without end. Only the main thread waits here.
+void GameScreen::wait_for_swapchain() {
+  if (app_.gpu == nullptr) return;
+  frame_log::Scope frame_log_scope(frame_log::kVsyncWait);
+  SDL_WaitForGPUSwapchain(app_.gpu, app_.window);
+}
+
+// Pipelined: the frame log's row of `packet`: the emulation thread's times
+// and counts with the main thread's since the row before.
+void GameScreen::finish_row(FramePacket& packet) {
+  if (!packet.logged || !frame_log::enabled()) return;
+  frame_log::State& s = frame_log::state();
+  frame_log::switch_to(s.current);
+  const double per_us = frame_log_ ? frame_log_->ticks_per_us() : ticks_per_us_;
+  Row row;
+  row.frame = packet.frame;
+  std::uint64_t spent[frame_log::kColumns] = {};
+  double main_total = 0, emulation_total = 0;
+  for (int i = 0; i < frame_log::kColumns; ++i) {
+    spent[i] = packet.spent[i] + s.spent[i];
+    main_total += static_cast<double>(s.spent[i]);
+    emulation_total += static_cast<double>(packet.spent[i]);
+  }
+  row.spent = spent;
+  row.switches = packet.switches + s.switches;
+  frame_log::Counts counts = packet.counts;
+  const frame_log::Counts& m = s.counts;
+  counts.gpu_vertices += m.gpu_vertices;
+  counts.scene_draws += m.scene_draws;
+  counts.scene_textures += m.scene_textures;
+  counts.textures_decoded += m.textures_decoded;
+  counts.decoded_bytes += m.decoded_bytes;
+  counts.textures_uploaded += m.textures_uploaded;
+  counts.texture_bytes += m.texture_bytes;
+  counts.screen_bytes += m.screen_bytes;
+  counts.vertex_bytes += m.vertex_bytes;
+  counts.bank_bytes += m.bank_bytes;
+  counts.raster_bytes += m.raster_bytes;
+  counts.video_bytes += m.video_bytes;
+  counts.gpu_captures += m.gpu_captures;
+  counts.pictures += m.pictures;
+  counts.targets_made += m.targets_made;
+  counts.capture_made = counts.capture_made || m.capture_made;
+  counts.raster_ran = counts.raster_ran || m.raster_ran;
+  row.counts = &counts;
+  row.instructions = packet.instructions;
+  row.interpreted = packet.interpreted;
+  row.main_control = packet.main_control;
+  row.main_thread_us = main_total / per_us;
+  row.emulation_thread_us = emulation_total / per_us;
+  row.late = packet.late;
+  const FrameView view = view_;
+  view_ = FrameView::of(packet);
+  write_row(row);
+  view_ = view;
+  for (std::uint64_t& t : s.spent) t = 0;
+  s.switches = 0;
+  s.counts = frame_log::Counts{};
+}
+
 // The frame log's row: the times since the last row (they add
 // up to total_us), then counts, then flags.
 void GameScreen::log_frame() {
@@ -569,7 +878,36 @@ void GameScreen::log_frame() {
   frame_log::State& s = frame_log::state();
   frame_log::switch_to(s.current);  // The times up to now.
   const double per_us = frame_log_ ? frame_log_->ticks_per_us() : ticks_per_us_;
-  const nds::Display& display = console_->display();
+  Row row;
+  row.frame = frames_run_;
+  row.spent = s.spent;
+  row.switches = s.switches;
+  row.counts = &s.counts;
+  const std::uint64_t executed = console_->machine().executed();
+  const std::uint64_t interpreted = console_->machine().statistics().interpreted_instructions;
+  row.instructions = executed - log_executed_;
+  row.interpreted = interpreted - log_interpreted_;
+  log_executed_ = executed;
+  log_interpreted_ = interpreted;
+  row.main_control = console_->display().main_engine().control();
+  double total = 0;
+  for (std::uint64_t t : s.spent) total += static_cast<double>(t);
+  row.main_thread_us = total / per_us;
+  row.late = late_;
+  write_row(row);
+  // The next row: times from now; the scene's flags stay until the next scene.
+  for (std::uint64_t& t : s.spent) t = 0;
+  s.switches = 0;
+  const frame_log::Counts kept = s.counts;
+  s.counts = frame_log::Counts{};
+  s.counts.edge_marking = kept.edge_marking;
+  s.counts.anti_aliasing = kept.anti_aliasing;
+  s.counts.fog = kept.fog;
+}
+
+void GameScreen::write_row(const Row& row) {
+  const double per_us = frame_log_ ? frame_log_->ticks_per_us() : ticks_per_us_;
+  const frame_log::State& s = frame_log::state();
   const bool hardware = hardware_.is_open() && !hardware_failed_ && ui::hardware_3d(app_.settings);
   if (row_names_.empty()) {
     std::vector<std::string>& names = row_names_;
@@ -579,7 +917,8 @@ void GameScreen::log_frame() {
                           "scene_textures", "textures_decoded", "decoded_bytes", "textures_uploaded", "texture_bytes",
                           "screen_bytes", "video_bytes", "vertex_bytes", "bank_bytes", "raster_bytes", "gpu_captures", "pictures",
                           "timer_switches", "shown", "gpu_3d", "3d_top", "3d_bottom", "capture_made", "capture_shown",
-                          "raster_ran", "edge_marking", "anti_aliasing", "fog", "scale", "main_on_top"})
+                          "raster_ran", "edge_marking", "anti_aliasing", "fog", "scale", "main_on_top",
+                          "main_thread_us", "emulation_thread_us", "late"})
       names.emplace_back(n);
   }
   if (frame_log_ && !frame_log_->started()) {
@@ -619,49 +958,48 @@ void GameScreen::log_frame() {
   }
   std::vector<double> v;
   v.reserve(80);
-  v.push_back(static_cast<double>(frames_run_));
+  v.push_back(static_cast<double>(row.frame));
   double total = 0;
-  for (std::uint64_t t : s.spent) total += static_cast<double>(t);
+  for (int i = 0; i < frame_log::kColumns; ++i) total += static_cast<double>(row.spent[i]);
   v.push_back(total / per_us);
-  for (std::uint64_t t : s.spent) v.push_back(static_cast<double>(t) / per_us);
-  const std::uint64_t executed = console_->machine().executed();
-  const std::uint64_t interpreted = console_->machine().statistics().interpreted_instructions;
-  const std::uint64_t all = executed - log_executed_, by_interpreter = interpreted - log_interpreted_;
-  log_executed_ = executed;
-  log_interpreted_ = interpreted;
-  const frame_log::Counts& c = s.counts;
+  for (int i = 0; i < frame_log::kColumns; ++i) v.push_back(static_cast<double>(row.spent[i]) / per_us);
+  const std::uint64_t all = row.instructions, by_interpreter = row.interpreted;
+  const frame_log::Counts& c = *row.counts;
   for (std::uint64_t n : {all - std::min(all, by_interpreter), by_interpreter, c.polygons, c.vertices, c.gpu_vertices, c.scene_draws,
                           c.scene_textures, c.textures_decoded, c.decoded_bytes, c.textures_uploaded, c.texture_bytes,
                           c.screen_bytes, c.video_bytes, c.vertex_bytes, c.bank_bytes, c.raster_bytes, c.gpu_captures, c.pictures,
-                          s.switches})
+                          row.switches})
     v.push_back(static_cast<double>(n));
-  nds::DisplayEngine& main = console_->display().main_engine();
-  const bool main_on_top = (display.power_control() & nds::Display::kMainOnTop) != 0;
-  const std::uint32_t control = main.control();
+  const FrameView& view = view_;
+  const bool main_on_top = (view.power_control & nds::Display::kMainOnTop) != 0;
+  const std::uint32_t control = row.main_control;
   const bool main_3d = (control & 0x108u) == 0x108u && ((control >> 16) & 3) == 1;
-  const auto filled = [&](int i) { return display.frame_fill(i).fill != nds::Display::Fill::kNone; };
-  const auto captured = [&](int i) { return display.frame_fill(i).fill == nds::Display::Fill::kCapture; };
+  const auto filled = [&](int i) { return view.fills[static_cast<std::size_t>(i)]->fill != nds::Display::Fill::kNone; };
+  const auto captured = [&](int i) { return view.fills[static_cast<std::size_t>(i)]->fill == nds::Display::Fill::kCapture; };
   const bool top_3d = filled(0) || (main_on_top && main_3d), bottom_3d = filled(1) || (!main_on_top && main_3d);
   for (bool f : {c.pictures != 0, hardware, top_3d, bottom_3d, c.capture_made, captured(0) || captured(1), c.raster_ran,
                  c.edge_marking, c.anti_aliasing, c.fog})
     v.push_back(f ? 1 : 0);
   v.push_back(hardware ? scale_3d() : 1);
   v.push_back(main_on_top ? 1 : 0);
+  v.push_back(row.main_thread_us);
+  v.push_back(row.emulation_thread_us);
+  v.push_back(row.late ? 1 : 0);
   if (frame_log_) frame_log_->row(v);
   row_values_ = v;
   if (perf_) {
     debug::PerfFrame f;
-    f.frame = frames_run_;
+    f.frame = row.frame;
     f.total_us = total / per_us;
-    for (std::size_t i = 0; i < f.us.size(); ++i) f.us[i] = static_cast<float>(static_cast<double>(s.spent[i]) / per_us);
+    for (std::size_t i = 0; i < f.us.size(); ++i) f.us[i] = static_cast<float>(static_cast<double>(row.spent[i]) / per_us);
     f.polygons = static_cast<std::uint32_t>(c.polygons);
     f.vertices = static_cast<std::uint32_t>(c.vertices);
     f.shown = c.pictures != 0;
     f.top_3d = top_3d;
     f.bottom_3d = bottom_3d;
     f.capture_shown = captured(0) || captured(1);
-    f.top_2d_gpu = display.screen_2d(0).by_hardware;
-    f.bottom_2d_gpu = display.screen_2d(1).by_hardware;
+    f.top_2d_gpu = view.lines[0]->by_hardware;
+    f.bottom_2d_gpu = view.lines[1]->by_hardware;
     f.gpu_3d = hardware;
     if (c.textures_uploaded != 0) f.events |= debug::kEventAtlasRefill;
     if (c.targets_made != 0) f.events |= debug::kEventPipeline;
@@ -673,14 +1011,6 @@ void GameScreen::log_frame() {
     write_capture_row(capture_row_pending_);
     capture_row_pending_.clear();
   }
-  // The next row: times from now; the scene's flags stay until the next scene.
-  for (std::uint64_t& t : s.spent) t = 0;
-  s.switches = 0;
-  const frame_log::Counts kept = s.counts;
-  s.counts = frame_log::Counts{};
-  s.counts.edge_marking = kept.edge_marking;
-  s.counts.anti_aliasing = kept.anti_aliasing;
-  s.counts.fog = kept.fog;
 }
 
 void GameScreen::switch_bottom_screen_only() {
@@ -748,7 +1078,7 @@ bool GameScreen::handle_events() {
         break;
       case SDL_EVENT_RENDER_DEVICE_RESET:
         log::warning("window", "the graphics device was reset");
-        if (perf_) perf_->note(frames_run_, "device_lost", "the graphics device was reset (SDL_EVENT_RENDER_DEVICE_RESET)");
+        if (perf_) perf_->note(view_.frame, "device_lost", "the graphics device was reset (SDL_EVENT_RENDER_DEVICE_RESET)");
         enlarged_stale_ = {true, true};
         break;
       case SDL_EVENT_WINDOW_RESIZED:
@@ -788,67 +1118,110 @@ void GameScreen::remove_gamepad(SDL_JoystickID id) {
 }
 
 void GameScreen::read_input() {
-  // The script's buttons for the frame that is ending: the first is frame 1.
-  std::uint32_t held = input::scripted_buttons(app_.options.script, frames_run_);
+  apply_input(sample_input(console_->display().hud_plan()), emulation_config());
+}
+
+GameScreen::EmulationConfig GameScreen::emulation_config() const {
+  EmulationConfig c;
+  // The scene is made during the frame, for the resolution it is drawn at.
+  c.fine_positions = app_.settings.toggle(key::kFineCoordinates) && scale_3d() > 1;
+  // The HUD moves by a side's width, in whole DS pixels.
+  c.hud_shift = wide_hud_ ? Hardware3D::side_shift(scale_3d()) : 0;
+  // The modern versions of the effects, as Hardware3D::modern_effects().
+  c.modern_effects = scale_3d() > 1 || wide_;
+  c.between = frame_rate_ != 0;
+  c.hud_touch = wide_hud_ && layout_.wide_screen == 1;
+  c.analog_walking = app_.settings.toggle(key::kAnalogWalking);
+  c.skip_opening = app_.settings.toggle(key::kSkipOpening);
+  return c;
+}
+
+void GameScreen::publish_config() {
+  const EmulationConfig c = emulation_config();
+  std::lock_guard<std::mutex> lock(live_mutex_);
+  config_ = c;
+}
+
+namespace {
+
+// The widescreen HUD's moved elements on the touch screen.
+std::vector<gfx::TouchMove> touch_moves(const nds::HudPlan& plan) {
+  std::vector<gfx::TouchMove> moves;
+  for (unsigned i = 0; i < plan.touch_count; ++i) {
+    const nds::HudPlan::Touch& t = plan.touches[i];
+    moves.push_back({t.x0, t.y0, t.x1, t.y1, t.dx});
+  }
+  return moves;
+}
+
+}  // namespace
+
+GameScreen::LiveInput GameScreen::sample_input(const nds::HudPlan& plan) {
+  LiveInput live;
   // Keys only count while the window has the keyboard: SDL clears its key
   // state when the focus goes.
   int key_count = 0;
   const bool* keys = SDL_GetKeyboardState(&key_count);
   for (const Key& k : keys_)
-    if (static_cast<int>(k.code) < key_count && keys[k.code]) held |= k.bit;
-  // The left stick pushed furthest, of all the controllers (or the script's).
-  int stick_x = 0, stick_y = 0;
+    if (static_cast<int>(k.code) < key_count && keys[k.code]) live.held |= k.bit;
+  // The left stick pushed furthest, of all the controllers.
   const auto reach = [](int x, int y) { return static_cast<long long>(x) * x + static_cast<long long>(y) * y; };
   for (SDL_Gamepad* pad : gamepads_) {
     for (const PadButton& b : pad_buttons_)
-      if (SDL_GetGamepadButton(pad, b.button)) held |= b.bit;
+      if (SDL_GetGamepadButton(pad, b.button)) live.held |= b.bit;
     const int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    if (reach(x, y) > reach(stick_x, stick_y)) {
-      stick_x = x;
-      stick_y = y;
+    if (reach(x, y) > reach(live.stick_x, live.stick_y)) {
+      live.stick_x = x;
+      live.stick_y = y;
     }
     if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) >= input::kTriggerThreshold)
-      held |= input::bit(input::DsButton::L);
+      live.held |= input::bit(input::DsButton::L);
     if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) >= input::kTriggerThreshold)
-      held |= input::bit(input::DsButton::R);
+      live.held |= input::bit(input::DsButton::R);
   }
+  // The stylus: the left button, on the touch screen, while the window has
+  // the mouse. Off the screen is not touching it.
+  std::vector<gfx::TouchMove> moves;
+  if (wide_hud_ && layout_.wide_screen == 1) moves = touch_moves(plan);
+  float wx = 0, wy = 0;
+  const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&wx, &wy);
+  if ((buttons & SDL_BUTTON_LMASK) != 0 && SDL_GetMouseFocus() == app_.window) {
+    float rx = 0, ry = 0;
+    if (SDL_RenderCoordinatesFromWindow(app_.renderer, wx, wy, &rx, &ry)) {
+      if (const auto point = gfx::touch_point(screens_, rx, ry, moves)) {
+        live.touching = true;
+        live.at = *point;
+      }
+    }
+  }
+  return live;
+}
+
+void GameScreen::apply_input(const LiveInput& live, const EmulationConfig& config) {
+  // The script's buttons for the frame that is ending: the first is frame 1.
+  std::uint32_t held = input::scripted_buttons(app_.options.script, frames_run_) | live.held;
+  int stick_x = live.stick_x, stick_y = live.stick_y;
   if (const input::ScriptedStick* scripted = input::scripted_stick(app_.options.sticks, frames_run_)) {
     stick_x = scripted->x * 32767 / 100;
     stick_y = scripted->y * 32767 / 100;
   }
-
-  // The stylus: the left button, on the touch screen, while the window has
-  // the mouse. Off the screen is not touching it.
+  // The script's touch before the window's.
   bool touching = false;
   gfx::Point at;
-  // The widescreen HUD's moved elements on the touch screen.
-  std::vector<gfx::TouchMove> moves;
-  if (wide_hud_ && layout_.wide_screen == 1) {
-    const nds::HudPlan& plan = console_->display().hud_plan();
-    for (unsigned i = 0; i < plan.touch_count; ++i) {
-      const nds::HudPlan::Touch& t = plan.touches[i];
-      moves.push_back({t.x0, t.y0, t.x1, t.y1, t.dx});
-    }
-  }
   if (const input::ScriptedTouch* scripted = input::scripted_touch(app_.options.touches, frames_run_)) {
     if (!scripted->wide) {
       touching = true;
       at = {scripted->x, scripted->y};
-    } else if (const auto point = gfx::wide_touch(scripted->x + 0.5, scripted->y + 0.5, moves)) {
+    } else if (const auto point = gfx::wide_touch(scripted->x + 0.5, scripted->y + 0.5,
+                                                  config.hud_touch ? touch_moves(console_->display().hud_plan())
+                                                                       : std::vector<gfx::TouchMove>{})) {
       touching = true;
       at = *point;
     }
   }
-  float wx = 0, wy = 0;
-  const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&wx, &wy);
-  if (!touching && (buttons & SDL_BUTTON_LMASK) != 0 && SDL_GetMouseFocus() == app_.window) {
-    float rx = 0, ry = 0;
-    if (SDL_RenderCoordinatesFromWindow(app_.renderer, wx, wy, &rx, &ry)) {
-      if (const auto point = gfx::touch_point(screens_, rx, ry, moves)) {
-        touching = true;
-        at = *point;
-      }
-    }
+  if (!touching && live.touching) {
+    touching = true;
+    at = live.at;
   }
 
   ConsoleMemory memory(*console_);
@@ -858,14 +1231,14 @@ void GameScreen::read_input() {
   walk.stick_y = stick_y;
   walk.stick_directions = input::directions_from_stick(stick_x, stick_y);
   walk.touching = touching;
-  walk.enabled = app_.settings.toggle(key::kAnalogWalking);
+  walk.enabled = config.analog_walking;
   held = stick_walk_.frame(memory, walk);
   if (stick_walk_.mode() != stick_mode_) {
     stick_mode_ = stick_walk_.mode();
     if (stick_mode_ == game::StickWalk::Mode::Walking) log::debug("input", "the left stick walks on the field");
     if (stick_mode_ == game::StickWalk::Mode::Pad) log::debug("input", "the left stick is the d-pad");
   }
-  held = opening_skip_.frame(memory, held, app_.settings.toggle(key::kSkipOpening));
+  held = opening_skip_.frame(memory, held, config.skip_opening);
   if (opening_skip_.skipping() && !was_skipping_) log::info("game", "the opening is skipped (Start), up to the title");
   was_skipping_ = opening_skip_.skipping();
   if (held != console_->keypad().held()) console_->keypad().set_held(held);
@@ -875,6 +1248,10 @@ void GameScreen::read_input() {
     touch_at_ = at;
     console_->set_touch(touching, static_cast<unsigned>(at.x), static_cast<unsigned>(at.y));
   }
+
+  console_->polygon_renderer().set_fine_positions(config.fine_positions);
+  console_->display().set_wide_hud(config.hud_shift);
+  console_->display().set_modern_effects(config.modern_effects);
 }
 
 void GameScreen::upload_screens(bool bottom_later) {
@@ -890,7 +1267,7 @@ void GameScreen::draw_screen(int i, const Between* between) {
     gfx::to_rgba_bytes(screen.data(), screen.size(), pixels_.data());
     SDL_UpdateTexture(texture, nullptr, pixels_.data(), gfx::kScreenWidth * 4);
   };
-  const nds::Display& display = console_->display();
+  const FrameView& view = view_;
   const auto n = static_cast<std::size_t>(i);
   enlarged_stale_[n] = true;
   // The screen with what the graphics hardware puts in where it is marked
@@ -900,21 +1277,20 @@ void GameScreen::draw_screen(int i, const Between* between) {
   // graphics hardware from its lines (nds/frame_2d.h), with nothing put in
   // where nothing is.
   shown_3d_[n] = nullptr;
-  const nds::Display::ScreenFill& fill = display.frame_fill(i);
-  const nds::Frame2D& lines = display.screen_2d(i);
+  const nds::Display::ScreenFill& fill = *view.fills[n];
+  const nds::Frame2D& lines = *view.lines[n];
   const gfx::Rect& place = i == 0 ? screens_.top : screens_.bottom;
   if (!((fill.fill == nds::Display::Fill::kNone && !lines.by_hardware) || !hardware_.is_open() || hardware_failed_ ||
         place.h <= 0)) {
     Hardware3D::Picture picture;
     if (lines.by_hardware) {
       picture.lines = &lines;
-      picture.video = &display.video_2d();
+      picture.video = view.video_2d;
     } else {
-      picture.pixels = i == 0 ? &display.top_screen() : &display.bottom_screen();
-      if (!display.screen_sides(i).empty()) picture.sides = &display.screen_sides(i);
+      picture.pixels = view.screens[n];
+      if (!view.sides[n]->empty()) picture.sides = view.sides[n];
     }
-    const nds::HardwareScene* scene =
-        fill.fill == nds::Display::Fill::kScene ? &console_->polygon_renderer().scene() : nullptr;
+    const nds::HardwareScene* scene = fill.fill == nds::Display::Fill::kScene ? view.scene : nullptr;
     std::uint64_t capture = fill.capture;
     std::uint16_t brightness = fill.brightness;
     float amount = -1;
@@ -938,18 +1314,36 @@ void GameScreen::draw_screen(int i, const Between* between) {
       shown_3d_[n] = t;
     }
   }
-  if (shown_3d_[n] == nullptr) upload(i == 0 ? top_ : bottom_, i == 0 ? display.top_screen() : display.bottom_screen());
+  if (shown_3d_[n] == nullptr) upload(i == 0 ? top_ : bottom_, *view.screens[n]);
 }
 
 bool GameScreen::draw_between(double at, bool first) {
-  nds::Display& display = console_->display();
-  const nds::Display::ScreenFill& fill = display.frame_fill(1);
+  const nds::Display::ScreenFill& fill = *view_.fills[1];
   Between between;
-  {
-    frame_log::Scope frame_log_scope(frame_log::kBuildScene);
-    between.scene = display.scene_between(at);
+  nds::Display::Brightness bright;
+  if (const FramePacket* p = view_.packet) {
+    // Pipelined: made here, from the packet, as the console would.
+    {
+      frame_log::Scope frame_log_scope(frame_log::kBuildScene);
+      if (p->between) {
+        between_renderer_.set_registers(p->registers);
+        between.scene = nds::Display::scene_between(p->between_inputs, p->hud, at, between_renderer_, p->video,
+                                                    between_scene_, between_hud_frame_, between_stats_);
+        between_renderer_.forget_textures_if_many();
+      } else {
+        between_stats_ = {};
+      }
+    }
+    bright = p->between ? nds::Display::brightness_between(p->between_inputs, at)
+                        : nds::Display::brightness_between(nds::Display::BetweenInputs{false, {}, 0, {}, {}, fill.brightness}, at);
+  } else {
+    nds::Display& display = console_->display();
+    {
+      frame_log::Scope frame_log_scope(frame_log::kBuildScene);
+      between.scene = display.scene_between(at);
+    }
+    bright = display.brightness_between(at);
   }
-  const nds::Display::Brightness bright = display.brightness_between(at);
   between.direction = bright.direction;
   between.amount = bright.amount;
   const float register_amount =
@@ -979,7 +1373,7 @@ bool GameScreen::draw_between(double at, bool first) {
               : 1.0;
     const nds::scene_blend::Weights w = nds::scene_blend::feedback_per_picture(first_weight, second_weight, pictures);
     const double loss = pictures <= 1 ? 1.0 : second_weight >= 1 ? 1 / pictures : (1 - w.second) / (1 - second_weight);
-    const nds::HardwareScene& scene = between.scene != nullptr ? *between.scene : console_->polygon_renderer().scene();
+    const nds::HardwareScene& scene = between.scene != nullptr ? *between.scene : *view_.scene;
     between.capture = hardware_.capture_between(scene, chain_.recipe, chain_.source, scale_3d(),
                                                 static_cast<float>(w.first), static_cast<float>(w.second),
                                                 static_cast<float>(loss), go_on,
@@ -995,10 +1389,9 @@ bool GameScreen::draw_between(double at, bool first) {
 }
 
 void GameScreen::check_2d(int i, bool with_marks) {
-  const nds::Display& display = console_->display();
   std::vector<std::uint32_t> pixels;
   if (!hardware_.read_2d(pixels)) return;
-  const std::vector<std::uint32_t>& drawn = i == 0 ? display.top_screen() : display.bottom_screen();
+  const std::vector<std::uint32_t>& drawn = *view_.screens[static_cast<std::size_t>(i)];
   std::size_t differ = 0, first = 0;
   for (std::size_t n = 0; n < pixels.size() && n < drawn.size(); ++n) {
     if (pixels[n] == nds::DisplayEngine::for_hardware(drawn[n], with_marks)) continue;
@@ -1007,34 +1400,33 @@ void GameScreen::check_2d(int i, bool with_marks) {
   ++checked_2d_;
   if (differ == 0) return;
   if (++differed_2d_ > 20) return;
-  const std::uint32_t* w = &display.screen_2d(i).lines[first / 256 * nds::Frame2D::kWords];
+  const std::uint32_t* w = &view_.lines[static_cast<std::size_t>(i)]->lines[first / 256 * nds::Frame2D::kWords];
   const std::uint32_t wanted = nds::DisplayEngine::for_hardware(drawn[first], with_marks);
   log::writef(log::Level::Warning, "2d",
               "check: frame %" PRIu64 ", %s screen: %zu pixels differ; the first at (%zu, %zu): %08x, not %08x; "
               "control %08x, backgrounds %08x %08x, blend %08x, brightness %08x",
-              frames_run_, i == 0 ? "top" : "bottom", differ, first % 256, first / 256, pixels[first], wanted, w[0],
+              view_.frame, i == 0 ? "top" : "bottom", differ, first % 256, first / 256, pixels[first], wanted, w[0],
               w[1], w[2], w[19], w[20]);
 }
 
 void GameScreen::keep_capture() {
-  const nds::Display& display = console_->display();
-  const std::uint64_t number = display.frame_capture();
+  const FrameView& view = view_;
+  const std::uint64_t number = view.capture;
   if (number == 0 || number == capture_kept_ || !hardware_.is_open() || hardware_failed_) return;
   capture_kept_ = number;
   if (frame_rate_ != 0) {
     // Frame rate: the capture as the game made it, to make again between
     // its captures (draw_between()), and how many frames since the last.
-    chain_.period = chain_.frame != 0 ? std::min<std::uint64_t>(frames_run_ - chain_.frame, nds::Display::kMostSceneGap) : 1;
-    chain_.frame = frames_run_;
+    chain_.period = chain_.frame != 0 ? std::min<std::uint64_t>(view_.frame - chain_.frame, nds::Display::kMostSceneGap) : 1;
+    chain_.frame = view_.frame;
     chain_.before = chain_.number;
     chain_.number = number;
-    chain_.recipe = display.capture_recipe();
-    chain_.source = display.capture_source();
-    chain_.sides = display.capture_sides();
+    chain_.recipe = *view.recipe;
+    chain_.source = *view.capture_source;
+    chain_.sides = *view.capture_sides;
   }
-  if (!hardware_.capture(console_->polygon_renderer().scene(), display.capture_recipe(), display.capture_source(), number,
-                         scale_3d(), display.kept_numbers(),
-                         display.capture_sides().empty() ? nullptr : &display.capture_sides()))
+  if (!hardware_.capture(*view.scene, *view.recipe, *view.capture_source, number, scale_3d(), view.kept,
+                         view.capture_sides->empty() ? nullptr : view.capture_sides))
     give_up_hardware("make a display capture");
 }
 
@@ -1048,6 +1440,8 @@ void GameScreen::give_up_hardware(const char* why) {
   hardware_failed_ = true;
   shown_3d_ = {};
   frame_rate_ = 0;
+  // The console is changed: pipelined, with the emulation held.
+  hold_emulation();
   console_->geometry().set_recording(false);
   console_->display().set_blending(false);
   wide_ = false;
@@ -1060,11 +1454,39 @@ void GameScreen::give_up_hardware(const char* why) {
   layout_.wide_screen = -1;
   hardware_problem_ = std::string("the graphics hardware failed to ") + why;
   console_->display().hardware_3d_failed(hardware_problem_);
-  if (perf_) perf_->note(frames_run_, "gpu_error", hardware_problem_);
+  release_emulation();
+  if (perf_) perf_->note(view_.frame, "gpu_error", hardware_problem_);
+}
+
+void GameScreen::hold_emulation() {
+  if (pipelined_ && held_++ == 0) pipe_->park();
+}
+
+void GameScreen::release_emulation() {
+  if (!pipelined_ || held_ == 0 || --held_ != 0) return;
+  publish_config();
+  pipe_->unpark();
+}
+
+void GameScreen::begin_pipelined() {
+  pipe_->restart();
+  pipe_->give_back(shown_packet_);
+  shown_packet_ = nullptr;
+  view_ = FrameView{};
+  emulation_clock_ = platform::FrameClock{};
+  emulation_drops_ = 0;
+  // The main thread hands the GPU work without doing any of the emulation's:
+  // at most a few passes ahead of it (Hardware3D::set_most_in_flight).
+  hardware_.set_most_in_flight(kGpuPassesAhead);
+  publish_config();
 }
 
 int GameScreen::main_screen() const {
-  return (console_->display().power_control() & nds::Display::kMainOnTop) != 0 ? 0 : 1;
+  // The frame drawn's; before the first, and with Worker threads Off, the
+  // console's (the same).
+  const std::uint32_t power =
+      pipelined_ || console_ == nullptr ? view_.power_control : console_->display().power_control();
+  return (power & nds::Display::kMainOnTop) != 0 ? 0 : 1;
 }
 
 SDL_Texture* GameScreen::enlarged(int i, SDL_Texture* source, int made_at, int factor) {
@@ -1216,7 +1638,7 @@ void GameScreen::capture(bool last) {
   // Frame rate, unthrottled: a frame's later pictures are numbered after
   // its own (-1200.1).
   if (!last)
-    file.replace_filename(file.stem().string() + "-" + std::to_string(frames_run_) +
+    file.replace_filename(file.stem().string() + "-" + std::to_string(view_.frame) +
                           (picture_in_frame_ > 0 ? "." + std::to_string(picture_in_frame_) : std::string()) +
                           file.extension().string());
   const std::string name = file.string();
@@ -1252,7 +1674,7 @@ void GameScreen::count_rates(bool new_frame, bool shown) {
   SDL_SetWindowTitle(app_.window, (title_ + text).c_str());
   ++rates_logged_;
   const log::Level level = rates_logged_ % 60 == 0 ? log::Level::Info : log::Level::Debug;
-  log::writef(level, "game", "frame %" PRIu64 ": %.1f frames/s, %.1f pictures/s", frames_run_, frames, pictures);
+  log::writef(level, "game", "frame %" PRIu64 ": %.1f frames/s, %.1f pictures/s", view_.frame, frames, pictures);
   second_started_ = now;
   frames_this_second_ = pictures_this_second_ = 0;
 }
@@ -1411,7 +1833,7 @@ bool GameScreen::hold_if_paused() {
 }
 
 void GameScreen::draw_overlay() {
-  draw_frame_overlay(app_.renderer, frame_overlay_lines(frames_run_, row_names_, row_values_, gpu_.name, stepper_.paused()));
+  draw_frame_overlay(app_.renderer, frame_overlay_lines(view_.frame, row_names_, row_values_, gpu_.name, stepper_.paused()));
 }
 
 bool GameScreen::write_window(const std::filesystem::path& file) {
@@ -1436,12 +1858,12 @@ void GameScreen::capture_this_frame() {
   const std::filesystem::path folder = app_.user_data / "captures";
   std::error_code error;
   std::filesystem::create_directories(folder, error);
-  const std::string name = "frame-" + std::to_string(frames_run_);
+  const std::string name = "frame-" + std::to_string(view_.frame);
   if (write_window(folder / (name + ".bmp"))) log::info("window", "this frame was written to " + utf8(folder / (name + ".bmp")));
   // Its frame-log row: there if the game is held after it, else made at
   // the frame's end.
   const std::filesystem::path row = folder / (name + ".csv");
-  if (!row_values_.empty() && static_cast<std::uint64_t>(row_values_[0]) == frames_run_) write_capture_row(row);
+  if (!row_values_.empty() && static_cast<std::uint64_t>(row_values_[0]) == view_.frame) write_capture_row(row);
   else capture_row_pending_ = row;
 }
 

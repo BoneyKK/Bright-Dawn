@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -120,6 +121,8 @@ constexpr const char* kUsage =
     "  --frame-rate RATE     the bottom screen's 3D drawn at 60, 90 or 120 pictures a\n"
     "                        second, blended between the game's (with the graphics\n"
     "                        hardware), or original (the default)\n"
+    "  --threads N           worker threads: auto (the default), off (everything on one\n"
+    "                        thread), 2, 4 or 8\n"
     "  --mute                no sound\n"
     "  --sound-quality MODE  the game's sound mixed at full precision: enhanced (the\n"
     "                        default) or original (rounded to 10 bits, as the DS)\n"
@@ -166,6 +169,8 @@ constexpr const char* kUsage =
     "  --perf-report FILE    at the end, write the performance report (JSON) to FILE\n"
     "  --check-2d            draw the 2D pictures with the processor too, and log where\n"
     "                        the graphics hardware's differ\n"
+    "  --state-hash FILE     write a hash of the game's state (main and video memory,\n"
+    "                        the ARM9's registers) at each frame's end to FILE, a line a frame\n"
     "  --record-sound FILE   keep the program's sound in FILE (WAV, 16-bit stereo,\n"
     "                        48,000 samples a second)\n"
     "  --music-pack-url URL  the launcher's music pack from URL (a Google Drive link,\n"
@@ -539,7 +544,15 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
       app::HangWatch hang_watch(console.machine().last_entered(), std::chrono::seconds(10));
       const std::filesystem::path not_native = not_native_path();
       std::uint64_t frames_to_report = kNotNativeEvery;
-      console.on_frame = [&screen, &hang_watch, &keeper, &console, &not_native, &frames_to_report] {
+      // --state-hash: a line for each frame, as it ends.
+      std::unique_ptr<std::FILE, int (*)(std::FILE*)> state_hash(
+          a.options.state_hash.empty() ? nullptr : std::fopen(a.options.state_hash.string().c_str(), "a"), &std::fclose);
+      const auto write_state_hash = [&state_hash, &console] {
+        if (state_hash)
+          std::fprintf(state_hash.get(), "%" PRIu64 " %016" PRIx64 "\n", console.display().statistics().frames,
+                       console.state_hash());
+      };
+      console.on_frame = [&screen, &hang_watch, &keeper, &console, &not_native, &frames_to_report, &write_state_hash] {
         bd::frame_log::Scope frame_log_scope(bd::frame_log::kHost);
         hang_watch.pause();
         if (keeper)
@@ -548,6 +561,7 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
           frames_to_report = kNotNativeEvery;
           write_not_native(console, not_native);
         }
+        write_state_hash();
         bool go_on = screen->frame();
         screen->log_frame();
         // Pause and step (launcher, Debug page; --pause-at): held here, between
@@ -556,10 +570,65 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
         hang_watch.resume();
         return go_on;
       };
-      hang_watch.resume();
       // --frames counts the frames of every start.
-      result = console.run(0, a.options.frames == 0 ? 0 : a.options.frames - frames_shown);
-      hang_watch.pause();
+      const std::uint64_t most_frames = a.options.frames == 0 ? 0 : a.options.frames - frames_shown;
+      if (screen->pipelined()) {
+        // Worker threads (docs/DEVELOPMENT.md, "The thread model"): the game
+        // on a thread of its own, the main thread drawing and showing.
+        console.on_frame = [&screen, &hang_watch, &keeper, &console, &not_native, &frames_to_report, &write_state_hash] {
+          bd::frame_log::Scope frame_log_scope(bd::frame_log::kHost);
+          hang_watch.pause();
+          if (keeper)
+            if (Status status = keeper->frame(); !status) log::warning("game", status.error().message);
+          if (--frames_to_report == 0) {
+            frames_to_report = kNotNativeEvery;
+            write_not_native(console, not_native);
+          }
+          write_state_hash();
+          const bool go_on = screen->emulation_frame();
+          hang_watch.resume();
+          return go_on;
+        };
+        screen->begin_pipelined();
+        struct Run {
+          nds::Console* console;
+          app::GameScreen* screen;
+          app::HangWatch* hang_watch;
+          std::uint64_t most_frames;
+          nds::RunResult result{};
+        } run{&console, &*screen, &hang_watch, most_frames};
+        const auto emulate = [](void* data) -> int {
+          auto* r = static_cast<Run*>(data);
+          platform::guard_thread();
+          r->hang_watch->resume();
+          r->result = r->console->run(0, r->most_frames);
+          r->hang_watch->pause();
+          r->screen->emulation_ended();
+          return 0;
+        };
+        // As much stack as the main thread has (CMakeLists.txt, bd_main_stack).
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, reinterpret_cast<void*>(+emulate));
+        SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, "emulation");
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, &run);
+        SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 16 * 1024 * 1024);
+        SDL_Thread* thread = SDL_CreateThreadWithProperties(props);
+        SDL_DestroyProperties(props);
+        if (thread == nullptr) {
+          log::error("game", std::string("the game's thread cannot be started: ") + SDL_GetError());
+          played.status = 1;
+          console.on_frame = nullptr;
+          platform::set_crash_guest_address(nullptr);
+          return played;
+        }
+        screen->run_pipelined();
+        SDL_WaitThread(thread, nullptr);
+        result = run.result;
+      } else {
+        hang_watch.resume();
+        result = console.run(0, most_frames);
+        hang_watch.pause();
+      }
       console.on_frame = nullptr;
       platform::set_crash_guest_address(nullptr);
       write_not_native(console, not_native);
@@ -808,6 +877,8 @@ int main(int argc, char** argv) {
       cl.overrides.emplace_back(ui::key::k3DResolution, argv[++i]);
     } else if (arg == "--edge-marking" && has_value) {
       cl.overrides.emplace_back(ui::key::kEdgeMarking, argv[++i]);
+    } else if (arg == "--threads" && has_value) {
+      cl.overrides.emplace_back(ui::key::kWorkerThreads, argv[++i]);
     } else if (arg == "--frame-rate" && has_value) {
       cl.overrides.emplace_back(ui::key::kFrameRate, argv[++i]);
     } else if (arg == "--widescreen") {
@@ -860,6 +931,8 @@ int main(int argc, char** argv) {
       ++i;
     } else if (arg == "--music-pack-url" && has_value) {
       options.music_pack_url = argv[++i];
+    } else if (arg == "--state-hash" && has_value) {
+      options.state_hash = argv[++i];
     } else if (arg == "--record-sound" && has_value) {
       options.record_sound = argv[++i];
     } else if (arg == "--capture" && has_value) {

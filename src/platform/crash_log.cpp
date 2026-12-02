@@ -208,6 +208,35 @@ void log_crashes() {
 #endif
 }
 
+void guard_thread() {
+#if defined(_WIN32)
+  ULONG guarantee = 64 * 1024;
+  SetThreadStackGuarantee(&guarantee);
+#else
+  // The signal handlers are the process's; the stack they run on is each
+  // thread's own, let go of as the thread ends.
+  struct Alternate {
+    std::size_t size = 64 * 1024;
+    void* memory = std::malloc(size);
+    Alternate() {
+      if (memory == nullptr) return;
+      stack_t alternate{};
+      alternate.ss_sp = memory;
+      alternate.ss_size = size;
+      sigaltstack(&alternate, nullptr);
+    }
+    ~Alternate() {
+      stack_t off{};
+      off.ss_flags = SS_DISABLE;
+      sigaltstack(&off, nullptr);
+      std::free(memory);
+    }
+  };
+  thread_local Alternate alternate;
+  (void)alternate;
+#endif
+}
+
 void set_crash_guest_address(const std::atomic<std::uint32_t>* address) { g_guest.store(address); }
 
 }  // namespace bd::platform
