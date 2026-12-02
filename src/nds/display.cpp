@@ -479,7 +479,11 @@ void Display::vertical_blank() {
     }
     capture_sides_.clear();
     if (main_.sides() && !main_.side_mixed().empty()) make_sides(main_.side_mixed(), shown, capture_sides_);
+    bool applied[2] = {capture_sides_for_[0].applied, capture_sides_for_[1].applied};
     plan_capture_sides(shown);
+    for (unsigned n = 0; n < 2; ++n)
+      if (!applied[n] && capture_sides_for_[n].by_screen && !capture_sides_.empty())
+        sides_as_shown(*shown.kept, n + 2, capture_sides_);
     last_put_ = recipe_.put_capture;
     std::swap(frame_recipe_, recipe_);
   }
@@ -698,6 +702,42 @@ void Display::plan_capture_sides(const Shown& shown) {
     const DisplayEngine::BitmapLine* b = bitmap(n + 2);
     if (b != nullptr && count[n] * 2 > marked) capture_sides_for_[n] = {kept.number, b->data, 0, true};
   }
+}
+
+void Display::sides_as_shown(const Kept& kept, unsigned n, std::vector<std::uint32_t>& sides) const {
+  constexpr int kAcross = 2 * DisplayEngine::kSideColumns;
+  const std::vector<std::uint8_t>& side_layers = main_.side_layers();
+  const std::vector<std::uint8_t>& layers = main_.layers();
+  if (kept.sides.empty() || layers.size() != capture_source_.size() || side_layers.size() != sides.size() ||
+      sides.size() != static_cast<std::size_t>(kHeight) * kAcross)
+    return;
+  const auto priority = [&](unsigned layer) { return main_.background_control(layer) & 3u; };
+  // Whether background n is over `layer` (sprites and others: not known).
+  const auto over = [&](std::uint8_t layer) {
+    if (layer == 5) return true;
+    if (layer > 3) return false;
+    return priority(layer) > priority(n) || (priority(layer) == priority(n) && layer > n);
+  };
+  for (int line = 0; line < kHeight; ++line)
+    for (int side = 0; side < 2; ++side) {
+      // The background's pixel nearest the edge, with the capture there.
+      std::uint32_t edge = 0;
+      bool found = false;
+      for (int k = 0; k < 16 && !found; ++k) {
+        const std::size_t i = static_cast<std::size_t>(line) * kWidth + static_cast<std::size_t>(side == 0 ? k : kWidth - 1 - k);
+        if (layers[i] == n && (capture_source_[i] & DisplayEngine::kCapturedBelow) != 0) {
+          edge = capture_source_[i];
+          found = true;
+        }
+      }
+      if (!found) continue;
+      for (int c = 0; c < DisplayEngine::kSideColumns; ++c) {
+        const std::size_t i = static_cast<std::size_t>(line * kAcross + side * DisplayEngine::kSideColumns + c);
+        const std::uint32_t colour = kept.sides[static_cast<std::size_t>(line * kAcross + side * DisplayEngine::kSideColumns + c)];
+        if (colour == kNotCaptured || !over(side_layers[i])) continue;
+        sides[i] = (edge & ~0x3FFFFu) | colour;
+      }
+    }
 }
 
 void Display::make_sides(const std::vector<std::uint32_t>& from, const Shown& shown,

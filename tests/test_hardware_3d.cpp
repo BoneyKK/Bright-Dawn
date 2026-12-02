@@ -899,6 +899,64 @@ TEST(hardware_captures_as_the_processor_at_1x) {
   CHECK(differ == 0);
 }
 
+// Above 1x (the modern effects): a capture blended with the last (the
+// battles' motion trail and cross-fades) keeps eight bits a part, not the
+// DS's five, so that what fades does not band; less the DS's loss in its
+// rounding down, so that a trail fed back frame after frame is as bright as
+// the DS's. At 1x it is the DS's (hardware_captures_as_the_processor_at_1x).
+TEST(hardware_modern_capture_blend_keeps_the_ds_s_brightness_in_eight_bits) {
+  std::mt19937 random(523);
+  Frame f;
+  const bd::nds::HardwareScene& scene = f.r.build_scene(f.frame, f.video);
+  const auto six_of_five = [](u32 five) {
+    return (five & 0x1F) << 1 | ((five >> 5) & 0x1F) << 7 | ((five >> 10) & 0x1F) << 13;
+  };
+  bd::nds::CaptureRecipe recipe;
+  recipe.source = 2;
+  recipe.weight_first = 7;
+  recipe.weight_second = 10;
+  recipe.second_pixels.resize(0x10000);
+  for (u32& p : recipe.second_pixels) p = six_of_five(random() & 0x7FFF);
+  // The first source: a 2D picture, no 3D.
+  std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight);
+  for (u32& p : screen) p = six_of_five(random() & 0x7FFF);
+  Hardware3D& h = hardware();
+  REQUIRE(h.capture(scene, recipe, screen, 78, 2));
+  bd::nds::CaptureLines lines;
+  for (int y = 0; y < kHeight; ++y) {
+    lines.lines[static_cast<std::size_t>(y)].on = true;
+    lines.lines[static_cast<std::size_t>(y)].y0 = y * 256;
+  }
+  const std::vector<u32> shown(screen.size(), bd::nds::DisplayEngine::kCapturedBelow);
+  bool failed = false;
+  REQUIRE(h.draw(0, shown, nullptr, 78, &lines, 0, 2, failed) != nullptr);
+  std::vector<u32> pixels;
+  REQUIRE(h.read_screen(0, pixels));
+  REQUIRE(pixels.size() == screen.size() * 4);
+  // The means of what the DS shows and what is shown here (in fives).
+  double ds = 0, modern = 0;
+  std::size_t between = 0;
+  for (std::size_t i = 0; i < screen.size(); ++i)
+    for (unsigned part = 0; part < 3; ++part) {
+      const u32 first = (screen[i] >> (part * 6) & 63) >> 1, second = (recipe.second_pixels[i] >> (part * 6) & 63) >> 1;
+      // Shown as the screen shows a bank: doubled to six bits, then eight.
+      const u32 six = std::min<u32>((first * 7 + second * 10) / 16, 31) << 1;
+      ds += (six << 2 | six >> 4) * 31.0 / 255.0;
+    }
+  for (const u32 p : pixels)
+    for (unsigned part = 0; part < 3; ++part) {
+      const u32 eight = (p >> (part * 8)) & 255;
+      modern += eight * 31.0 / 255.0;
+      const u32 five = (eight * 31 + 127) / 255, six = five << 1;
+      between += eight != (six << 2 | six >> 4) ? 1 : 0;
+    }
+  ds /= static_cast<double>(screen.size() * 3);
+  modern /= static_cast<double>(pixels.size() * 3);
+  std::printf("    mean %.3f (the DS's %.3f), %zu of %zu parts between its steps\n", modern, ds, between, pixels.size() * 3);
+  CHECK(std::abs(modern - ds) < 0.2);
+  CHECK(between * 4 > pixels.size() * 3);
+}
+
 // A 2D layer on top blended with the 3D just below it (nds::DisplayEngine::
 // kMark3DBelow): by the two weights, as the DS sums them; where the scene
 // has no pixel, the 2D layer as it is.

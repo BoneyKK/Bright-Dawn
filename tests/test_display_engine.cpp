@@ -915,6 +915,63 @@ TEST(display_widescreen_sides_of_tiled_backgrounds) {
   CHECK(f.at(0) == kRed);
 }
 
+TEST(display_widescreen_a_bitmap_that_shows_a_capture_goes_on_with_its_sides) {
+  // Mode 5: background 3 a bitmap of colours (256 by 256, not repeated)
+  // at the start of video memory, as the screen is: a display capture shown
+  // there. With the capture's sides given (nds::Display keeps them), the
+  // bitmap goes on past its 256 columns with them; else nothing is there
+  // (not its edge pixel again), and the screen is the same either way.
+  Fixture f;
+  f.control(5 | show(3) | kPicture);
+  f.background(3, 1u << 7 | 1u << 2 | 1u << 14);
+  f.reg(DisplayEngine::kMatrix + 0x10, 4, 0x00000100);
+  f.reg(DisplayEngine::kMatrix + 0x14, 4, 0x01000000);
+  f.write(0, 2, 0x8000 | kRed15);
+  f.write(255 * 2, 2, 0x8000 | kGreen15);
+  f.write(512 * 3, 2, 0x8000 | kBlue15);
+  f.engine.set_sides(true);
+  constexpr int kSide = DisplayEngine::kSideColumns;
+  const auto left = [&f](int x, int line = 0) {
+    return f.engine.side_mixed()[static_cast<std::size_t>(line * 2 * kSide + kSide + x)] & 0x3FFFF;
+  };
+  const auto right = [&f](int x, int line = 0) {
+    return f.engine.side_mixed()[static_cast<std::size_t>(line * 2 * kSide + kSide + x - 256)] & 0x3FFFF;
+  };
+  f.draw(3);
+  CHECK(left(-1) == kGrey && right(256) == kGrey);
+  CHECK(f.at(0) == kRed && f.at(255) == kGreen && f.at(0, 3) == kBlue);
+  // The capture's sides, 256 rows of 44 columns left then 44 right: the
+  // row of the bitmap's first row is 2.
+  std::vector<u32> sides(static_cast<std::size_t>(256) * 2 * kSide, DisplayEngine::kNotCaptured);
+  const auto side = [&sides](int row, int x) -> u32& {
+    return sides[static_cast<std::size_t>(row * 2 * kSide + (x < 0 ? x + kSide : kSide + x - 256))];
+  };
+  side(2, -1) = kGreen;
+  side(2, -44) = kBlue;
+  side(5, 256) = kRed;
+  side(5, 299) = kWhite;
+  f.engine.set_capture_sides(3, {0x06000000, 2, false, &sides});
+  f.draw(3);
+  CHECK(left(-1) == kGreen && left(-44) == kBlue && left(-2) == kGrey);
+  CHECK(right(256, 3) == kRed && right(299, 3) == kWhite && right(256) == kGrey);
+  CHECK(f.at(0) == kRed && f.at(255) == kGreen && f.at(0, 3) == kBlue);
+  // As the screen had it: by the screen's line, not the bitmap's row.
+  f.reg(DisplayEngine::kMatrix + 0x1C, 4, 3u << 8);
+  f.engine.set_capture_sides(3, {0x06000000, 2, true, &sides});
+  f.draw(3);
+  CHECK(left(-1) == kGreen && right(256, 3) == kRed && f.at(0) == kBlue);
+  // Another bitmap's sides (elsewhere in video memory): nothing there.
+  f.engine.set_capture_sides(3, {0x06004000, 2, false, &sides});
+  f.draw(3);
+  CHECK(left(-1) == kGrey && right(256, 0) == kGrey);
+  // Without the sides: the screen as before.
+  f.engine.set_capture_sides(3, {0x06000000, 2, false, &sides});
+  f.engine.set_sides(false);
+  f.reg(DisplayEngine::kMatrix + 0x1C, 4, 0);
+  f.draw(3);
+  CHECK(f.at(0) == kRed && f.at(255) == kGreen && f.at(0, 3) == kBlue);
+}
+
 TEST(display_widescreen_sides_of_a_background_filled_from_a_wider_picture) {
   // A picture 512 by 128 in main memory, a byte a pixel; background 2 of
   // mode 5 (tiles through a matrix, 256 across, repeated) shows 256 columns

@@ -283,6 +283,13 @@ class Display {
   // past its sides with the sides of the capture `shown` (put in this
   // frame) in the next frame (capture_sides_for_).
   void plan_capture_sides(const Shown& shown);
+  // Modern, in widescreen: where background `n` shows `kept` as the screen
+  // had it but went on without its sides in this frame (the first frame it
+  // shows it: plan_capture_sides() learns it at the frame's end), the
+  // capture's sides `sides` as if it had: the capture's own sides, with the
+  // marks (the blend with the 3D) the background has nearest the screen's
+  // edge on the line, where nothing over the background is.
+  void sides_as_shown(const Kept& kept, unsigned n, std::vector<std::uint32_t>& sides) const;
   // The sides of this line of the capture made by the graphics hardware
   // (Kept::sides), as capture_line() makes its middle.
   void capture_sides(unsigned line, std::uint32_t write_at, std::uint32_t read_at, unsigned source, bool only_3d);
