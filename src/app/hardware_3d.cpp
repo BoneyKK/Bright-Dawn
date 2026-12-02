@@ -561,6 +561,12 @@ void Hardware3D::put_lines(const nds::CaptureLines& lines) {
   }
 }
 
+bool Hardware3D::turned(const nds::CaptureLines& lines) {
+  for (const nds::CaptureLines::Line& l : lines.lines)
+    if (l.on && (l.pa != 256 || l.pb != 0 || l.pc != 0 || l.pd != 256)) return true;
+  return false;
+}
+
 const Hardware3D::Kept* Hardware3D::kept(std::uint64_t number) const {
   if (number == 0) return nullptr;
   for (const Kept& k : kept_)
@@ -603,6 +609,7 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
   if (put != nullptr) {
     uniforms.put_info[0] = 1;
     put_lines(recipe.put_lines);
+    uniforms.put_sides[3] = turned(recipe.put_lines) ? 1u : 0u;
   }
   log_compose_column_ = frame_log::kCaptureGpu;
   ++frame_log::state().counts.gpu_captures;
@@ -634,6 +641,7 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
     put_lines(*lines);
     uniforms.put_sides[0] = sides_only ? 1u : 0u;
     uniforms.put_sides[1] = sides_only ? lines->blur : 0u;
+    uniforms.put_sides[3] = turned(*lines) ? 1u : 0u;
     // The difference for each part, plus 128, a byte each.
     if (sides_only)
       for (unsigned k = 0; k < 3; ++k)

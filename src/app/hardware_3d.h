@@ -199,7 +199,8 @@ class Hardware3D {
     std::uint32_t put_info[4];
     // 1 where the kept capture is put in at the sides only; the blur there
     // (CaptureLines::blur); the difference added to each part there
-    // (CaptureLines::offset, plus 128, a byte each from red).
+    // (CaptureLines::offset, plus 128, a byte each from red); 1 where the
+    // kept capture is turned or made larger on some line (turned()).
     std::uint32_t put_sides[4];
   };
 
@@ -224,6 +225,9 @@ class Hardware3D {
   // compose shader: x0, y0, pa, pc; then pb, pd, the bank's row, and 1 if
   // shown + 2 if it repeats + its rows times 4).
   void put_lines(const nds::CaptureLines& lines);
+  // Whether a kept capture put in by `lines` is turned or made larger on
+  // any line shown: only then do the modern effects sample it smoothly.
+  static bool turned(const nds::CaptureLines& lines);
   // Puts the scene (drawn first if it is new) and `put` (a kept capture)
   // into `screen` where it is marked, into `target`; or makes a capture
   // there, with `second` as its second source (`bank` uploaded to bank_

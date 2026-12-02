@@ -105,7 +105,8 @@ layout(set = 3, binding = 0) uniform Compose {
   uvec4 u_put_info;
   // x: 1 where u_put is put in at the sides only; y: blurred by a box that
   // many DS pixels each way; z: then with this added to each part, in
-  // sixty-fourths plus 128, a byte each from red.
+  // sixty-fourths plus 128, a byte each from red. w: 1 where u_put is
+  // turned or made larger on some line (sampled smoothly when modern).
   uvec4 u_put_sides;
 };
 
@@ -198,12 +199,14 @@ bool modern() { return u_options.y > 0.5; }
 float kept_reach() { return u_wide.x > 0.5 ? u_wide.y / u_wide.z * 256.0 : 0.0; }
 
 // A kept capture's pixel at `bank` (in its bank's pixels; x can be past
-// either side, where the capture is wide). Modern: blended between the
-// four nearest of its pixels.
-vec3 kept_colour(sampler2D kept, vec2 bank) {
+// either side, where the capture is wide). Modern and `soft`: blended
+// between the four nearest of its pixels. Only where it is turned or made
+// larger (u_put_sides.w): put in pixel for pixel, it lands on its own
+// pixels, and the four reads would cost much for nothing.
+vec3 kept_colour(sampler2D kept, vec2 bank, bool soft) {
   vec2 uv = bank / 256.0;
   if (u_wide.x > 0.5) uv.x = u_wide.y + uv.x * u_wide.z;
-  if (!modern()) return texture(kept, uv).rgb;
+  if (!soft || !modern()) return texture(kept, uv).rgb;
   const ivec2 size = textureSize(kept, 0);
   const vec2 p = uv * vec2(size) - 0.5;
   const ivec2 i = ivec2(floor(p));
@@ -226,7 +229,7 @@ vec3 blurred_kept(sampler2D kept, vec2 bank, float r) {
     for (int i = -n; i <= n; ++i) {
       vec2 p = bank + vec2(float(i), float(j)) * step;
       p.y = clamp(p.y, 0.0, 255.5);
-      sum += kept_colour(kept, p);
+      sum += kept_colour(kept, p, false);
     }
   return sum / float((2 * n + 1) * (2 * n + 1));
 }
@@ -284,7 +287,7 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
   // Modern, in widescreen: past the edge of a bitmap that shows it too.
   const bool past = side || (modern() && u_wide.x > 0.5);
   if ((bytes.r & 1u) != 0u && u_put_info.x != 0u && (side || u_put_sides.x == 0u) && put_at(at, past, bank)) {
-    below = side && u_put_sides.y != 0u ? blurred_kept(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank);
+    below = side && u_put_sides.y != 0u ? blurred_kept(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank, u_put_sides.w != 0u);
     if (side && u_put_sides.x != 0u) {
       const uvec3 o = (uvec3(u_put_sides.z) >> uvec3(0u, 8u, 16u)) & 0xFFu;
       below = clamp(below + (vec3(o) - 128.0) / 63.0, 0.0, 1.0);
@@ -335,7 +338,7 @@ vec3 side(vec2 at, vec2 inside, bool lit) {
   // A kept capture put in at the line's end, past it.
   vec2 bank;
   if (u_put_info.x != 0u && (uint(texture(u_screen, end).r * 255.0 + 0.5) & 1u) != 0u && put_at(at, true, bank))
-    c = kept_colour(u_put, bank);
+    c = kept_colour(u_put, bank, u_put_sides.w != 0u);
   const uint line = min(uint(at.y * 192.0), 191u);
   const uint word = line / 32u;
   if (u_wide.w > 0.5 && ((u_wide_rows[word / 4u][word % 4u] >> (line % 32u)) & 1u) != 0u) {
@@ -401,7 +404,7 @@ void main() {
   uint j = ((u_capture.w >> 16) + i) & 0xFFFFu;
   const vec2 from = vec2(float(j % 256u), float(j / 256u)) + within;
   vec3 second = vec3(0.0);
-  if (u_put_info.y != 0u) second = kept_colour(u_second, from);
+  if (u_put_info.y != 0u) second = kept_colour(u_second, from, false);
   else if (in_bank) second = texture(u_second, from / 256.0).rgb;
   uint source = u_capture.x & 3u;
   if (modern()) {
