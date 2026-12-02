@@ -594,7 +594,7 @@ bool DisplayEngine::streamed_source(unsigned n) {
   const unsigned background = n + 2;
   const u32 bg_control = background_control_[background];
   if (main_memory_ == nullptr || main_size_ < static_cast<std::size_t>(kStreamedWidth) * kStreamedHeight ||
-      pa_[n] != 256 || pc_[n] != 0)
+      pa_[n] <= 0 || pc_[n] != 0)
     return false;
   Streamed& streamed = streamed_[n];
   if (streamed.checked == frames_) return streamed.found;

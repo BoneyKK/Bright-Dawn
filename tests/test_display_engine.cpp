@@ -1018,6 +1018,15 @@ TEST(display_widescreen_sides_of_a_background_filled_from_a_wider_picture) {
   CHECK(left(-1) == shown(picture(63, 3)) && left(-44) == shown(picture(20, 3)));
   CHECK(right(256) == shown(picture(320, 3)) && right(299) == shown(picture(363, 3)));
   CHECK(f.at(0) == shown(picture(64, 3)));
+  // Scaled, as a battle's camera moves in (250 / 256): the same picture at
+  // that scale, where the ring of tiles does not hold it.
+  f.reg(DisplayEngine::kMatrix, 4, 250);
+  f.reg(DisplayEngine::kMatrix + 4, 4, 250u << 16);
+  f.draw();
+  CHECK(f.at(0) == shown(picture(64, 3)) && left(-1) == shown(picture(63, 3)) && left(-44) == shown(picture(21, 3)));
+  CHECK(right(256) == shown(picture(314, 3)) && right(299) == shown(picture(355, 3)));
+  f.reg(DisplayEngine::kMatrix, 4, 0x00000100);
+  f.reg(DisplayEngine::kMatrix + 4, 4, 0x01000000);
   // Once the screen no longer matches the picture, through the matrix.
   memory[base + 3 * 512 + 68] ^= 0xFF;
   memory[base + 3 * 512 + 99] ^= 0xFF;

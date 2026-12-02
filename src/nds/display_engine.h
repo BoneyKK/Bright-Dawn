@@ -272,7 +272,8 @@ class DisplayEngine {
   // kStreamedWidth by kStreamedHeight, a byte a pixel, whose columns of 8
   // the game puts in as columns of 16 tiles (column c's tiles 16c to
   // 16c + 15, top down), 32 of them in a ring, so that the background's x
-  // (not repeated) is the picture's, modulo its width. Whether there is one
+  // (not repeated) is the picture's, modulo its width; at any scale (a
+  // battle's camera moves in), but not turned. Whether there is one
   // (checked against the screen once a frame; looked for when it fails).
   bool streamed_source(unsigned n);
   static constexpr int kStreamedWidth = 512, kStreamedHeight = 128;
