@@ -451,6 +451,88 @@ again in the frame between. They do not come from 3D on both screens: the
 top screen has no 3D (it is the second engine's 2D: the map or the party),
 and the screens are never swapped.
 
+*Frame rate* (Settings, Graphics; `--frame-rate`; *Original*, 60, 90 or
+120; graphics hardware only) draws the bottom screen's 3D at more pictures
+a second than the game makes (`nds/scene_blend.h`, `Display::scene_between`,
+`GameScreen::draw_between`). The game's logic, its timing, the buttons and
+the saves are not changed: the console still runs 59.83 frames a second and
+the game still builds a scene every second frame. The method is the one of
+the PC ports of console games that run faster than their game (the N64
+recompilations): the game's matrices are blended, not its pictures.
+
+- *Recording.* With a rate chosen, the geometry engine keeps, for each
+  frame that swaps its buffers, a copy of itself at the frame's start and
+  the commands it got, and for each group of vertices sent under one
+  matrix (a model, a bone, a piece of the map) its position and projection
+  matrix and its first vertex. A group's key is the display list's DMA
+  source (or the call that sent it), its texture, its polygon attributes
+  and its number of vertices; the n-th group with a key in one scene is
+  matched to the n-th with that key in the scene before. The engine itself
+  tells the groups apart: no hook in the translated code is needed. On the
+  cave save about 177 groups make a field scene and 700 a battle scene; 98%
+  are matched.
+- *Blending.* For each picture the time `t` from the scene before to the
+  newest is (frames done since the newest scene + how far real time is
+  into the next frame) / (frames between the two scenes): the blend is
+  over the whole time between the bottom screen's own scenes (two DS
+  frames), not the frame between. Each group's position matrix is taken
+  apart by the polar decomposition (a rotation, a stretch, a place); the
+  rotation is blended along the shorter arc (slerp), the stretch and the
+  place in a straight line. The projection (on the field it holds the
+  camera) is blended part by part. The scene is then made again by the
+  geometry engine's copy with the blended clip matrices and drawn by the
+  graphics hardware like any other. A matrix with shear is blended too:
+  the battle's characters are made of bones, and their vertices held by
+  one bone under an unevenly scaled parent have shear of up to 11°;
+  without a blend for them, those parts stepped at 30 a second while the
+  rest moved. Matrices with perspective in them or with two axes gone are
+  not blended.
+- *Cuts.* Where a group changes more than a limit between two scenes, it
+  is drawn as the newer scene has it: a turn of more than `kMostTurn` (1.6
+  radians), an axis grown or shrunk by more than `kMostScale` (2), a
+  mirror, or its first vertex moved by more than `kMostScreenJump` (half
+  the screen). Where more than `kMostCutShare` (half) of the groups that
+  changed are cuts (a cut of the camera), or a group is new, or the scenes
+  are more than `Display::kMostSceneGap` (4) frames apart, nothing is
+  blended there. The limits come from the changes of every group in the
+  field (61,000), at the start of a battle (49,000) and in a battle
+  (447,000): above what 999 in 1,000 of them do (largest turn 0.90 on the
+  field and 0.43 at the start of a battle, 1.62 in a battle; scale 1.35 on
+  the field, 1.70 in a battle; screen move 0.18 at the start of a battle,
+  0.38 in a battle) and well under a cut (the battle's three camera cuts,
+  the title, whose 3D goes to each screen in turn: 80% of its groups jump
+  each scene, so the title is never blended).
+- *Effects made from captures.* The battle's trail and the swirl at its
+  start blend each new capture with the last, `w` of the new each game
+  capture. Between the game's captures the program makes captures of its
+  own from the blended scenes, in a chain of its own, with the weights
+  `w' = 1 - (1 - w)^(1/k)` for `k` pictures in the time of one game
+  capture (and the same loss each step), so the trail is as long and as
+  strong at every rate. The game's own captures, which it can read back,
+  are made as before.
+- *Brightness.* The bottom screen's fades and flashes (master brightness)
+  are blended by time from the value before the last change to the last.
+- *Pacing.* The emulation runs at 59.83 frames a second as always, and
+  the buttons are read once a game frame. Between two steps the window
+  draws the bottom screen at the chosen rate, but never so that the next
+  step is late (a picture is left out when less than one and a half times
+  its cost is left), and with vsync at most as many as the screen
+  refreshes.
+- *Delay.* The newest scene is reached at the end of the time between the
+  two scenes, so the 3D is shown one scene later than with *Original*:
+  DELAY_MEASURED.
+
+What stays at the game's rate: the top screen (never blended, the same as
+*Original* at every setting); the bottom screen's 2D layers, its text, the
+HUD and menus; the parts of a capture that hold 2D; scroll positions and
+the affine matrices of backgrounds and sprites (not blended); the 3D of
+groups at a cut; the title screen; and the processor's 3D (the frame rate
+needs the graphics hardware). *Original* records nothing and draws
+nothing between: `frame_rate_original_leaves_the_game_s_pictures_as_they_were`
+checks that the screens and the scenes are the same, pixel for pixel.
+
+COST_TABLE
+
 Rendering functions of our own: where the DS's way cannot give a higher
 resolution, the wide view or smoothing, the program has its own version.
 Each is used only while the setting that needs it is on; the DS's way stays

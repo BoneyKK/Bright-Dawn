@@ -450,7 +450,15 @@ bool GameScreen::frame() {
   // frames run, so that each is as it would be shown.
   const double step_ns = 1e9 * static_cast<double>(platform::FrameClock::kCyclesPerFrame) /
                          static_cast<double>(platform::FrameClock::kCyclesPerSecond);
-  const double slot_ns = frame_rate_ != 0 ? 1e9 / frame_rate_ : 0;
+  // With vsync, at most as many pictures as the screen refreshes: more
+  // would each wait for a refresh, and the game would fall behind.
+  // (Unthrottled, for tests and the frame log, the rate as chosen.)
+  double rate = frame_rate_;
+  if (rate != 0 && vsync_ && !app_.options.unthrottled) {
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app_.window));
+    if (mode != nullptr && mode->refresh_rate > 0) rate = std::min(rate, static_cast<double>(mode->refresh_rate));
+  }
+  const double slot_ns = rate != 0 ? 1e9 / rate : 0;
   const double frame_start_ns = static_cast<double>(frames_run_ - 1) * step_ns;
   double next_slot = frame_rate_ != 0 ? std::ceil(frame_start_ns / slot_ns) : 0;
   upload_screens(frame_rate_ != 0);
@@ -464,7 +472,7 @@ bool GameScreen::frame() {
         next_slot += 1;
       } else {
         const std::uint64_t now = SDL_GetTicksNS();
-        const auto slot = static_cast<std::uint64_t>(static_cast<double>(now) * frame_rate_ / 1e9);
+        const auto slot = static_cast<std::uint64_t>(static_cast<double>(now) / slot_ns);
         // A picture for each slot of the rate's time, but not where it
         // would make the next step late.
         if (first || (slot != picture_slot_ &&
@@ -516,7 +524,7 @@ bool GameScreen::frame() {
       std::uint64_t wait = clock_.until_due();
       // Frame rate: to the next picture's time, if that comes first.
       if (frame_rate_ != 0) {
-        const double next = (std::floor(static_cast<double>(SDL_GetTicksNS()) * frame_rate_ / 1e9) + 1) * 1e9 / frame_rate_;
+        const double next = (std::floor(static_cast<double>(SDL_GetTicksNS()) / slot_ns) + 1) * slot_ns;
         const double until = next - static_cast<double>(SDL_GetTicksNS());
         if (until > 0 && until < static_cast<double>(wait)) wait = static_cast<std::uint64_t>(until);
       }
