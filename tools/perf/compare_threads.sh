@@ -13,6 +13,7 @@
 #   --from F        first frame captured (default 1)
 #   --threads LIST  counts to compare with Off (default "2 4 8")
 #   --out DIR       where the runs go (default: a new temporary folder)
+#   --reuse-off     keep the Off run already in --out, if there is one
 # Game arguments (after --) are given to every run: inputs (--hold,
 # --stick), --3d-resolution, --widescreen, --frame-rate and so on.
 #
@@ -21,11 +22,11 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,20p' "$0"
+  sed -n '2,21p' "$0"
   exit 2
 fi
 bin=$(realpath "$1"); rom=$(realpath "$2"); shift 2
-data=""; frames=1200; every=10; from=1; counts="2 4 8"; out=""
+data=""; frames=1200; every=10; from=1; counts="2 4 8"; out=""; reuse=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --data) data=$(realpath "$2"); shift 2 ;;
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do
     --from) from=$2; shift 2 ;;
     --threads) counts=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --reuse-off) reuse=1; shift ;;
     --) shift; break ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -61,9 +63,10 @@ run() {
     --state-hash "$dir/state.txt" "$@" "$rom" > "$dir/run.out" 2>&1 || {
     echo "$tag: the game failed (see $dir/run.out)" >&2; return 1; }
   rm -rf "$home"
+  touch "$dir/done"
 }
 
-run off off "$@"
+if [ "$reuse" -eq 0 ] || [ ! -e "$out/off/done" ]; then run off off "$@"; fi
 status=0
 for n in $counts; do
   run "t$n" "$n" "$@"

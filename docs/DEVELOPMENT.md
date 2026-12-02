@@ -825,6 +825,237 @@ What depends on what, per DS frame:
   the mix with the replacement music and the resampling could run anywhere
   after.
 
+### Worker threads: before and after
+
+The same machine, the same scripted run as above, in real time (throttled,
+as a player runs it, vsync on): 1,600 frames, 26.7 s on a console; 4x
+widescreen; *Frame rate* Original and 120. "Before" is the program before
+this work; Off, 2 and 4 are *Worker threads* (Auto is 4 on this machine).
+Frames a second are the game's (59.83 is full speed); pictures a second are
+those shown. Late frames: frames that ended after the next was due (the
+game behind real time). CPU time per DS frame from `/proc` (each thread's
+user and system time over the whole run, divided by 1,600).
+
+| *Original* | Before | Off | 2 | 4 | Auto |
+| --- | --- | --- | --- | --- | --- |
+| Time for the 1,600 frames (s) | 73.4 | 72.1 | 31.1 | 30.5 | 30.7 |
+| Field: frames / pictures a second | 15.0 / 15.0 | 15.3 / 15.3 | 55.0 / 6.6 | 57.4 / 7.9 | 59.8 / 9.5 |
+| Battle: frames / pictures a second | 25.5 / 25.5 | 25.9 / 25.9 | 59.6 / 1.5 | 60.0 / 3.1 | 60.6 / 2.6 |
+| Frame time, field / battle (ms, wall) | 66.8 / 39.3 | 60.9 / 38.5 | 18.4 / 16.7 | 17.3 / 16.7 | 17.7 / 16.8 |
+| Late frames of 1,600 | (591 drops) | 628 | 95 | 72 | 108 |
+| Main thread CPU per DS frame (ms) | 8.37 | 8.74 | 1.23 | 1.21 | as 4 |
+| Emulation thread and its workers (ms) | – | – | 7.96 | 8.04 | as 4 |
+| llvmpipe's threads (ms) | 119.8 | 114.1 | 48.7 | 47.8 | as 4 |
+
+| *Frame rate 120* | Before | Off | 2 | 4 | Auto |
+| --- | --- | --- | --- | --- | --- |
+| Time for the 1,600 frames (s) | 71.4 | 77.7 | 30.8 | 31.0 | 30.9 |
+| Field: frames / pictures a second | 15.1 / 15.1 | 14.5 / 14.5 | 57.2 / 7.3 | 57.2 / 7.4 | 56.5 / 8.2 |
+| Battle: frames / pictures a second | 25.6 / 25.6 | 25.2 / 25.2 | 60.2 / 1.4 | 60.3 / 0.8 | 60.0 / 1.3 |
+| Frame time, field / battle (ms, wall) | 63.5 / 39.0 | 64.8 / 40.0 | 17.5 / 16.7 | 17.7 / 16.9 | 17.9 / 16.7 |
+| Late frames of 1,600 | (612 drops) | 669 | 78 | 111 | 70 |
+| Main thread CPU per DS frame (ms) | 8.36 | 8.97 | 1.34 | 1.38 | as 4 |
+| Emulation thread and its workers (ms) | – | – | 8.30 | 8.69 | as 4 |
+| llvmpipe's threads (ms) | 119.7 | 115.3 | 48.9 | 49.4 | as 4 |
+
+(Before had no late-frame column; its log counts the times it dropped time,
+about the same thing. The frame times are wall time per DS frame from the
+frame log: with Off one thread does all of a frame's work and waits for
+llvmpipe; pipelined, the emulation's frame, paced to the console's.)
+
+What it means:
+
+- **The game keeps time.** With 2 threads or more the emulation runs at
+  59.8 frames a second on the field and in the battle, in the frame-rate
+  path too, where before it ran at 15 to 26 and paused or dropped time:
+  the "game ran behind" pause is not used when pipelined, since the
+  emulation never waits for present. The run's 4 s over 26.7 are the
+  loads (the battle's start, the scene changes), where most of the late
+  frames are.
+- **The main thread does a seventh of the work**: 1.2 to 1.4 ms of CPU a DS
+  frame instead of 8.4 to 9.0. The emulation's 8 ms a frame (the game's
+  code, the ARM7, the geometry engine, the 2D lines, the packet's copies)
+  moved to its own thread, which has 8.7 ms of the 16.7 to spare.
+- **On this machine, the pictures are the limit.** It has no graphics card:
+  llvmpipe does the GPU's work on the same 4 cores as the emulation. At 4x
+  widescreen a picture takes it 40 to 80 ms on its 4 threads, and a
+  battle's captures about 8 ms a frame (the time split above); a battle
+  makes a capture each frame, and each must be made, since the next one is
+  made from it. So with the game at full speed,
+  llvmpipe shows 7 to 10 pictures a second on the field and 1 to 3 in the
+  battle, where Off showed every frame of a game running at a quarter to
+  half speed. With 120, the pictures between are left out: there is no time
+  for them. On a computer with a graphics card the same work is a small
+  part of a frame, and the pictures follow the game.
+- Off is as before: the same code, the same pictures (the determinism tests
+  below), and the same speed within the noise of these runs.
+
+The CI machines are like this one (no graphics card, llvmpipe): their
+numbers measure the processor's share, not what a player with a graphics
+card sees.
+
+### The thread model
+
+Settings, Graphics, *Worker threads* (Auto, Off, 2, 4, 8; `--threads` for a
+run) sets how many threads the drawing may use. Auto is as many as the
+computer has processors, at most 8, and Off on a computer with one. With
+Off, everything runs on one thread, as before this work. With more than one,
+from the start of the game:
+
+- **The emulation thread** (`emulation`, 16 MB of stack, the crash log's
+  alternate signal stack: `platform::guard_thread()`) runs the console:
+  the game's code, the ARM7 and the sound, DMA, timers, the geometry
+  engine, the 2D lines and the captures the game reads back, the 3D scene
+  for the GPU, the sound's mix (`GameScreen::emulation_frame()`, called at
+  each frame's end from `Console::on_frame`). It owns the console and
+  everything in it; no other thread touches the console while it runs. It
+  keeps time on a frame clock of its own (`SDL_DelayPrecise` to the next
+  frame's time), so it never waits for vsync, present or the pictures
+  between game frames. The save file is written by the save keeper's own
+  thread from a copy of the chip (`nds::SaveKeeper`): it never waits for
+  the disk either.
+- **The main thread** owns the window, SDL's events, the menus, the
+  settings, the GPU and everything drawn (`GameScreen::run_pipelined()`):
+  each frame's GPU captures, the 2D and 3D passes, the compose, the
+  scaling, present and the vsync wait, and with *Frame rate* the pictures
+  between game frames, drawn with a 3D scene builder of its own from the
+  copies the frame left (`nds::Display::scene_between()` is static: it
+  reads only what it is given).
+- **Workers** (`core::Workers`): the processor's 3D draws its lines on
+  *Worker threads* minus one of them, each line written by one thread only.
+- The others, as before: SDL's audio thread, the hang watch, the asset
+  dump's writer, llvmpipe's threads.
+
+**Frames handed over.** At the end of each frame, the emulation thread
+copies what the drawing reads into a `FramePacket` (`app/frame_packet.h`):
+the two screens' pictures and sides, the 2D lines and the video memory the
+GPU's 2D reads, the 3D scene, the capture and its recipe, the 3D registers
+and, with *Frame rate*, the scenes kept and a copy of video memory for the
+pictures between. It hands the packet over through a `FramePipe`
+(`app/frame_pipe.h`): a queue of at most 8 packets, made once and used
+again, under one mutex with one condition variable. The main thread takes
+them in order, makes each one's GPU capture (the next capture may be made
+from it), and draws and shows the newest; the others' pictures are not
+shown, as the frame clock leaves out pictures when the computer cannot keep
+up. Nothing spins: the emulation thread sleeps on the condition variable
+only when the queue is full (the main thread is 8 frames behind) or held;
+the main thread sleeps there until a packet comes or the next picture
+between is due. The rendering code reads a `FrameView`, pointers into the
+console (Off) or into a packet, so the same code draws both ways.
+
+**The main thread's hold.** Whatever changes the console (the menu, a
+setting, the debug hotkeys, a GPU failure) holds the emulation between two
+frames first (`FramePipe::park()`, returning once it is held), as if both
+ran on one thread, and lets it go after. The emulation thread never reads
+the settings or the window: the main thread publishes what it needs (an
+`EmulationConfig`, the input sampled at that moment) under a mutex, and the
+emulation thread takes a copy at the start of each frame.
+
+**The GPU's backlog.** The main thread only hands work to the GPU; a slow
+one (llvmpipe) does it later. Without a limit, the work handed over and what
+it holds (Vulkan's descriptor sets, uniform buffers) grew until the process
+had no memory mappings left. With the emulation on its own thread, the
+GPU's passes wait for the oldest when 3 are in flight
+(`Hardware3D::set_most_in_flight()`), and each picture waits for the
+swapchain before present.
+
+**Determinism.** The emulation runs exactly the same code at the same
+emulated times with any number of threads: only host work moved. The input
+of a scripted run (`--hold`, `--stick`) is applied by frame number; a
+player's is sampled by the main thread and read at the start of the next
+frame, as with Off. What a packet holds is a copy, taken at the frame's end,
+of what the drawing read from the console at that moment with Off; the 3D
+renderer's lines are each written by one worker, so its picture does not
+depend on how many there are. `--state-hash FILE` writes, at the end of each
+frame, a 64-bit FNV-1a hash of main memory, video memory and its bank
+control, the palettes, OAM and the ARM9's registers. Checked:
+
+- `tests/test_frame_pipe.cpp`: packets in order, the hold, a full queue; a
+  packet is a copy of what the drawing reads; the state hash is the same
+  for frames run alone, again, and with packets taken; the copy of video
+  memory reads as the original; the 3D registers carry over; the processor's
+  3D is the same bits with 1, 2, 4 and 8 threads.
+- `tools/perf/compare_threads.sh BRIGHT_DAWN ROM --data DIR -- inputs`: runs
+  the game (a scripted battle, the field, a menu) with Off and with 2, 4 and
+  8, and compares every picture captured and the state hash of every frame.
+- CI's *threads* job runs the unit tests under ThreadSanitizer
+  (`-DBD_SANITIZE_THREAD=ON`).
+
+Pipelining is left off (with a line in the log saying why) where a run
+needs the console and the drawing in step: Off, one processor, the debug
+pause and step, `--dump-3d`, `--check-2d`, the frame log's sync mode and the
+performance report. The thread count is read at the start of the game; a
+change to or from Off takes effect at the next start.
+
+### SIMD paths
+
+`core/pixel_kernels.h` holds the pixel loops that are a loop over plain
+pixels with no table and no branch per pixel, each in a plain C++ version
+(the definition) and in SSE2 and AVX2 (x86-64) and NEON (arm64) versions:
+
+- `six_to_rgba`: pictures of six bits a part into the bytes a texture
+  takes (`gfx::to_rgba_bytes`: each screen the processor draws, uploaded
+  every frame).
+- `blend_555`: a display capture's blend of two sources, a line at a time
+  (`Display::capture_line`, source 2 and 3).
+
+The version is chosen once, by what the processor has (`cpuid` on MSVC,
+`__builtin_cpu_supports` elsewhere; the AVX2 functions are compiled with a
+target attribute, so the rest of the program needs no AVX2); SSE2 is in
+every x86-64 processor and NEON in every arm64 one. `BD_SIMD=plain`, `sse2`,
+`avx2` or `neon` chooses one (no better than the processor has) to compare
+them. `tests/test_pixel_kernels.cpp` checks that every version available
+gives the same bits as the plain one: every value of the 18 bits of a pixel,
+every pair of parts at every pair of weights, and lengths that leave a
+plain tail.
+
+The 2D lines (`DisplayEngine::draw_extended`, `draw_layers`, `blend`), the
+processor's 3D texels and the texture decoding are not loops of this kind:
+each pixel reads video memory through the banks' mapping and a palette, with
+a branch on the layer, the mode or the format. On this machine they are
+each under 0.3 % of the samples, and the decoded textures are cached.
+
+### SIMD gains
+
+`BD_SIMD` and a benchmark of the two kernels (best of 200 runs, this
+machine):
+
+| Kernel | Plain | SSE2 | AVX2 |
+| --- | --- | --- | --- |
+| `six_to_rgba`, 1366 x 768 pixels (µs) | 1,300 | 554 | 315 |
+| `blend_555`, a 256 x 192 capture (µs) | 192 | 38 | 36 |
+
+In a frame: two processor-drawn screens are 98,304 pixels (0.12 ms plain,
+0.03 AVX2), and a blended capture 0.19 ms plain, 0.04 SSE2. A quarter of a
+millisecond at most, on the emulation thread.
+
+### What else was measured, and left as it is
+
+- **The 2D lines in bands of scanlines.** The 2D pictures are drawn by the
+  GPU; the processor draws 2D lines only for battles and the captures the
+  game reads back: 2.5 to 3.3 ms a frame, on the emulation thread, which
+  has 8 ms of each 16.7 to spare. Bands would need each line's register
+  writes recorded and replayed per band; for at most 3 ms on a thread that
+  is not the limit, it was not done.
+- **The processor's 3D** already draws its lines on the workers (one line,
+  one thread), now as many as *Worker threads* says; its decoded textures
+  are cached. Its share of the battle: 1 ms a frame.
+- **Upscaling and the GPU's passes** are llvmpipe's, on its own 4 threads
+  already; with a graphics card, the GPU's.
+- **The sound.** Pipelined, the mix, the replacement music and the
+  resampling run on the emulation thread, off the main thread. In the
+  battle's profile they are 0.02 % of the samples (under 0.05 ms a frame):
+  a thread of their own would cost more in hand-over than it saves. The
+  samples are the same as before.
+- **Background work.** The save file is written on a thread of its own
+  (above). The GPU's pipelines are made when the game opens, before its
+  first frame; replacement music is read from disk a little at a time as
+  it plays (`audio::VorbisFile`); nothing else is loaded while the game
+  runs.
+- **The ARM7 or the game's code on threads of their own** would change
+  when each processor sees the other's writes, and so the game's timing;
+  not done (it would need the owner's go-ahead first).
+
 ## Building the game from your ROM
 
 `bright-dawn` interprets every instruction of the game. The game builder makes

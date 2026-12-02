@@ -94,7 +94,9 @@ is no translation, is described in FALLBACK_INTERPRETER.md. In short:
   outermost, or one at its depth that a computed jump began). A call site let go of that is
   returned to after all is met as a return elsewhere, and execution goes on
   there, so nothing the game does changes. The program's main thread also
-  has 16 MB of stack on Windows, as on Linux.
+  has 16 MB of stack on Windows, as on Linux, and so has the thread the
+  game runs on with *Worker threads* (docs/DEVELOPMENT.md, "The thread
+  model").
 
 - **A translation stands for particular bytes.** Several overlays are
   translated for the same address. The runtime uses an overlay's translation
