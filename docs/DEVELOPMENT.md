@@ -981,6 +981,17 @@ control, the palettes, OAM and the ARM9's registers. Checked:
 - CI's *threads* job runs the unit tests under ThreadSanitizer
   (`-DBD_SANITIZE_THREAD=ON`).
 
+Run with the cave save (every picture captured from frame 790 or 800 on,
+and the state hash of every frame), each the same as Off:
+
+| Run | Threads | Pictures the same | Frames with the same state |
+| --- | --- | --- | --- |
+| Field and battle, 4x widescreen, 120 | 4 | 161 of 161 | 1,600 of 1,600 |
+| The field's menu opened and used, 4x widescreen, Original | 2 | 43 of 43 | 1,000 of 1,000 |
+| Field and battle, 1x, 4:3, Original | 2 and 8 | 81 of 81 each | 1,600 of 1,600 each |
+| Bottom screen only, field and battle, 4x widescreen, 60 | 4 | 51 of 51 | 1,300 of 1,300 |
+| Field and battle, 1x, 4:3: the program before this work against Off | – | 81 of 81 | (no hash before) |
+
 Pipelining is left off (with a line in the log saying why) where a run
 needs the console and the drawing in step: Off, one processor, the debug
 pause and step, `--dump-3d`, `--check-2d`, the frame log's sync mode and the
@@ -1052,6 +1063,15 @@ millisecond at most, on the emulation thread.
   first frame; replacement music is read from disk a little at a time as
   it plays (`audio::VorbisFile`); nothing else is loaded while the game
   runs.
+- **LTO** (`-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`, GCC 13): the same
+  unthrottled run (1x, Off, 1,600 frames), twice each: 47.0 and 49.0 s
+  without, 48.3 and 52.4 s with. No gain to measure: the program's own code
+  is a small part of a frame, and the game's code is in the game library,
+  which the game builder compiles on the player's computer. Not used.
+- **PGO** needs a profile of the program running the game, and so the
+  game's ROM: CI has none, and a profile made from a run of the game is not
+  kept in this repository. The code it would speed up is the same small
+  part as LTO's. Not used.
 - **The ARM7 or the game's code on threads of their own** would change
   when each processor sees the other's writes, and so the game's timing;
   not done (it would need the owner's go-ahead first).
