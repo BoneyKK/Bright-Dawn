@@ -357,6 +357,9 @@ void GameScreen::apply_settings(bool first) {
     chain_ = Chain{};
     between_shown_ = false;
     between_cost_ns_ = 0;
+    rate_paused_until_ = 0;
+    rate_backoff_ = 0;
+    rate_drops_seen_ = clock_.drops();
   }
   console_->polygon_renderer().set_edge_marking(ui::edge_marking(s));
   console_->polygon_renderer().keep_inputs(!app_.options.dump_3d.empty());
@@ -441,6 +444,24 @@ bool GameScreen::frame() {
     }
   }
   if (!app_.options.dump_3d.empty() && frames_run_ == app_.options.frames) dump_3d();
+  // Frame rate: where the game falls behind real time with the pictures
+  // between (a frame left unshown, or time dropped), they are left out for
+  // a while, longer each time, and the screen is drawn as with Original,
+  // so that they never slow the game.
+  bool rate_on = frame_rate_ != 0;
+  if (rate_on && !app_.options.unthrottled) {
+    if (!show || clock_.drops() != rate_drops_seen_) {
+      rate_drops_seen_ = clock_.drops();
+      if (frames_run_ >= rate_paused_until_) {
+        rate_paused_until_ = frames_run_ + (kRatePause << std::min(rate_backoff_, 5u));
+        if (rate_backoff_++ == 0)
+          log::info("game", "frame rate: the game ran behind real time; the pictures between are left out for a while");
+      }
+    } else if (frames_run_ >= rate_paused_until_ + kRateSettled) {
+      rate_backoff_ = 0;
+    }
+    rate_on = frames_run_ >= rate_paused_until_;
+  }
   if (!show && !capture_now) {
     count_rates(true, false);
     return true;
@@ -458,13 +479,14 @@ bool GameScreen::frame() {
     const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app_.window));
     if (mode != nullptr && mode->refresh_rate > 0) rate = std::min(rate, static_cast<double>(mode->refresh_rate));
   }
+  if (!rate_on) rate = 0;
   const double slot_ns = rate != 0 ? 1e9 / rate : 0;
   const double frame_start_ns = static_cast<double>(frames_run_ - 1) * step_ns;
-  double next_slot = frame_rate_ != 0 ? std::ceil(frame_start_ns / slot_ns) : 0;
-  upload_screens(frame_rate_ != 0);
+  double next_slot = rate != 0 ? std::ceil(frame_start_ns / slot_ns) : 0;
+  upload_screens(rate != 0);
   picture_in_frame_ = 0;
   for (bool first = true;; first = false) {
-    if (frame_rate_ != 0) {
+    if (rate != 0) {
       if (app_.options.unthrottled) {
         const double at_ns = std::max(next_slot * slot_ns, frame_start_ns);
         picture_ns_ = static_cast<std::uint64_t>(at_ns);
@@ -475,8 +497,8 @@ bool GameScreen::frame() {
         const auto slot = static_cast<std::uint64_t>(static_cast<double>(now) / slot_ns);
         // A picture for each slot of the rate's time, but not where it
         // would make the next step late.
-        if (first || (slot != picture_slot_ &&
-                      static_cast<double>(clock_.until_due()) > 1.5 * between_cost_ns_ + 500'000.0)) {
+        const bool time_left = static_cast<double>(clock_.until_due()) > 1.5 * between_cost_ns_ + 500'000.0;
+        if (first || (slot != picture_slot_ && time_left)) {
           picture_slot_ = slot;
           picture_ns_ = now;
           if (draw_between(clock_.alpha(), first)) {
@@ -494,7 +516,7 @@ bool GameScreen::frame() {
       draw();
       if (frame_log::enabled()) SDL_FlushRenderer(app_.renderer);
     }
-    if ((first || (frame_rate_ != 0 && app_.options.unthrottled)) && capture_now) capture(capture_last);
+    if ((first || (rate != 0 && app_.options.unthrottled)) && capture_now) capture(capture_last);
     if (first && capture_asked_) capture_this_frame();
     if (overlay_shown_) {
       frame_log::Scope frame_log_scope(frame_log::kFilter);
@@ -517,13 +539,13 @@ bool GameScreen::frame() {
     ++picture_in_frame_;
     if (app_.options.unthrottled) {
       // The next picture of the rate, if its time is in this frame.
-      if (frame_rate_ != 0 && next_slot * slot_ns < frame_start_ns + step_ns) continue;
+      if (rate != 0 && next_slot * slot_ns < frame_start_ns + step_ns) continue;
       break;
     }
     if (!vsync_) {
       std::uint64_t wait = clock_.until_due();
       // Frame rate: to the next picture's time, if that comes first.
-      if (frame_rate_ != 0) {
+      if (rate != 0) {
         const double next = (std::floor(static_cast<double>(SDL_GetTicksNS()) / slot_ns) + 1) * slot_ns;
         const double until = next - static_cast<double>(SDL_GetTicksNS());
         if (until > 0 && until < static_cast<double>(wait)) wait = static_cast<std::uint64_t>(until);

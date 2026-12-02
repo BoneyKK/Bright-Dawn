@@ -517,7 +517,14 @@ recompilations): the game's matrices are blended, not its pictures.
   draws the bottom screen at the chosen rate, but never so that the next
   step is late (a picture is left out when less than one and a half times
   its cost is left), and with vsync at most as many as the screen
-  refreshes.
+  refreshes. Where the game still falls behind real time with them (a
+  frame left unshown, or time dropped: the pictures' cost on the graphics
+  hardware is not known when they are drawn), the pictures between are
+  left out for 120 frames, twice as long each time again, and the screen
+  is drawn as with *Original*. On a computer without a graphics card
+  (Vulkan by Mesa's llvmpipe, 4 processors), where *Original* itself runs
+  at about 55% of real time, the game took 43.6 and 45.1 s for 1,500
+  frames at 120, and 42.9 and 44.7 s at *Original*.
 - *Delay.* A picture is drawn between the two newest scenes, so the 3D
   is shown later than with *Original*: measured on the field at 120 (each
   picture compared with *Original*'s), the 120's picture holds the scene

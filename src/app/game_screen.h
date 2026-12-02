@@ -202,6 +202,13 @@ class GameScreen {
   std::uint64_t picture_slot_ = ~std::uint64_t{0}, picture_ns_ = 0;
   double between_cost_ns_ = 0;
   bool between_shown_ = false;
+  // Where the game falls behind real time with the pictures between, they
+  // are left out until this frame: kRatePause frames, doubled each time
+  // again (at most 32 times), and the doubling forgotten after
+  // kRateSettled frames on time.
+  static constexpr std::uint64_t kRatePause = 120, kRateSettled = 600;
+  std::uint64_t rate_paused_until_ = 0, rate_drops_seen_ = 0;
+  unsigned rate_backoff_ = 0;
   // The game's last capture, to make again between its captures.
   struct Chain {
     std::uint64_t number = 0, before = 0, frame = 0, period = 1, made_ns = 0;
