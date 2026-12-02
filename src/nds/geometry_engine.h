@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -334,10 +335,55 @@ class GeometryEngine {
   const Frame& wide_finished() const { return wide_finished_; }
   const Statistics& statistics() const { return statistics_; }
 
+  // For a frame rate above the game's (nds/scene_blend.h): each frame's
+  // commands are kept, with the engine as the frame began, so that the
+  // frame can be made again with other matrices (replay()).
+  //
+  // A group: vertices in a row sent under one clip matrix, with one texture
+  // and one polygon attribute word. What tells it from the others (for
+  // matching it to the same group in another frame): where its commands
+  // came from (the start of the DMA transfer that sent them, a display
+  // list's address; 0 for those the processor wrote), its texture and
+  // attributes, and how many vertices it has.
+  struct GroupKey {
+    std::uint32_t source = 0;
+    std::uint32_t texture = 0;
+    std::uint32_t attributes = 0;
+    std::uint32_t vertices = 0;
+    bool operator==(const GroupKey&) const = default;
+  };
+  struct Group {
+    GroupKey key;
+    Matrix position = kIdentity, projection = kIdentity;
+  };
+  struct Recording {
+    // Each command carried out: its number, the source as above, then its
+    // parameters (at least one word).
+    std::vector<std::uint32_t> words;
+    std::vector<Group> groups;
+    // The engine as the frame began.
+    std::shared_ptr<const GeometryEngine> start;
+  };
+  // On: each frame is recorded from now (the first one from the next swap).
+  void set_recording(bool on);
+  bool recording() const { return recording_on_; }
+  // The recording of finished() (null without one).
+  const std::shared_ptr<const Recording>& recorded() const { return recorded_; }
+  // The source of the commands that come next (Dma, 0 for the processor).
+  void set_source(std::uint32_t address) { source_ = address; }
+  // `recording` made again, each group's vertices through `clip[g]` (its
+  // clip matrix: position times projection) where that is given; else as
+  // recorded. The frame and, if the engine was wide, the wide frame.
+  struct Replayed {
+    Frame frame, wide;
+  };
+  static Replayed replay(const Recording& recording, const std::vector<std::optional<Matrix>>& clip);
+
  private:
   struct Entry {
     std::uint8_t command;
     std::uint32_t parameter;
+    std::uint32_t source = 0;
   };
 
   void add(Entry entry);
@@ -424,6 +470,24 @@ class GeometryEngine {
   std::array<std::int16_t, 3> vector_result_{};
   std::uint32_t viewport_ = 0, swap_parameter_ = 0;
   Statistics statistics_;
+
+  // Recording (set_recording()). The matrices' version: one more each time
+  // the clip matrix goes stale; a group starts where it, the texture or the
+  // attributes are not the group's.
+  bool recording_on_ = false;
+  std::uint32_t source_ = 0;            // Of the commands that come next,
+  std::uint32_t executing_source_ = 0;  // and of the one carried out.
+  std::uint64_t matrix_version_ = 0, group_version_ = ~std::uint64_t{0};
+  std::size_t group_ = 0;               // The group of the last vertex, plus 1 (0: none yet).
+  GroupKey group_key_;
+  std::shared_ptr<Recording> recording_;  // The frame being built's.
+  std::shared_ptr<const Recording> recorded_;
+  // Replaying (replay()): the clip matrix of each group, where given.
+  const std::vector<std::optional<Matrix>>* clip_override_ = nullptr;
+  void record(unsigned command, const std::uint32_t* p);
+  void start_recording();
+  // The clip matrix for the next vertex; begins a group where one begins.
+  const Matrix& vertex_clip();
 };
 
 }  // namespace bd::nds

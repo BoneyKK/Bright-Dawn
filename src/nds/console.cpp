@@ -51,6 +51,7 @@ Console::Console(const Program& program, const TranslatedEntry* translated)
   // A DMA channel can be set to feed the 3D engine's queue whenever it is
   // less than half full.
   geometry_.on_less_than_half_full = [this] { dma_.trigger(Dma::kStartGeometry); };
+  dma_.on_geometry_source = [this](std::uint32_t source) { geometry_.set_source(source); };
   keypad_.on_change = [this] { second_processor_.report_buttons(keypad_.second_processor_register(touched_)); };
   // A DMA channel can be set to take each word the cartridge delivers.
   cartridge_.on_word_ready = [this] { return dma_.trigger(Dma::kStartCartridge); };

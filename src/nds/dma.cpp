@@ -72,6 +72,11 @@ void Dma::run(int channel) {
   // Copies into the geometry engine's queue or command ports count as its time.
   const bool to_geometry = c.at_destination >= 0x04000400 && c.at_destination < 0x04000600;
   frame_log::Scope frame_log_scope(to_geometry ? frame_log::kGeometry : frame_log::kDma);
+  const std::uint32_t source_before = geometry_source_;
+  if (to_geometry && on_geometry_source) {
+    geometry_source_ = c.source;
+    on_geometry_source(geometry_source_);
+  }
   u32 count = c.control & kCountMask;
   if (count == 0) count = kCountMask + 1;
   const bool words = (c.control & kWords) != 0;
@@ -89,6 +94,10 @@ void Dma::run(int channel) {
     }
     c.at_source += source_step;
     c.at_destination += destination_step;
+  }
+  if (to_geometry && on_geometry_source) {
+    geometry_source_ = source_before;
+    on_geometry_source(geometry_source_);
   }
   ++statistics_.transfers;
   statistics_.units += count;

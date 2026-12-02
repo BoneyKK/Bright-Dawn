@@ -51,6 +51,11 @@ class Dma {
   // Called when a channel has been enabled in a mode that waits for an
   // event, with the mode: the event may already be due.
   std::function<void(unsigned mode)> on_waiting;
+  // Called as a transfer into the geometry engine starts, with the
+  // channel's source address (a display list's), and as it ends, with the
+  // one before (0 for none): what the engine is sent comes from there
+  // (GeometryEngine::set_source).
+  std::function<void(std::uint32_t source)> on_geometry_source;
 
   struct Statistics {
     std::uint64_t transfers = 0;       // Performed.
@@ -78,6 +83,7 @@ class Dma {
   Channel channels_[kChannels];
   std::uint32_t fill_[kChannels] = {};
   Statistics statistics_;
+  std::uint32_t geometry_source_ = 0;  // As on_geometry_source() was last told.
 };
 
 }  // namespace bd::nds

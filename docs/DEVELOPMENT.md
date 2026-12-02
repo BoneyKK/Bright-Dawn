@@ -433,6 +433,24 @@ none). Frames are those of one run, to show the order and the length:
 The rectangles of solid colour at the bottom of the battle screen at about
 frame 2010 are the game's own picture: 1x shows them too.
 
+How often the game makes each screen (measured on the cave save: walking
+on the field, its menu, a battle with attacks and Psynergy, the victory;
+for each DS frame the buffer swaps of the geometry engine, the reads of the
+buttons, POWCNT, the main engine's DISPCNT and DISPCAPCNT):
+
+| Where | Screen of the 3D | New 3D scene | Game logic | Display captures |
+| --- | --- | --- | --- | --- |
+| Field | bottom (POWCNT 0x020F: no screen swap; the main engine and the 3D are on the bottom screen) | every 2nd DS frame (78 of 79 gaps are 2 frames) | every 2nd DS frame: the buttons are read once, in the frame the new scene is swapped in | none (display mode 1) |
+| Field menu | bottom | every 2nd frame; 3, 4 or 15 frames when the menu opens or loads | the same | none |
+| Battle start | bottom | every 2nd frame; none for 16 frames in the fade to black | the same | every DS frame: the swirl's feedback, its weights 4 and 3 sixteenths of the new in turn |
+| Battle and victory | bottom | every 2nd frame (577 of 583 gaps; a few of 3 to 8 frames at a cut) | the same | every 2nd frame, in the frame of the new scene (display mode 2 shows bank D, the trail) |
+
+So the 30 frames a second are the game's own: its logic steps and builds a
+3D scene once every two DS frames, and the DS's 3D engine shows that scene
+again in the frame between. They do not come from 3D on both screens: the
+top screen has no 3D (it is the second engine's 2D: the map or the party),
+and the screens are never swapped.
+
 Rendering functions of our own: where the DS's way cannot give a higher
 resolution, the wide view or smoothing, the program has its own version.
 Each is used only while the setting that needs it is on; the DS's way stays

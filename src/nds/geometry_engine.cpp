@@ -414,11 +414,13 @@ void GeometryEngine::write_command(unsigned command, std::uint32_t parameter) {
 }
 
 void GeometryEngine::add(Entry entry) {
+  entry.source = source_;
   if (queue_.empty() && !stopped_ && parameters(entry.command) <= 1) {
     // Carried out at once, as run() would: the queue is as it was, empty, so
     // its status and interrupt level stay as changed() last left them.
     frame_log::Scope frame_log_scope(frame_log::kGeometry);
     ++statistics_.commands[entry.command];
+    executing_source_ = entry.source;
     execute(entry.command, &entry.parameter);
     return;
   }
@@ -452,6 +454,7 @@ void GeometryEngine::run() {
     if (queue_.size() < entries) break;
     std::uint32_t p[32];
     for (unsigned i = 0; i < entries; ++i) p[i] = queue_[i].parameter;
+    executing_source_ = queue_.front().source;
     queue_.erase(queue_.begin(), queue_.begin() + entries);
     if (is_test(command)) queued_tests_ -= std::min(queued_tests_, entries);
     if (is_stack_command(command)) --queued_stack_commands_;
@@ -462,6 +465,7 @@ void GeometryEngine::run() {
 
 void GeometryEngine::load(const Matrix& m) {
   clip_stale_ = true;
+  ++matrix_version_;
   switch (mode_) {
     case 0: projection_ = m; break;
     case 1: position_ = m; break;
@@ -472,6 +476,7 @@ void GeometryEngine::load(const Matrix& m) {
 
 void GeometryEngine::multiply(const Matrix& m, bool vector_too) {
   clip_stale_ = true;
+  ++matrix_version_;
   switch (mode_) {
     case 0: projection_ = times(m, projection_); break;
     case 1: position_ = times(m, position_); break;
@@ -513,6 +518,7 @@ void GeometryEngine::push() {
 
 void GeometryEngine::pop(std::uint32_t parameter) {
   clip_stale_ = true;
+  ++matrix_version_;
   switch (mode_) {
     case 0:
       if (projection_level_) {
@@ -558,6 +564,7 @@ void GeometryEngine::store(std::uint32_t parameter) {
 
 void GeometryEngine::restore(std::uint32_t parameter) {
   clip_stale_ = true;
+  ++matrix_version_;
   switch (mode_) {
     case 0: projection_ = projection_stack_; break;
     case 1:
@@ -605,6 +612,7 @@ void GeometryEngine::box_test(const std::uint32_t* p) {
 }
 
 void GeometryEngine::execute(unsigned command, const std::uint32_t* p) {
+  if (recording_ != nullptr) record(command, p);
   const auto word = [&](unsigned i) { return static_cast<i32>(p[i]); };
   switch (command) {
     case 0x00: break;  // The command that does nothing, for padding.
@@ -931,6 +939,83 @@ void GeometryEngine::hand_over_frame() {
   wide_building_.depth_is_w = building_.depth_is_w;
   wide_placed_ = 0;
   list_vertices_ = 0;
+  group_ = 0;
+  group_version_ = ~std::uint64_t{0};
+  if (recording_on_) {
+    if (recording_ != nullptr && recording_->start != nullptr) recorded_ = std::move(recording_);
+    start_recording();
+  }
+}
+
+void GeometryEngine::set_recording(bool on) {
+  recording_on_ = on;
+  if (!on) {
+    recording_.reset();
+    recorded_.reset();
+  }
+}
+
+void GeometryEngine::start_recording() {
+  // The start: the engine as it is, without the frames handed over and the
+  // recordings (which it does not need, and would be costly to copy).
+  Frame finished = std::move(finished_), wide_finished = std::move(wide_finished_);
+  std::shared_ptr<const Recording> recorded = std::move(recorded_);
+  recording_.reset();
+  auto start = std::make_shared<GeometryEngine>(*this);
+  finished_ = std::move(finished);
+  wide_finished_ = std::move(wide_finished);
+  recorded_ = std::move(recorded);
+  start->recording_on_ = false;
+  start->on_full = nullptr;
+  start->on_less_than_half_full = nullptr;
+  start->on_no_room = nullptr;
+  start->queue_.clear();
+  recording_ = std::make_shared<Recording>();
+  recording_->start = std::move(start);
+}
+
+void GeometryEngine::record(unsigned command, const std::uint32_t* p) {
+  std::vector<std::uint32_t>& w = recording_->words;
+  const unsigned n = std::max(1u, parameters(command));
+  w.push_back(command);
+  w.push_back(executing_source_);
+  w.insert(w.end(), p, p + n);
+}
+
+const Matrix& GeometryEngine::vertex_clip() {
+  if (recording_ == nullptr && clip_override_ == nullptr) return clip();
+  if (matrix_version_ != group_version_ || texture_parameters_ != group_key_.texture ||
+      attributes_ != group_key_.attributes) {
+    group_version_ = matrix_version_;
+    group_key_ = GroupKey{executing_source_, texture_parameters_, attributes_, 0};
+    ++group_;
+    if (recording_ != nullptr) recording_->groups.push_back(Group{group_key_, position_, projection_});
+  }
+  if (recording_ != nullptr) ++recording_->groups.back().key.vertices;
+  if (clip_override_ != nullptr && group_ - 1 < clip_override_->size() && (*clip_override_)[group_ - 1])
+    return *(*clip_override_)[group_ - 1];
+  return clip();
+}
+
+GeometryEngine::Replayed GeometryEngine::replay(const Recording& recording,
+                                                const std::vector<std::optional<Matrix>>& clip) {
+  Replayed out;
+  if (recording.start == nullptr) return out;
+  GeometryEngine e(*recording.start);
+  e.clip_override_ = &clip;
+  const std::vector<std::uint32_t>& w = recording.words;
+  for (std::size_t i = 0; i + 2 < w.size();) {
+    const unsigned command = w[i];
+    const unsigned n = std::max(1u, parameters(command));
+    if (i + 2 + n > w.size()) break;
+    e.executing_source_ = w[i + 1];
+    e.execute(command, &w[i + 2]);
+    i += 2 + n;
+  }
+  e.hand_over_frame();
+  out.frame = std::move(e.finished_);
+  out.wide = std::move(e.wide_finished_);
+  return out;
 }
 
 void GeometryEngine::add_vertex() {
@@ -956,7 +1041,7 @@ void GeometryEngine::add_vertex() {
     v.s = static_cast<std::int16_t>(column(0) + raw_s_);
     v.t = static_cast<std::int16_t>(column(1) + raw_t_);
   }
-  const Matrix& m = clip();
+  const Matrix& m = vertex_clip();
   // w is the vertex through the last column: without x, y and z in it, it
   // is the same wherever the vertex is.
   const bool flat = m[3] == 0 && m[7] == 0 && m[11] == 0;
