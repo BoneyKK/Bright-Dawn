@@ -238,7 +238,6 @@ class GameScreen {
   std::uint64_t emulation_drops_ = 0;
   bool late_ = false;  // Off: the frame last run finished after the next was due.
   std::uint64_t late_drops_seen_ = 0;
-  double main_thread_us_ = 0;  // Pipelined: the main thread's time since the last row.
   nds::Console* console_;  // Null once detached.
   const bool can_go_back_;
   gfx::LayoutOptions layout_;
