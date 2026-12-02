@@ -41,32 +41,54 @@ bool near(const Matrix& a, const Matrix& b, int slack = 2) {
 
 }  // namespace
 
+double det(const std::array<double, 9>& a) {
+  return a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]);
+}
+
 TEST(scene_blend_a_matrix_is_taken_apart_and_put_together_again) {
   const Matrix m = make(0.5, {2, 1, 0.5}, {3, -1, 7});
   const std::optional<sb::Parts> p = sb::decompose(m);
   REQUIRE(p.has_value());
-  CHECK(std::abs(p->scale[0] - 2) < 1e-3 && std::abs(p->scale[1] - 1) < 1e-3 && std::abs(p->scale[2] - 0.5) < 1e-3);
+  // A scale along the model's axes: the stretch is diagonal, the rotation
+  // the turn about z.
+  CHECK(std::abs(p->stretch[0] - 2) < 1e-3 && std::abs(p->stretch[4] - 1) < 1e-3 && std::abs(p->stretch[8] - 0.5) < 1e-3);
+  CHECK(std::abs(p->stretch[1]) < 1e-3 && std::abs(p->stretch[5]) < 1e-3);
+  CHECK(std::abs(sb::angle_between(p->rotation, {0, 0, 0, 1}) - 0.5) < 1e-3);
   CHECK(std::abs(p->translation[0] - 3) < 1e-3 && std::abs(p->translation[2] - 7) < 1e-3);
   CHECK(near(sb::compose(*p), m));
-  // A mirror: the first axis's scale is negative.
+  // A mirror: left in the stretch, the rest a rotation.
   Matrix mirror = m;
   for (int j = 0; j < 3; ++j) mirror[static_cast<std::size_t>(j)] = -mirror[static_cast<std::size_t>(j)];
   const std::optional<sb::Parts> q = sb::decompose(mirror);
   REQUIRE(q.has_value());
-  CHECK(q->scale[0] < 0);
+  CHECK(det(q->stretch) < 0);
   CHECK(near(sb::compose(*q), mirror));
 }
 
-TEST(scene_blend_shear_and_perspective_are_not_taken_apart) {
-  Matrix shear = make(0, {1, 1, 1}, {0, 0, 0});
-  shear[4] = W / 2;  // The y axis leans towards x.
-  CHECK(!sb::decompose(shear).has_value());
+TEST(scene_blend_shear_and_flat_pictures_are_taken_apart) {
+  // A bone under a parent scaled unevenly: its axes lean.
+  Matrix shear = make(0.3, {1, 1, 1}, {1, 2, 3});
+  shear[4] += W / 5;
+  const std::optional<sb::Parts> p = sb::decompose(shear);
+  REQUIRE(p.has_value());
+  CHECK(near(sb::compose(*p), shear));
+  // The stretch is symmetric: the rotation is the nearest one.
+  CHECK(std::abs(p->stretch[1] - p->stretch[3]) < 1e-6 && std::abs(p->stretch[2] - p->stretch[6]) < 1e-6);
+  // A picture over the screen, drawn flat: its third axis gone.
+  const Matrix flat = make(0, {256.5, 192.5, 0}, {0, 0, 0});
+  const std::optional<sb::Parts> f = sb::decompose(flat);
+  REQUIRE(f.has_value());
+  CHECK(near(sb::compose(*f), flat));
+}
+
+TEST(scene_blend_perspective_and_two_axes_gone_are_not_taken_apart) {
   Matrix perspective = make(0, {1, 1, 1}, {0, 0, 0});
   perspective[11] = -W;
   perspective[15] = 0;
   CHECK(!sb::decompose(perspective).has_value());
+  CHECK(!sb::decompose(make(0, {1, 0, 0}, {0, 0, 0})).has_value());
   // Neither is blended: the newer is drawn.
-  CHECK(!sb::blend_position(make(0, {1, 1, 1}, {0, 0, 0}), shear, 0.5).has_value());
+  CHECK(!sb::blend_position(make(0, {1, 1, 1}, {0, 0, 0}), perspective, 0.5).has_value());
 }
 
 TEST(scene_blend_slerp_turns_at_an_even_speed_along_the_shorter_arc) {
@@ -87,11 +109,22 @@ TEST(scene_blend_matrices_are_blended_by_time_within_the_limits) {
   const Matrix b = make(0.4, {1.2, 1.2, 1.2}, {2, 0, -20});
   // Equal: the newer as it is, exactly.
   CHECK(sb::blend_position(b, b, 0.3) == std::optional<Matrix>(b));
-  // Half way: half the turn, the scale and the move.
+  // Half way: half the turn, the size and the move.
   const std::optional<Matrix> half = sb::blend_position(a, b, 0.5);
   REQUIRE(half.has_value());
   CHECK(near(*half, make(0.2, {1.1, 1.1, 1.1}, {1, 0, -20}), 3));
   CHECK(sb::blend_position(a, b, 1.0) == std::optional<Matrix>(b));
+}
+
+Matrix perspective_projection() {
+  // x and y as they are, w the distance in front (-z).
+  Matrix p{};
+  p[0] = W;
+  p[5] = W;
+  p[10] = -W;
+  p[11] = -W;
+  p[14] = -W / 8;
+  return p;
 }
 
 TEST(scene_blend_a_cut_is_not_blended) {
@@ -100,18 +133,59 @@ TEST(scene_blend_a_cut_is_not_blended) {
   CHECK(!sb::blend_position(a, make(sb::kMostTurn + 0.1, {1, 1, 1}, {0, 0, -20}), 0.5).has_value());
   CHECK(sb::blend_position(a, make(sb::kMostTurn - 0.1, {1, 1, 1}, {0, 0, -20}), 0.5).has_value());
   // Grown more than kMostScale.
-  CHECK(!sb::blend_position(a, make(0, {1.6, 1, 1}, {0, 0, -20}), 0.5).has_value());
-  // Moved more than kMostMoveShare of its distance (20) plus kMoveFloor.
-  const double most = sb::kMostMoveShare * 20 + sb::kMoveFloor;
-  CHECK(sb::blend_position(a, make(0, {1, 1, 1}, {most - 0.5, 0, -20}), 0.5).has_value());
-  CHECK(!sb::blend_position(a, make(0, {1, 1, 1}, {most + 2, 0, -20}), 0.5).has_value());
-  // A projection that zooms a little is blended; one of another kind is not.
-  Matrix p = GeometryEngine::kIdentity, zoomed = p, other = p;
+  CHECK(!sb::blend_position(a, make(0, {sb::kMostScale + 0.5, 1, 1}, {0, 0, -20}), 0.5).has_value());
+  CHECK(sb::blend_position(a, make(0, {sb::kMostScale - 0.5, 1, 1}, {0, 0, -20}), 0.5).has_value());
+  // A mirror that comes.
+  CHECK(!sb::blend_position(a, make(0, {-1, 1, 1}, {0, 0, -20}), 0.5).has_value());
+  // Moved on the screen: 20 away, a move of 8 across is a fifth of the
+  // screen; of 30, three quarters.
+  const Matrix p = perspective_projection();
+  const std::optional<double> small = sb::screen_jump(a, p, make(0, {1, 1, 1}, {8, 0, -20}), p);
+  REQUIRE(small.has_value());
+  CHECK(std::abs(*small - 0.2) < 1e-3);
+  CHECK(*sb::screen_jump(a, p, make(0, {1, 1, 1}, {30, 0, -20}), p) > sb::kMostScreenJump);
+  // Behind the camera: no jump measured.
+  CHECK(!sb::screen_jump(a, p, make(0, {1, 1, 1}, {0, 0, 20}), p).has_value());
+  // A projection that zooms or moves is blended part by part; one with
+  // perspective and one without are not.
+  Matrix zoomed = p;
   zoomed[0] = W + W / 16;
-  other[0] = W * 3;
   REQUIRE(sb::blend_projection(p, zoomed, 0.5).has_value());
   CHECK((*sb::blend_projection(p, zoomed, 0.5))[0] == W + W / 32);
-  CHECK(!sb::blend_projection(p, other, 0.5).has_value());
+  CHECK(!sb::blend_projection(p, GeometryEngine::kIdentity, 0.5).has_value());
+}
+
+TEST(scene_blend_a_scene_is_blended_group_by_group_and_not_across_a_camera_cut) {
+  const Matrix p = perspective_projection();
+  const auto group = [&](std::uint32_t source, const Matrix& position) {
+    sb::Group g;
+    g.key = {source, 0, 0, 3};
+    g.position = position;
+    g.projection = p;
+    return g;
+  };
+  const std::vector<sb::Group> before = {group(1, make(0, {1, 1, 1}, {0, 0, -20})), group(2, make(0, {1, 1, 1}, {2, 0, -20})),
+                                         group(3, make(0, {1, 1, 1}, {-2, 0, -20})), group(4, make(0, {1, 1, 1}, {0, 2, -20}))};
+  // One moves a little, one jumps, one is new, one stays.
+  const std::vector<sb::Group> now = {group(1, make(0, {1, 1, 1}, {1, 0, -20})), group(2, make(0, {1, 1, 1}, {40, 0, -20})),
+                                      group(5, make(0, {1, 1, 1}, {0, 0, -20})), group(4, make(0, {1, 1, 1}, {0, 2, -20}))};
+  const sb::Blended b = sb::blend_scene(before, now, 0.5);
+  CHECK(b.matched == 3 && b.changed == 2 && b.cuts == 1 && !b.camera_cut);
+  REQUIRE(b.clips[0].has_value());
+  CHECK((*b.clips[0])[12] == W / 2);  // Half way from 0 to 1.
+  CHECK(!b.clips[1] && !b.clips[2] && !b.clips[3]);
+  // The camera cut away: every group jumps, so none is blended, not even
+  // the one that happens to move a little.
+  std::vector<sb::Group> cut = now;
+  cut[1].position = make(0, {1, 1, 1}, {40, 0, -20});
+  cut[3].position = make(0, {1, 1, 1}, {0, 40, -20});
+  const sb::Blended c = sb::blend_scene(before, cut, 0.5);
+  CHECK(c.camera_cut);
+  for (const auto& clip : c.clips) CHECK(!clip.has_value());
+  // At t = 1, the newer scene exactly.
+  const sb::Blended end = sb::blend_scene(before, now, 1.0);
+  REQUIRE(end.clips[0].has_value());
+  CHECK(*end.clips[0] == GeometryEngine::product(now[0].position, now[0].projection));
 }
 
 TEST(scene_blend_feedback_keeps_its_length_and_strength_at_any_rate) {

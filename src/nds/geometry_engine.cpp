@@ -297,6 +297,8 @@ void GeometryEngine::attach(Arm9Io& io) {
 
 Matrix GeometryEngine::clip_matrix() const { return times(position_, projection_); }
 
+Matrix GeometryEngine::product(const Matrix& a, const Matrix& b) { return times(a, b); }
+
 std::optional<Matrix> GeometryEngine::widened_view_planes(const Matrix& projection) {
   using Vec = std::array<double, 4>;
   const auto column = [&](int c) {
@@ -989,7 +991,8 @@ const Matrix& GeometryEngine::vertex_clip() {
     group_version_ = matrix_version_;
     group_key_ = GroupKey{executing_source_, texture_parameters_, attributes_, 0};
     ++group_;
-    if (recording_ != nullptr) recording_->groups.push_back(Group{group_key_, position_, projection_});
+    if (recording_ != nullptr)
+      recording_->groups.push_back(Group{group_key_, position_, projection_, {vertex_[0], vertex_[1], vertex_[2]}});
   }
   if (recording_ != nullptr) ++recording_->groups.back().key.vertices;
   if (clip_override_ != nullptr && group_ - 1 < clip_override_->size() && (*clip_override_)[group_ - 1])

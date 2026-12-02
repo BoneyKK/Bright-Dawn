@@ -355,6 +355,8 @@ class GeometryEngine {
   struct Group {
     GroupKey key;
     Matrix position = kIdentity, projection = kIdentity;
+    // Its first vertex, as the game sent it (before the matrices).
+    std::array<std::int32_t, 3> first{};
   };
   struct Recording {
     // Each command carried out: its number, the source as above, then its
@@ -377,6 +379,8 @@ class GeometryEngine {
   struct Replayed {
     Frame frame, wide;
   };
+  // a times b, as the engine multiplies its matrices (12-bit fixed point).
+  static Matrix product(const Matrix& a, const Matrix& b);
   static Replayed replay(const Recording& recording, const std::vector<std::optional<Matrix>>& clip);
 
  private:
