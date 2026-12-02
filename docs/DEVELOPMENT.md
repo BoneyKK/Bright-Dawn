@@ -361,16 +361,19 @@ touches the middle (and the HUD's moved icons, below). Where the processor draws
 2D goes on at the sides too: a battle's backdrop shows more of its picture
 (the game keeps all 512 columns of it in main memory and puts 256 of them in
 video memory as it scrolls; `DisplayEngine::streamed_source` finds it there),
-another background that scrolls is mirrored there, a fixed one (a text box)
-takes its edge pixel, and a flat 3D band across the whole screen (the battle
-log) is made longer, its texture not stretched.
+another background goes on through its matrix or its map (a map 256 across
+starts again), a bitmap that shows a display capture goes on with the
+capture's own sides, a fixed one (a text box: tiled, 256 across, not
+scrolled across) has nothing there, and a flat 3D band across the whole
+screen (the battle log) is made longer, its texture not stretched. No layer
+is mirrored or stretched at the sides, and no edge pixel is repeated.
 Where the graphics hardware draws the 2D (the field, the menus), a second
 pass of `engine2d.frag` draws the main engine's sides: on each line and
 side, the lowest background under the 3D (without 3D, under the top
 priority in use) that has a pixel at the screen's edge goes on past the 256
-columns. A tiled one goes on at the same scroll, a repeating affine one
-through its matrix; a 512-wide map at scroll 0, or an affine one that does
-not repeat, is mirrored. With *Widescreen HUD: Wide* (Settings, Graphics,
+columns. A tiled one goes on at the same scroll (a map 256 across starts
+again), an affine one through its matrix, repeated or not; a fixed one (a
+text box) is left out, and the next one under it goes on. With *Widescreen HUD: Wide* (Settings, Graphics,
 shown with widescreen; the default) the HUD goes to the wide screen's edges
 (see the list below); with *Centred* (`centred`) it stays in the middle, as
 the DS has it. Under a
@@ -383,9 +386,7 @@ the sides, and are ready before they come in; so does the position test
 when the game measures points against its view's planes (the people and
 objects of a town). Its limits: the view-plane test also moves people at
 the sides as if they were on screen, so they can stand in other places than
-on the DS; a battle's backdrop pieces, which the game tests on the
-processor, can still come in late at the sides while the camera sweeps at
-the battle's start; 3D on both screens at once (the title) stays 4:3; at 1x
+on the DS; 3D on both screens at once (the title) stays 4:3; at 1x
 the polygon edges are not smoothed.
 
 What decides what is drawn, and what the wide view does with each (found
@@ -396,7 +397,7 @@ battle, from the frame log, the geometry commands and the scene):
 | --- | --- | --- | --- |
 | Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 3/2 (`kWideBoxTimes`) |
 | Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 3/2 (`widened_view_planes`) |
-| The game's own projection to pixels | battle backdrop pieces (0203FA9C keeps the clip matrix, 0203FB38 projects a point) | a point within the DS's 256 by 192 | not widened (battles; asked for the field only) |
+| The game's own projection to pixels | 0203FB38 projects a point by the clip matrix that 0203FA9C keeps | a point within the DS's 256 by 192 | not widened: in a battle's start it runs twice, to place a menu item; it does not choose backdrop pieces (the backdrop is the streamed 2D picture), and nothing comes in late at the sides |
 | Clip matrix read (CLIPMTX_RESULT) at 020432E4 | skinned models | none: used to place vertices | nothing to widen |
 | The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 3/2 (`add_wide_polygon`) |
 | Far side | polygons past the far plane | z past w | the same as the DS (not a side check) |
@@ -405,6 +406,32 @@ battle, from the frame log, the geometry commands and the scene):
 On these walks no distance cut-off or change of detail was found that
 depends on the view's width, and no map piece was missing at the sides
 (the cave save's side bands were checked as well).
+
+The layers and effects of a battle (found on the cave save, in battles with
+attacks, critical hits, Growth and an enemy's Psynergy, the victory and
+fleeing, from the registers of each line and frame and the pictures at 1x,
+4x and 4x widescreen; djinn and summons were not seen, as the saves have
+none). Frames are those of one run, to show the order and the length:
+
+| Layer or effect | What it does to the picture | How the game makes it | At 4x and in widescreen, before | Now |
+| --- | --- | --- | --- | --- |
+| 3D (BG0) | the party, the enemies, the effects of attacks and Psynergy | 3D polygons, outlines | right | right |
+| Backdrop (BG2) | the cave behind the 3D; follows the camera | an affine bitmap 512 across (0x6E0B), 1:1; the game streams its columns from main memory and moves its reference point with the camera | the sides showed its real picture | the same (`DisplayEngine::streamed_source`) |
+| Text and HUD (BG1, sprites) | the battle log, the party's HP and PP, the menu | a tiled background (its scroll changed at line 96, to split the log from the boxes), sprites, and flat textured 3D polygons for the ring and the log's band | the fixed text box repeated its edge pixel at the sides | nothing past a fixed background; the HUD goes to the wide corners |
+| Field capture | the field as it was when the battle starts | one display capture of the whole screen into bank D (DISPCAPCNT 0x80370010) | wide, full resolution (captures) | the same |
+| Swirl (frames 970 to 1009) | the field turns about a third of a turn and grows about thirteen times, leaving a trail, and goes white | BG3, an affine bitmap, shows the field capture turned and made larger (its matrix from 239, 11, -12, 239 to -8, 17, -18, -8); each frame a capture blends it with the last into bank C, 3 or 4 sixteenths of the new and 13 of the old, from frame 979 16 of the old (it whitens); display mode 2 shows bank C | blocky (the 1x bitmap turned), a seam at the DS's edges, the trail's steps of five bits | the kept capture turned at its own resolution and sampled smoothly, the trail in eight bits, as wide as the picture |
+| Rays of light over the swirl | a star of light from the middle | flat untextured 3D polygons (polygon number 59, alpha 8) | cut at the DS's 4:3 view in widescreen | as wide as the picture |
+| Fade to black (frames 993 to 1008) | the screen goes black, then the battle cuts in | master brightness down, one sixteenth a frame | right | right |
+| Motion trail (from frame 1029) | moving things leave a fading trail | every second frame a capture blends the screen with the last capture in bank D, 7 to 9 sixteenths of the new (2 to 5 in attacks and Psynergy); display mode 2 shows bank D | steps of five bits in the trail | eight bits, the DS's brightness on average |
+| Menu cross-fade (frames 1198 to 1232) | after a cut of the camera the last picture fades into the new one | BG3 shows the frozen capture, blended over all (BLDCNT 0x3F48) at 15 sixteenths down to 1, a step every 2 frames | the old picture stopped at the DS's 256 columns (its share 0.19 at the sides, 0.91 in the middle) | over the whole picture (0.92 at the sides) |
+| Hit flash (frames 1532 to 1544, 2133 to 2145) | the screen flashes white | master brightness up, to 4 sixteenths and back | right | right |
+| Critical hits, Growth, an enemy's Psynergy | sparks, rays and a plant | 3D polygons with the trail and the flash above; no other register changes | right | right |
+| Victory (frame 2399 on) | a cut of the camera and a cross-fade | as the menu cross-fade | the first two frames after the cut had wrong sides | right |
+| Fleeing | the party fades out in the trail; then black, and the field again | the trail; a cut and a fade | right | right |
+| Not used | | mosaic, windows, blur of a background, waves, a shake of a background's scroll: none in these battles | | |
+
+The rectangles of solid colour at the bottom of the battle screen at about
+frame 2010 are the game's own picture: 1x shows them too.
 
 Rendering functions of our own: where the DS's way cannot give a higher
 resolution, the wide view or smoothing, the program has its own version.
@@ -456,6 +483,42 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   drawn centred that frame. It differs from the DS in that the HUD is
   further apart; elements not in the list stay centred (a dialogue's
   speech bubble, the characters and names on the status screen).
+- *Battle effects, modern* (`Display::set_modern_effects`, `Hardware3D::modern_effects`,
+  `compose.frag`'s `modern()`): on above 1x or in widescreen, off at 1x
+  without it, where the DS's way draws as before (`bd_gpu_tests` keeps that
+  pixel for pixel); no setting, as the look is the DS's. What it changes:
+  - A kept capture turned or made larger (the swirl) is sampled between its
+    pixels at its own resolution, not as blocks; only where a line of the
+    put has such a matrix (`Hardware3D::turned`), as it costs four reads a
+    pixel.
+  - A capture blended with an earlier one (the swirl, the motion trail)
+    keeps eight bits a part, not the five of video memory, less the DS's
+    average loss to rounding down (`kBlendLoss`, 15/32 of a step), so that
+    it does not band and is as bright as on the DS (mean 15.756 of 31
+    against the DS's 15.761 in `bd_gpu_tests`).
+  - A layer blended over the 3D (the frozen picture of the cross-fade) is
+    blended with its colour as put in (a kept capture at its resolution),
+    not with its DS pixel.
+  - A kept capture stays in use while the last capture took it in, also when
+    the game has written over its bank: the picture of the cross-fade is the
+    capture at its resolution until the fade ends.
+  It differs from the DS in that the swirl and the trails are smooth, not in
+  steps of a DS pixel or of five bits. At 4x in widescreen a battle's frame
+  costs as much as before (llvmpipe, waiting for the graphics hardware:
+  39.7 ms against 40.4 ms, frames 1000 to 1600 of the cave save).
+- *Capture sides on a bitmap* (`DisplayEngine::CaptureSides`,
+  `Display::plan_capture_sides`, `Display::sides_as_shown`): a bitmap
+  background shows 256 columns of its bank. For widescreen: where it shows a
+  kept capture, it goes on past them with the capture's own sides (taken by
+  each capture as its middle is, `Display::capture_sides`), by its rows or,
+  for a picture shown as the screen was (the cross-fade), by the screen's
+  lines. In the first frame after a cut the sides are those of the capture
+  with the marks of the layer at the screen's edge.
+- *Shapes over the scene as wide as the picture*
+  (`GeometryEngine::add_wide_polygon`): a flat polygon without a texture
+  (the rays of light at a battle's start) is cut at the wide view, not at
+  the DS's; flat textured ones (menus, boxes) stay on the DS's view, for the
+  widescreen HUD.
 - *Smooth 3D textures* (`scene.frag`, `raster.comp`): the DS takes one texel.
   For *Textures in 3D scenes: Smooth*: four texels mixed in each texture's
   own place in the atlas, with its wrap, mirror and clamp. Polygons that use
