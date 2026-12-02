@@ -543,7 +543,23 @@ needs the graphics hardware). *Original* records nothing and draws
 nothing between: `frame_rate_original_leaves_the_game_s_pictures_as_they_were`
 checks that the screens and the scenes are the same, pixel for pixel.
 
-COST_TABLE
+What it costs (frame log, `--frame-log-sync`, 4x widescreen, unthrottled,
+the cave save; mean per DS frame of the field, frames 850 to 960, and of
+a battle, 1200 to 1600; on a computer without a graphics card, Vulkan by
+Mesa's llvmpipe, so the graphics hardware's work is done by the
+processors too and the times are far longer than with a graphics card):
+
+| | Field: all work | Field: scenes between (processor) | Field: 3D pass | Battle: all work | Battle: scenes between (processor) | Battle: 3D pass | Battle: captures |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Original | 72.6 ms | 0.5 ms | 23.4 ms | 42.9 ms | 0.2 ms | 5.9 ms | 7.0 ms |
+| 60 | 106.0 ms | 3.1 ms | 46.0 ms | 71.8 ms | 1.5 ms | 17.8 ms | 21.5 ms |
+| 120 (2.01 pictures a frame) | 191.0 ms | 5.6 ms | 91.8 ms | 115.2 ms | 2.8 ms | 28.2 ms | 34.8 ms |
+
+The processor's part of a picture between (blending the matrices, making
+the scene again, turning it into triangles) is 1.4 to 3.1 ms; the rest is
+the graphics hardware's: each picture draws the 3D and, in battles, the
+trail's capture once more. With a graphics card that is a small part of
+a frame; where it is not, the pictures between are left out as above.
 
 Rendering functions of our own: where the DS's way cannot give a higher
 resolution, the wide view or smoothing, the program has its own version.
