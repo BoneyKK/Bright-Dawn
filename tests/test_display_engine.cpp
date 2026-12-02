@@ -891,14 +891,17 @@ TEST(display_widescreen_sides_of_tiled_backgrounds) {
   // Line 0's sides: 44 columns left of the screen, then 44 right of it.
   const auto left = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x)] & 0x3FFFF; };
   const auto right = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x - 256)] & 0x3FFFF; };
-  // Not scrolled, 256 across: fixed to the screen, as its pixel at the edge.
+  // Not scrolled, 256 across: fixed to the screen, nothing past its edge
+  // (not its edge pixel again).
   f.draw();
-  CHECK(left(-1) == kRed && left(-44) == kRed && right(256) == kGrey && right(299) == kGrey);
+  CHECK(left(-1) == kGrey && left(-44) == kGrey && right(256) == kGrey && right(299) == kGrey);
   CHECK(f.at(0) == kRed && f.at(1) == kGreen);
-  // Scrolled: its pixels at the edge, mirrored.
+  // Scrolled: its map goes on, starting again after 256 columns (not
+  // mirrored).
   f.reg(DisplayEngine::kScroll, 2, 1);
   f.draw();
-  CHECK(left(-1) == kGreen && left(-2) == kBlue && left(-3) == kGrey);
+  CHECK(left(-1) == kRed && left(-2) == kGrey && left(-3) == kGrey);
+  CHECK(right(256) == kGreen && right(257) == kBlue && right(258) == kGrey);
   CHECK(f.at(0) == kGreen && f.at(1) == kBlue);
   // 512 across: as its map goes on (the second map's tile, turned across).
   f.reg(DisplayEngine::kScroll, 2, 0);
@@ -946,21 +949,23 @@ TEST(display_widescreen_sides_of_a_background_filled_from_a_wider_picture) {
   constexpr int kSide = DisplayEngine::kSideColumns;
   const auto left = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x)] & 0x3FFFF; };
   const auto right = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x - 256)] & 0x3FFFF; };
-  // Without main memory: mirrored.
+  // Without main memory: through its matrix, repeated, as the DS would show
+  // it on a wider screen (the ring's columns 288 to 319 at the left, 64 to
+  // 107 at the right), not mirrored.
   f.draw();
   CHECK(f.at(0) == shown(picture(64, 3)) && f.at(255) == shown(picture(319, 3)));
-  CHECK(left(-1) == shown(picture(64, 3)) && right(256) == shown(picture(319, 3)));
+  CHECK(left(-1) == shown(picture(319, 3)) && right(256) == shown(picture(64, 3)) && right(299) == shown(picture(107, 3)));
   // With it: the picture's own columns past the screen's.
   f.engine.set_main_memory(memory.data(), memory.size());
   f.draw();
   CHECK(left(-1) == shown(picture(63, 3)) && left(-44) == shown(picture(20, 3)));
   CHECK(right(256) == shown(picture(320, 3)) && right(299) == shown(picture(363, 3)));
   CHECK(f.at(0) == shown(picture(64, 3)));
-  // Once the screen no longer matches the picture, not.
+  // Once the screen no longer matches the picture, through the matrix.
   memory[base + 3 * 512 + 68] ^= 0xFF;
   memory[base + 3 * 512 + 99] ^= 0xFF;
   f.draw();
-  CHECK(left(-1) == shown(picture(64, 3)));
+  CHECK(left(-1) == shown(picture(319, 3)));
 }
 
 // The widescreen HUD (nds::HudPlan) on the processor's picture: a sprite at

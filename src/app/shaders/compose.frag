@@ -71,7 +71,8 @@ layout(std430, set = 2, binding = 7) readonly buffer Finished { uint finished[];
 layout(std430, set = 2, binding = 8) readonly buffer PutMap { vec4 put_map[]; };
 layout(set = 3, binding = 0) uniform Compose {
   vec4 u_brightness;  // x: 1 towards white, 2 towards black, else none; y: how far, 0 to 1.
-  // x: 0 a screen, 1 a capture.
+  // x: 0 a screen, 1 a capture. y: 1 for the modern effects (above 1x or
+  // widescreen; see below), 0 as the DS does them.
   vec4 u_options;
   // For a capture: x: the source (0 to 2), plus 4 for the 3D alone; y: the
   // two weights, the second times 256; z: width, and height times 65536;
@@ -182,12 +183,37 @@ vec4 scene_at(vec2 inside) {
   return fogged(texture(u_scene, inside), inside);
 }
 
+// The modern effects (u_options.y), above 1x or in widescreen; at 1x
+// without it, all is as the DS does it. A kept capture turned or made
+// larger (the swirl at a battle's start) is sampled smoothly between its
+// pixels, not as blocks; a capture blended with an earlier one (the
+// battles' motion trail, the swirl's) keeps eight bits a part, not the
+// five of video memory, so that what it fades does not band; where a
+// bitmap that shows a wide capture ends, the capture's sides go on
+// (nds::Display::put_in).
+bool modern() { return u_options.y > 0.5; }
+
+// How far past either side of its bank a kept capture reaches, in DS
+// pixels: as far as the scene in widescreen, else none.
+float kept_reach() { return u_wide.x > 0.5 ? u_wide.y / u_wide.z * 256.0 : 0.0; }
+
 // A kept capture's pixel at `bank` (in its bank's pixels; x can be past
-// either side, where the capture is wide).
+// either side, where the capture is wide). Modern: blended between the
+// four nearest of its pixels.
 vec3 kept_colour(sampler2D kept, vec2 bank) {
   vec2 uv = bank / 256.0;
   if (u_wide.x > 0.5) uv.x = u_wide.y + uv.x * u_wide.z;
-  return texture(kept, uv).rgb;
+  if (!modern()) return texture(kept, uv).rgb;
+  const ivec2 size = textureSize(kept, 0);
+  const vec2 p = uv * vec2(size) - 0.5;
+  const ivec2 i = ivec2(floor(p));
+  const vec2 f = p - vec2(i);
+  const ivec2 last = size - 1;
+  const vec3 a = texelFetch(kept, clamp(i, ivec2(0), last), 0).rgb;
+  const vec3 b = texelFetch(kept, clamp(i + ivec2(1, 0), ivec2(0), last), 0).rgb;
+  const vec3 c = texelFetch(kept, clamp(i + ivec2(0, 1), ivec2(0), last), 0).rgb;
+  const vec3 d = texelFetch(kept, clamp(i + ivec2(1, 1), ivec2(0), last), 0).rgb;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 // The same, blurred by a box `r` DS pixels each way: a pixel every DS pixel
@@ -206,7 +232,8 @@ vec3 blurred_kept(sampler2D kept, vec2 bank, float r) {
 }
 
 // Where in its bank u_put shows at `at` of the screen; false where it shows
-// nothing. Past the line's ends (`sides`), as far as the capture is wide.
+// nothing. Past the bank's sides (`sides`), as far as the capture is wide;
+// never past that (no pixel of its edge repeated).
 bool put_at(vec2 at, bool sides, out vec2 bank) {
   const vec2 ds = at * vec2(256.0, 192.0);
   const int line = clamp(int(ds.y), 0, 191);
@@ -218,8 +245,9 @@ bool put_at(vec2 at, bool sides, out vec2 bank) {
   vec2 p = (l.xy + ds.x * l.zw + down * s.xy) / 256.0;
   if ((flags & 2u) != 0u) {
     p = vec2(mod(p.x, 256.0), mod(p.y, rows));
-  } else if (p.y < 0.0 || p.y >= rows || (!sides && (p.x < 0.0 || p.x >= 256.0))) {
-    return false;
+  } else {
+    const float reach = sides ? kept_reach() : 0.0;
+    if (p.y < 0.0 || p.y >= rows || p.x < -reach || p.x >= 256.0 + reach) return false;
   }
   bank = vec2(p.x, mod(s.z + p.y, 256.0));
   return true;
@@ -253,7 +281,9 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
   // Under the 3D layer, a kept capture's pixel (nds::DisplayEngine::
   // kCapturedBelow).
   vec2 bank;
-  if ((bytes.r & 1u) != 0u && u_put_info.x != 0u && (side || u_put_sides.x == 0u) && put_at(at, side, bank)) {
+  // Modern, in widescreen: past the edge of a bitmap that shows it too.
+  const bool past = side || (modern() && u_wide.x > 0.5);
+  if ((bytes.r & 1u) != 0u && u_put_info.x != 0u && (side || u_put_sides.x == 0u) && put_at(at, past, bank)) {
     below = side && u_put_sides.y != 0u ? blurred_kept(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank);
     if (side && u_put_sides.x != 0u) {
       const uvec3 o = (uvec3(u_put_sides.z) >> uvec3(0u, 8u, 16u)) & 0xFFu;
@@ -368,6 +398,20 @@ void main() {
   if (u_put_info.y != 0u) second = kept_colour(u_second, from);
   else if (in_bank) second = texture(u_second, from / 256.0).rgb;
   uint source = u_capture.x & 3u;
+  if (modern()) {
+    // Eight bits a part; blended in sixteenths, as the DS's weights are.
+    // The DS rounds each blend down to its five bits: a fifteen
+    // thirty-seconds of a step lost on average (kBlendLoss), which keeps a
+    // fed-back capture a little darker and makes the swirl whiten more
+    // slowly. That loss is taken off, so that they look as on the DS.
+    const float kBlendLoss = 15.0 / 32.0 / 31.0;
+    const float weight_first = float(min(u_capture.y & 31u, 16u)) / 16.0;
+    const float weight_second = float(min((u_capture.y >> 8) & 31u, 16u)) / 16.0;
+    o_colour.rgb = source == 0u   ? first
+                   : source == 1u ? second
+                                  : clamp(first * weight_first + second * weight_second - kBlendLoss, 0.0, 1.0);
+    return;
+  }
   uvec3 kept;
   if (source == 0u) {
     kept = five_bits(first);

@@ -179,7 +179,7 @@ class Hardware3D {
   // The compose shader's uniforms, as std140 lays them out.
   struct ComposeUniforms {
     float brightness[4];  // 1 towards white, 2 towards black; how far (0 to 1).
-    float options[4];  // 1 for a capture.
+    float options[4];  // 1 for a capture; 1 for the modern effects (modern_effects()).
     std::uint32_t capture[4];  // How a capture is made (shaders/compose.frag).
     std::uint32_t edge[4];     // The rasterizer's pixels: width, height, 0, 1 where they are the scene's.
     std::uint32_t fog[4];      // Fog: 1 with the scene (+2 alpha only), offset, step.
@@ -214,6 +214,10 @@ class Hardware3D {
   };
 
   bool ready(int scale);
+  // Whether the effects made from kept captures are drawn in their modern
+  // way (shaders/compose.frag, modern()): above 1x or in widescreen. At 1x
+  // without widescreen, as the DS draws them.
+  bool modern_effects() const { return scale_ > 1 || wide_; }
   // The kept capture numbered `number`; null for none.
   const Kept* kept(std::uint64_t number) const;
   // `lines` into put_map_ (each line's map of the capture put in, for the

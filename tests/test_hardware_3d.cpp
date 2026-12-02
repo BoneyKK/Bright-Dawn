@@ -1452,6 +1452,41 @@ TEST(hardware_2d_sides_go_on_with_the_background_s_tiles) {
   h.set_wide(false);
 }
 
+// Widescreen, the graphics hardware's 2D, as the processor's
+// (DisplayEngine::set_sides): a tiled background 256 across that is not
+// scrolled across is fixed to the screen and has nothing at the sides (not
+// its edge pixel, not mirrored); one 512 across goes on with the other half
+// of its map, not mirrored.
+TEST(hardware_2d_sides_are_never_mirrored_nor_the_edge_repeated) {
+  Hardware3D& h = hardware();
+  h.set_wide(true);
+  Handmade2D m;
+  tiles_under_a_bar(m);
+  m.all(6, 0);  // Background 3 not scrolled across.
+  std::vector<u32> pixels = m.draw();
+  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
+  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+  const u32 backdrop = shown_colour(0);
+  int differ = 0;
+  for (const int y : {0, 50, 191})
+    for (int x = -left; x < kWidth + left; ++x)
+      if ((x < 0 || x >= kWidth) && at(x, y) != backdrop && differ++ < 5)
+        std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), backdrop);
+  CHECK(differ == 0);
+  // 512 across: the map's second half (at 0x8800) all tile 39.
+  for (u32 row = 0; row < 32; ++row)
+    for (u32 column = 0; column < 32; ++column) m.video.write(0x06008800 + (row * 32 + column) * 2, 2, 39);
+  m.all(2, (0x1083u | 1u << 14) << 16);
+  pixels = m.draw();
+  const u32 second_half = shown_colour(7 | 24u << 10);
+  for (const int y : {0, 50, 191})
+    for (int x = -left; x < kWidth + left; ++x)
+      if ((x < 0 || x >= kWidth) && at(x, y) != second_half && differ++ < 5)
+        std::printf("    512 (%d, %d): %06x, not %06x\n", x, y, at(x, y), second_half);
+  CHECK(differ == 0);
+  h.set_wide(false);
+}
+
 // Widescreen HUD on the graphics hardware's 2D (engine2d.frag): a text
 // area of background 1 drawn the side's width further left, as the
 // processor draws it (DisplayEngine::draw_tiles_moved); where it was, the

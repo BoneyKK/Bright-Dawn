@@ -171,10 +171,12 @@ class DisplayEngine {
   std::uint16_t background_control(unsigned n) const { return background_control_[n & 3]; }
 
   // Widescreen: each line is drawn kSideColumns further on each side too,
-  // as the layers go on there: a background through its matrix, or its map,
-  // or the wider picture it is filled from (set_main_memory), else mirrored
-  // where it repeats and is scrolled across; a fixed one (a text box, say)
-  // as its pixel at the screen's edge; sprites that reach the screen. With
+  // as the layers go on there: a background through its matrix (repeated or
+  // not), or its map (a map 256 across starts again), or the wider picture
+  // it is filled from (set_main_memory); a tiled one 256 across that is not
+  // scrolled across is fixed to the screen (a text box, say) and has nothing
+  // there; sprites that reach past the screen's edge. Never mirrored or
+  // stretched, nor an edge pixel repeated. With
   // the marks of the 3D (set_hardware_3d), the windows as at the edge, and
   // the effects; without the processor's 3D picture.
   static constexpr int kSideColumns = 44;
@@ -194,6 +196,10 @@ class DisplayEngine {
   const std::vector<std::uint32_t>& side_mixed() const { return side_mixed_; }
   const std::vector<std::uint32_t>& side_shown() const { return side_shown_; }
   const std::vector<std::uint8_t>& side_layers() const { return side_layers_; }
+  // Widescreen: the top layer of each pixel of the screen (kWidth *
+  // kHeight, Dot::layer), for where a kept capture can go on past its
+  // bitmap's edges (Display::put_in); empty without the sides.
+  const std::vector<std::uint8_t>& layers() const { return layers_; }
   // Main memory, for the sides: a background that the game fills from a
   // wider picture there as it scrolls (a battle's backdrop, 512 across)
   // shows that picture at the sides, not a copy of the screen. Null: none.
@@ -239,12 +245,10 @@ class DisplayEngine {
   // Pixel `x` (of the screen; any) of tiled background `background` on
   // `line`: false where it has none.
   bool tile_pixel(unsigned background, int line, int x, std::uint32_t& colour);
-  // A column past a side of the screen mirrored into it.
-  static int mirrored(int x);
   // Where matrix background `n` starts (one step before the first pixel)
-  // for the columns being drawn, and its step across; at a side, mirrored
-  // if `mirror` (see set_sides).
-  void matrix_start(unsigned n, bool mirror, std::int32_t& at_x, std::int32_t& at_y, std::int32_t& step_x,
+  // for the columns being drawn, and its step across (at a side, past the
+  // screen's edge: see set_sides).
+  void matrix_start(unsigned n, std::int32_t& at_x, std::int32_t& at_y, std::int32_t& step_x,
                     std::int32_t& step_y) const;
   // The wider picture that matrix background `n` (tiles, 256 across, that
   // repeat) is filled from (see set_main_memory): a picture of
@@ -300,6 +304,7 @@ class DisplayEngine {
   bool sides_ = false;
   std::vector<std::uint32_t> side_mixed_, side_shown_;
   std::vector<std::uint8_t> side_layers_;
+  std::vector<std::uint8_t> layers_;
   const std::uint8_t* main_memory_ = nullptr;
   std::size_t main_size_ = 0;
   unsigned frames_ = 0;  // Frames begun, for streamed_.

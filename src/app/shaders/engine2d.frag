@@ -12,10 +12,13 @@
 // and icons (nds::DisplayEngine::side_backgrounds()), the one nearest the
 // top with a pixel at the screen's edge on that line (a menu's
 // background). A tiled background goes on as its map does at the same
-// scroll (one 512 across only if scrolled across), one through a matrix as
-// it goes on if it repeats; else mirrored at the edge. Text, icons and
-// sprites stay on the DS's 256 columns (but for the HUD's, below); the
-// windows are as at the edge.
+// scroll (a map 256 across starts again), one through a matrix as its
+// matrix takes it (repeated or not); a tiled one 256 across that is not
+// scrolled across is fixed to the screen (a text box) and has nothing
+// there. Never mirrored or stretched, nor an edge pixel repeated
+// (nds::DisplayEngine::set_sides). Text, icons and sprites stay on the
+// DS's 256 columns (but for the HUD's, below); the windows are as at the
+// edge.
 // Where that background is a bitmap in the place of a kept display capture
 // (bit 0 or 1 of the line's word 23, for background 2 or 3: nds::Display::
 // capture_at_sides()), the pixel is marked to show the capture (the lowest
@@ -178,7 +181,7 @@ const int kHudMovedAt = 57;  // nds::HudPlan::kMovedSpritesAt
 bool hud_sprites;  // Any sprite moved.
 bool hud_on;
 uint hud_areas;
-int hud_x;  // x before a side's background is mirrored.
+int hud_x;  // x as the widescreen HUD takes it (side_base(): the screen's edge).
 
 // nds::HudPlan::source_x().
 int hud_source(uint layer, int at) {
@@ -382,6 +385,14 @@ uint mark_3d() {
 
 bool is_3d_below(uint mark) { return ((mark >> 24) & 0x83u) == 1u; }
 
+// Whether background `n` is tiled, 256 across and not scrolled across:
+// fixed to the screen (a text box), with nothing past its edges.
+bool fixed_to_screen(uint n) {
+  const uint mode = control() & 7u;
+  const bool tiled = n < 2u || mode == 0u || (n == 2u && (mode == 1u || mode == 3u));
+  return tiled && (background_control(n) & (1u << 14)) == 0u && (scroll_x(n) & 0x1FFu) == 0u;
+}
+
 void draw_tiles(uint background) {
   const uint bg_control = background_control(background);
   const uint vram = second_engine ? 0x06200000u : 0x06000000u;
@@ -402,11 +413,15 @@ void draw_tiles(uint background) {
   if (hud_on) {
     const int q = hud_source(background, hud_x);
     if (q == kEmpty) return;
-    // At a side, a pixel taken from the screen's edge (x, the side's rule
-    // applied) is none where the edge is part of a moved area.
-    if (q == hud_x && x != hud_x && hud_covers(background, x)) return;
+    // At a side, a map 256 across starts again: what the HUD moved away
+    // from the column it repeats is not shown again.
+    if (q == hud_x && (x < 0 || x >= kWidth) && (bg_control & (1u << 14)) == 0u &&
+        hud_covers(background, x & (kWidth - 1)))
+      return;
     hx = q != hud_x ? q : x;
   }
+  // At a side, one fixed to the screen only where the HUD moved it there.
+  if ((x < 0 || x >= kWidth) && hx == x && fixed_to_screen(background)) return;
   const uint x_in = (uint(hx) + scroll_x(background)) & 0x1FFu;
   uint entry_at = map + ((x_in & 0xF8u) >> 2);
   if (x_in >= 256u && (bg_control & (1u << 14)) != 0u) entry_at += 0x800u;
@@ -577,8 +592,9 @@ void draw_layer(uint n) {
   }
 }
 
-// At a side: of side_backgrounds(), the one nearest the top with a pixel at
-// the screen's edge on this line, on this side; -1 for none.
+// At a side: of side_backgrounds() but those fixed to the screen, the one
+// nearest the top with a pixel at the screen's edge on this line, on this
+// side; -1 for none.
 int side_base() {
   const uint candidates = side_backgrounds();
   const int keep = x;
@@ -588,7 +604,7 @@ int side_base() {
   for (uint n = 0u; n < 4u; ++n) {
     // Of equal priority, the smaller number is nearer the top.
     const uint priority = background_control(n) & 3u;
-    if ((candidates & (1u << n)) == 0u || priority >= found_priority) continue;
+    if ((candidates & (1u << n)) == 0u || priority >= found_priority || fixed_to_screen(n)) continue;
     top = Dot(0u, 4, 5u, false);
     below = top;
     x = keep < 0 ? 0 : kWidth - 1;
@@ -650,14 +666,6 @@ void main() {
     shown1 = shown1 && (base == 1 || hud_moved_here(1u));
     shown2 = shown2 && (base == 2 || hud_moved_here(2u));
     shown3 = shown3 && (base == 3 || hud_moved_here(3u));
-    // Mirrored at the edge: one through a matrix that does not repeat, and
-    // a tiled one 512 across that is not scrolled across (what is past the
-    // screen in its map is not shown, so need not be a picture).
-    const bool tiled = base < 2 || mode == 0u || (base == 2 && (mode == 1u || mode == 3u));
-    const uint bg_control = base >= 0 ? background_control(uint(base)) : 0u;
-    if ((base >= 2 && !tiled && (bg_control & (1u << 13)) == 0u) ||
-        (base >= 0 && tiled && (bg_control & (1u << 14)) != 0u && (scroll_x(uint(base)) & 0x1FFu) == 0u))
-      x = x < 0 ? -1 - x : 2 * kWidth - 1 - x;
   }
   if (mode == 6u) {
     if (shown2) draw_large(2u);

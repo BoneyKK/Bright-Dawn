@@ -549,6 +549,21 @@ Display::Shown Display::shown_capture(const DisplayEngine& engine, const std::ve
 void Display::put_in(const DisplayEngine& engine, const Shown& shown, const std::vector<std::uint32_t>& colours,
                      std::vector<std::uint32_t>& marked, CaptureLines& lines) const {
   const Kept& kept = *shown.kept;
+  // Widescreen: a kept capture is wider than its bank (its sides). Where a
+  // bitmap that shows it and does not repeat ends on the screen, it goes on
+  // with the capture's sides, as at the screen's sides (make_sides), where
+  // nothing is drawn over it: the backdrop, or the 3D layer (drawn over it
+  // where it has a pixel).
+  const std::vector<std::uint8_t>& layers = engine.layers();
+  const bool wide = engine.sides() && layers.size() == static_cast<std::size_t>(kWidth) * kHeight;
+  const bool layer_3d = (engine.control() & (1u << 3)) != 0;
+  const auto past_edge = [&](const DisplayEngine::BitmapLine& b, int row, int x, const Kept& k, std::uint8_t layer) {
+    if (b.repeated || !(layer == 5 || (layer == 0 && layer_3d))) return false;
+    const int bx = (b.x0 + b.pa * x) >> 8, by = (b.y0 + b.pc * x) >> 8;
+    if (by < 0 || by >= b.height || bx < -DisplayEngine::kSideColumns || bx >= kWidth + DisplayEngine::kSideColumns)
+      return false;
+    return k.pixels[static_cast<std::size_t>(((row + by) & 255) * 256 + std::clamp(bx, 0, kWidth - 1))] != kNotCaptured;
+  };
   for (int line = 0; line < kHeight; ++line) {
     CaptureLines::Line& l = lines.lines[static_cast<std::size_t>(line)];
     l = CaptureLines::Line{};
@@ -567,7 +582,12 @@ void Display::put_in(const DisplayEngine& engine, const Shown& shown, const std:
     l = {true, b.repeated, b.x0, b.y0, b.pa, b.pb, b.pc, b.pd, static_cast<std::uint16_t>(row), b.height};
     for (int x = 0; x < kWidth; ++x) {
       const int at = bank_pixel(b, row, x);
-      if (at < 0 || kept.pixels[static_cast<std::size_t>(at)] == kNotCaptured) continue;
+      if (at < 0) {
+        if (wide && past_edge(b, row, x, kept, layers[first + static_cast<std::size_t>(x)]))
+          marked[first + static_cast<std::size_t>(x)] |= DisplayEngine::kCapturedBelow;
+        continue;
+      }
+      if (kept.pixels[static_cast<std::size_t>(at)] == kNotCaptured) continue;
       if ((colours[first + static_cast<std::size_t>(x)] & kColour) == kept.pixels[static_cast<std::size_t>(at)])
         marked[first + static_cast<std::size_t>(x)] |= DisplayEngine::kCapturedBelow;
     }

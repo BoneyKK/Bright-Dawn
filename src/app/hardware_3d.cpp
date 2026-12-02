@@ -593,6 +593,7 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
   into->number = 0;
   ComposeUniforms uniforms{};
   uniforms.options[0] = 1;
+  uniforms.options[1] = modern_effects() ? 1.0f : 0.0f;
   uniforms.capture[0] = std::min(recipe.source, 2u) | (recipe.only_3d ? 4u : 0u);
   uniforms.capture[1] = recipe.weight_first | recipe.weight_second << 8;
   uniforms.capture[2] = recipe.width | recipe.height << 16;
@@ -627,6 +628,7 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
     return nullptr;
   }
   ComposeUniforms uniforms{};
+  uniforms.options[1] = modern_effects() ? 1.0f : 0.0f;
   if (put != nullptr && lines != nullptr) {
     uniforms.put_info[0] = 1;
     put_lines(*lines);

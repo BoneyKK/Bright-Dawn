@@ -260,6 +260,13 @@ void DisplayEngine::draw_line(int line) {
   for (auto& lines : bitmap_lines_) lines[static_cast<std::size_t>(line)].on = false;
   draw_layers(line, false);
   for (std::size_t x = 0; x < static_cast<std::size_t>(kWidth); ++x) mixed_[x] = top_[x].colour;
+  if (sides_ && line >= 0 && line < kHeight) {
+    layers_.resize(static_cast<std::size_t>(kWidth) * kHeight, 5);
+    for (std::size_t x = 0; x < static_cast<std::size_t>(kWidth); ++x)
+      layers_[static_cast<std::size_t>(line) * kWidth + x] = top_[x].layer;
+  } else if (!sides_ && !layers_.empty()) {
+    layers_.clear();
+  }
 
   u32* shown_line = &screen_[static_cast<std::size_t>(line) * kWidth];
   switch ((control_ >> kDisplayModeShift) & 3) {
@@ -573,18 +580,14 @@ std::uint32_t DisplayEngine::for_hardware(std::uint32_t pixel, bool marks) {
   return r | g << 8 | b << 16 | (pixel >> 24) << 24;
 }
 
-int DisplayEngine::mirrored(int x) { return x < 0 ? -1 - x : x >= kWidth ? 2 * kWidth - 1 - x : x; }
-
-void DisplayEngine::matrix_start(unsigned n, bool mirror, std::int32_t& at_x, std::int32_t& at_y, std::int32_t& step_x,
+void DisplayEngine::matrix_start(unsigned n, std::int32_t& at_x, std::int32_t& at_y, std::int32_t& step_x,
                                  std::int32_t& step_y) const {
-  // From column origin_ on (mirrored: from its mirror image, backwards),
-  // one step before the first, as the loops step first.
-  mirror = mirror && origin_ != 0;
-  const int first = mirror ? mirrored(origin_) : origin_, step = mirror ? -1 : 1;
-  step_x = pa_[n] * step;
-  step_y = pc_[n] * step;
-  at_x = line_x_[n] + pa_[n] * first - step_x;
-  at_y = line_y_[n] + pc_[n] * first - step_y;
+  // From column origin_ on (at a side, past the screen's edge), one step
+  // before the first, as the loops step first.
+  step_x = pa_[n];
+  step_y = pc_[n];
+  at_x = line_x_[n] + pa_[n] * origin_ - step_x;
+  at_y = line_y_[n] + pc_[n] * origin_ - step_y;
 }
 
 bool DisplayEngine::streamed_source(unsigned n) {
@@ -723,11 +726,12 @@ void DisplayEngine::draw_tiles_moved(unsigned background, int line) {
     int from = hud_->source_x(background, line, x);
     if (from == HudPlan::kEmpty) continue;
     if (from == x && origin_ != 0) {
-      const int at = (bg_control & (1u << 14)) != 0         ? x
-                     : (scroll_x_[background] & 0x1FF) == 0 ? (origin_ < 0 ? 0 : kWidth - 1)
-                                                            : mirrored(x);
-      if (hud_->covers(background, line, at)) continue;
-      from = at;
+      // As draw_tiles() at a side: none for a background fixed to the
+      // screen; else its map goes on, and what the HUD moved away from the
+      // column it repeats is not shown again.
+      const bool wide_map = (bg_control & (1u << 14)) != 0;
+      if (!wide_map && (scroll_x_[background] & 0x1FF) == 0) continue;
+      if (!wide_map && hud_->covers(background, line, x & (kWidth - 1))) continue;
     }
     if (tile_pixel(background, line, from, colour)) place(background, i, colour);
   }
@@ -740,22 +744,14 @@ void DisplayEngine::draw_tiles(unsigned background, int line) {
     return;
   }
   if (origin_ != 0) {
-    // A side. A background 512 across goes on as its map does. One 256
-    // across, the screen's width, has nothing past the edge but itself
-    // again (or what the game puts there next): not scrolled across, it is
-    // taken to be fixed to the screen (a text box) and goes on as its pixel
-    // at the edge; else as its pixels at the edge, mirrored.
+    // A side: the background's own map goes on past the screen's edge, as
+    // the DS would show it on a wider screen (a map 256 across starts
+    // again). One 256 across that is not scrolled across is taken to be
+    // fixed to the screen (a text box): it has nothing past its edge.
+    if ((bg_control & (1u << 14)) == 0 && (scroll_x_[background] & 0x1FF) == 0) return;
     u32 colour = 0;
-    if ((bg_control & (1u << 14)) != 0) {
-      for (int i = 0; i < columns_; ++i)
-        if (tile_pixel(background, line, origin_ + i, colour)) place(background, i, colour);
-    } else if ((scroll_x_[background] & 0x1FF) == 0) {
-      if (!tile_pixel(background, line, origin_ < 0 ? 0 : kWidth - 1, colour)) return;
-      for (int i = 0; i < columns_; ++i) place(background, i, colour);
-    } else {
-      for (int i = 0; i < columns_; ++i)
-        if (tile_pixel(background, line, mirrored(origin_ + i), colour)) place(background, i, colour);
-    }
+    for (int i = 0; i < columns_; ++i)
+      if (tile_pixel(background, line, origin_ + i, colour)) place(background, i, colour);
     return;
   }
   // The map of tile numbers and the tiles' pixels, each at a place the
@@ -826,7 +822,7 @@ void DisplayEngine::draw_matrix_tiles(unsigned background, int line) {
   // Square, 128 to 1024 pixels; a map entry is a byte, a tile 256 colours.
   const int size = 128 << ((bg_control >> 14) & 3);
   i32 at_x, at_y, step_x, step_y;
-  matrix_start(n, (bg_control & (1u << 13)) != 0 && size == kWidth, at_x, at_y, step_x, step_y);
+  matrix_start(n, at_x, at_y, step_x, step_y);
   for (int i = 0; i < columns_; ++i) {
     int x = (at_x += step_x) >> 8;
     int y = (at_y += step_y) >> 8;
@@ -847,13 +843,13 @@ void DisplayEngine::draw_extended(unsigned background, int line) {
   const unsigned n = background - 2;
   const u32 bg_control = background_control_[background];
   const bool repeated = (bg_control & (1u << 13)) != 0;
-  // At a side, one that repeats as wide as the screen is mirrored there.
   const bool bitmap = (bg_control & (1u << 7)) != 0;
   const int across = bitmap ? kBitmapSizes[(bg_control >> 14) & 3][0] : 128 << ((bg_control >> 14) & 3);
-  // At a side, one filled from a wider picture shows it (streamed_source).
+  // At a side, one filled from a wider picture shows it (streamed_source);
+  // any other goes on through its matrix, repeated or not.
   const bool streamed = origin_ != 0 && !bitmap && repeated && across == kWidth && streamed_source(n);
   i32 at_x, at_y, step_x, step_y;
-  matrix_start(n, repeated && across == kWidth && !streamed, at_x, at_y, step_x, step_y);
+  matrix_start(n, at_x, at_y, step_x, step_y);
   // Where on the background pixel `i` of the line is; false if nowhere.
   const auto next = [&](int size_x, int size_y, int& x, int& y) {
     x = (at_x += step_x) >> 8;
@@ -935,7 +931,7 @@ void DisplayEngine::draw_large(unsigned background, int line) {
   const int size_x = ((bg_control >> 14) & 3) != 0 ? 1024 : 512;
   const int size_y = ((bg_control >> 14) & 3) != 0 ? 512 : 1024;
   i32 at_x, at_y, step_x, step_y;
-  matrix_start(n, false, at_x, at_y, step_x, step_y);
+  matrix_start(n, at_x, at_y, step_x, step_y);
   for (int i = 0; i < columns_; ++i) {
     int x = (at_x += step_x) >> 8;
     int y = (at_y += step_y) >> 8;
