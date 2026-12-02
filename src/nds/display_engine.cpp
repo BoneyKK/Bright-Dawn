@@ -872,9 +872,27 @@ void DisplayEngine::draw_extended(unsigned background, int line) {
       bitmap_lines_[n][static_cast<std::size_t>(line)] = {
           true,     repeated, data,     line_x_[n], line_y_[n], pa_[n], pb_[n], pc_[n], pd_[n],
           static_cast<std::uint16_t>(size_x), static_cast<std::uint16_t>(size_y)};
+    // Past its sides, a capture's own sides (set_capture_sides).
+    const CaptureSides& wide = capture_sides_[n];
+    const bool goes_on = sides_ && direct && !repeated && size_x == kWidth && wide.pixels != nullptr &&
+                         wide.data == data && wide.pixels->size() == static_cast<std::size_t>(256) * 2 * kSideColumns;
     for (int i = 0; i < columns_; ++i) {
       int x, y;
-      if (!next(size_x, size_y, x, y)) continue;
+      if (!next(size_x, size_y, x, y)) {
+        if (!goes_on) continue;
+        // The column of the capture's sides, and its row.
+        int column = -1, row = 0;
+        const int at = wide.by_screen ? origin_ + i : x;
+        if (wide.by_screen || (y >= 0 && y < size_y)) {
+          if (at < 0 && at >= -kSideColumns) column = at + kSideColumns;
+          else if (at >= kWidth && at < kWidth + kSideColumns) column = kSideColumns + at - kWidth;
+          row = (wide.row + (wide.by_screen ? line : y)) & 255;
+        }
+        if (column < 0) continue;
+        const u32 pixel = (*wide.pixels)[static_cast<std::size_t>(row * 2 * kSideColumns + column)];
+        if (pixel != kNotCaptured) place(background, i, pixel);
+        continue;
+      }
       if (direct) {
         // The top bit says whether there is a pixel.
         const u32 pixel = read(data + static_cast<u32>(y * size_x + x) * 2, 2);

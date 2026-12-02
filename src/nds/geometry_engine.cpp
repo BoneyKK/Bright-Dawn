@@ -1126,14 +1126,19 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // thirds of one wider than 4/3 (1366 at 4x for 1365 1/3), and a side cut
   // at 4/3 lands in sixteenths of a DS pixel rounded down, which at 4x is
   // the last column's middle, so that column was left empty.
-  const bool cut = polygon.flat ? cut_to_view(corner, size, false)
-                                : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
+  // A flat polygon without a texture is a shape drawn over the scene (the
+  // rays of light at a battle's start), not a part of a HUD or menu, which
+  // are textured: it too goes as far as the wide picture shows, so the
+  // effect is not cut off at the DS's 4:3 edges.
+  const bool shape = polygon.flat && ((polygon.texture >> 26) & 7) == 0;
+  const bool cut = polygon.flat && !shape ? cut_to_view(corner, size, false)
+                                          : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
   if (polygon.flat && size >= 3) widen_across(corner, size);
   // For the widescreen HUD: a flat polygon the DS's view cuts, as far as the
   // wide picture goes too, unless that is the same.
   Vertex beyond[10];
   std::size_t beyond_size = 0;
-  if (wide_hud_ && polygon.flat && cut) {
+  if (wide_hud_ && polygon.flat && !shape && cut) {
     std::copy(corners, corners + count, beyond);
     beyond_size = count;
     cut_to_view(beyond, beyond_size, true);

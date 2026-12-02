@@ -142,6 +142,12 @@ class Display {
   // picture: the main engine's in a frame with a display capture, and both
   // while a capture of the graphics hardware may be on a screen.
   void set_hardware_2d(bool on) { hardware_2d_wanted_ = on; }
+  // The modern versions of the effects (above 1x or in widescreen; see
+  // docs/DEVELOPMENT.md): a kept capture that a picture still shows is
+  // kept though its bank is written over, and a capture's sides are kept
+  // for the background that shows it to go on past its edges
+  // (DisplayEngine::set_capture_sides). Off: as before.
+  void set_modern_effects(bool on) { modern_ = on; }
   // For checks: the processor draws the pictures the graphics hardware
   // draws too.
   void set_check_2d(bool on) { check_2d_ = on; }
@@ -245,8 +251,12 @@ class Display {
   struct Kept {
     std::uint64_t number = 0;  // 0 while it is made.
     unsigned bank = 0;         // 0 to 3: A to D.
-    bool in_memory = false;    // In its bank as the frame began (in_video_memory()).
+    bool in_memory = false;    // In its bank as the frame began (in_video_memory()), or shown (modern).
     std::vector<std::uint32_t> pixels;
+    // Widescreen, modern: its sides as the processor's picture had them
+    // (256 rows, as its bank's, of DisplayEngine::kSideColumns left then
+    // right; kNotCaptured where none), blended as the capture blends.
+    std::vector<std::uint32_t> sides;
   };
 
   // A kept capture that a picture shows: as it is in its bank (`background`
@@ -269,6 +279,13 @@ class Display {
   // shows on `line` as a bitmap 256 pixels across, or -1.
   int bitmap_row(const DisplayEngine& engine, int background, int line, unsigned bank) const;
   int bitmap_row(const DisplayEngine::BitmapLine& b, unsigned bank) const;
+  // Modern, in widescreen: which background of the main engine is to go on
+  // past its sides with the sides of the capture `shown` (put in this
+  // frame) in the next frame (capture_sides_for_).
+  void plan_capture_sides(const Shown& shown);
+  // The sides of this line of the capture made by the graphics hardware
+  // (Kept::sides), as capture_line() makes its middle.
+  void capture_sides(unsigned line, std::uint32_t write_at, std::uint32_t read_at, unsigned source, bool only_3d);
 
   // Whether what `kept` put in its bank is still there.
   bool in_video_memory(const Kept& kept) const;
@@ -295,6 +312,19 @@ class Display {
   bool hardware_capture_ = false;
   std::size_t kept_at_ = 0;
   std::array<Kept, 3> kept_;
+  bool modern_ = false;
+  // For each of backgrounds 2 and 3: the kept capture whose sides it goes on
+  // with (its number, 0 for none), as DisplayEngine::CaptureSides; whether
+  // it does in this frame.
+  struct SidesFor {
+    std::uint64_t number = 0;
+    std::uint32_t data = 0;
+    int row = 0;
+    bool by_screen = false;
+    bool applied = false;
+  };
+  std::array<SidesFor, 2> capture_sides_for_{};
+  std::uint64_t last_put_ = 0;  // The kept capture the last capture took in (put_in()), or 0.
   bool capture_shown_ = false;  // A screen showed one in the last frame.
   CaptureRecipe recipe_, frame_recipe_;
   std::vector<std::uint32_t> capture_source_;

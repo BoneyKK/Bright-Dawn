@@ -675,12 +675,14 @@ TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
     for (unsigned i = 0; i < frame.polygons[p].size; ++i) most = std::max(most, frame.vertices[frame.polygons[p].first + i].x);
     return most;
   };
-  // Without perspective (the matrices as they start): cut at the DS's edge
-  // in both frames.
+  // Without perspective (the matrices as they start), textured (a HUD or
+  // menu): cut at the DS's edge in both frames.
+  f.send(GeometryEngine::kTextureParameters, {1u << 26});
   f.begin(GeometryEngine::kTriangles, kBoth);
   f.v(0, 0);
   f.v(2 * W, 0);
   f.v(0, W);
+  f.send(GeometryEngine::kTextureParameters, {0});
   // With perspective (w = -z, here W): the DS's frame is cut at x = w, the
   // wide one past the wide picture's 4/3 w, at 3/2 w (kWideBoxTimes /
   // kWideBoxOver).
@@ -719,6 +721,37 @@ TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
   CHECK(wide.polygons[1].first == wide.polygons[0].first + wide.polygons[0].size && !wide.polygons[1].strip_order);
   // The game's frame and counts are the DS's alone.
   CHECK(f.g.statistics().polygons_out_of_view == 1);
+}
+
+TEST(polygons_a_flat_shape_without_a_texture_reaches_the_wide_sides) {
+  // A shape over the scene (the rays of light at a battle's start: flat,
+  // no texture) that reaches past the DS's screen goes as far as the wide
+  // picture shows, as a polygon with perspective does; a textured one (a
+  // HUD's) stops at the DS's edge. The DS's own frame is cut as before.
+  Fixture f;
+  f.g.set_wide(true);
+  f.send(GeometryEngine::kViewport, {kWholeScreen});
+  const auto right_most = [](const GeometryEngine::Frame& frame, std::size_t p) {
+    int most = -1000;
+    for (unsigned i = 0; i < frame.polygons[p].size; ++i) most = std::max(most, frame.vertices[frame.polygons[p].first + i].x);
+    return most;
+  };
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(0, 0);
+  f.v(2 * W, 0);
+  f.v(0, W);
+  f.send(GeometryEngine::kTextureParameters, {7u << 26});
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(0, 0);
+  f.v(2 * W, 0);
+  f.v(0, W);
+  f.swap();
+  const GeometryEngine::Frame& ds = f.g.finished();
+  const GeometryEngine::Frame& wide = f.g.wide_finished();
+  REQUIRE(ds.polygons.size() == 2 && wide.polygons.size() == 2);
+  CHECK(right_most(ds, 0) == 256 && right_most(ds, 1) == 256);
+  CHECK(right_most(wide, 0) == 320);
+  CHECK(right_most(wide, 1) == 256);
 }
 
 TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {

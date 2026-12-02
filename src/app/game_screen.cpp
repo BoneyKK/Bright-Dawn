@@ -411,6 +411,8 @@ bool GameScreen::frame() {
   console_->polygon_renderer().set_fine_positions(app_.settings.toggle(key::kFineCoordinates) && scale_3d() > 1);
   // The HUD moves by a side's width, in whole DS pixels.
   console_->display().set_wide_hud(wide_hud_ ? Hardware3D::side_shift(scale_3d()) : 0);
+  // The modern versions of the effects, as Hardware3D::modern_effects().
+  console_->display().set_modern_effects(scale_3d() > 1 || wide_);
   const bool capture_last = app_.options.frames != 0 && frames_run_ == app_.options.frames && !app_.options.capture.empty();
   const bool capture_now = capture_last || (app_.options.capture_every != 0 && !app_.options.capture.empty() &&
                                             frames_run_ >= app_.options.capture_from && frames_run_ % app_.options.capture_every == 0);

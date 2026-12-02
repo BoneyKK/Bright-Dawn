@@ -185,6 +185,23 @@ class DisplayEngine {
   // drawn further across by entry, areas of backgrounds moved, on the
   // screen and at the sides. Null draws as without it.
   void set_hud(const HudPlan* plan) { hud_ = plan; }
+  // Widescreen: a bitmap of background 2 or 3 (`background`) that shows a
+  // display capture, where it does not repeat, goes on past its 256
+  // columns with the capture's own sides: `pixels` (256 rows of
+  // kSideColumns left then kSideColumns right, six bits a part,
+  // kNotCaptured where there are none), where the bitmap starts at `data`.
+  // Its row `row` on the bitmap's first row; or, `by_screen` (the bitmap
+  // shows the capture as the screen had it), on the screen's first line,
+  // at the screen's sides only. Null pixels: none. Without the sides,
+  // nothing.
+  struct CaptureSides {
+    std::uint32_t data = 0;
+    int row = 0;
+    bool by_screen = false;
+    const std::vector<std::uint32_t>* pixels = nullptr;
+  };
+  static constexpr std::uint32_t kNotCaptured = 0xFFFFFFFF;
+  void set_capture_sides(unsigned background, const CaptureSides& sides) { capture_sides_[background & 1] = sides; }
   // Whether background `layer` (tiled) has a pixel in x0..x1, y0..y1 of the
   // screen (not including x1 and y1), with the registers as they are now.
   bool has_pixels(unsigned layer, int x0, int y0, int x1, int y1);
@@ -299,6 +316,7 @@ class DisplayEngine {
   // (into top_ and the rest from their start).
   int origin_ = 0, columns_ = kWidth;
   const HudPlan* hud_ = nullptr;
+  std::array<CaptureSides, 2> capture_sides_{};  // Of backgrounds 2 and 3.
   // draw_tiles() where the HUD moves an area of the background on the line.
   void draw_tiles_moved(unsigned background, int line);
   bool sides_ = false;

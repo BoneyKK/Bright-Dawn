@@ -303,9 +303,15 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
     if (scene.a >= 0.5 / 63.0) {
       const uint weight_top = (mark >> 2) & 31u;
       const uint weight_3d = ((bytes.r >> 1) & 1u) << 4 | (bytes.g & 3u) << 2 | (bytes.b & 3u);
-      const uvec3 under = uvec3(scene.rgb / scene.a * 255.0 + 0.5) >> 2u;
-      const uvec3 mixed = min((six * weight_top + under * weight_3d) / 16u, uvec3(63u));
-      c = vec3(mixed << 2u | mixed >> 4u) / 255.0;
+      if (modern()) {
+        // The layer on top as it is here (a kept capture put in at its
+        // resolution, above), not its DS pixel.
+        c = min((below * float(weight_top) + scene.rgb / scene.a * float(weight_3d)) / 16.0, vec3(1.0));
+      } else {
+        const uvec3 under = uvec3(scene.rgb / scene.a * 255.0 + 0.5) >> 2u;
+        const uvec3 mixed = min((six * weight_top + under * weight_3d) / 16u, uvec3(63u));
+        c = vec3(mixed << 2u | mixed >> 4u) / 255.0;
+      }
     }
     return lit ? brightened(c, uint(u_brightness.x + 0.5) + 1u, u_brightness.y) : c;
   }

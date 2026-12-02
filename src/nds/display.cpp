@@ -102,9 +102,26 @@ void Display::line_begins(unsigned line) {
     const bool from_main_memory = ((capture_control_ >> 29) & 3) != 0 && (capture_control_ & kCaptureFromMainMemory) != 0;
     // The captures kept that are still in video memory as the frame begins
     // (this frame's capture can write over one while a screen shows it).
-    for (Kept& kept : kept_) kept.in_memory = kept.number != 0 && in_video_memory(kept);
+    // Modern: one the last frame's capture took in (put_in()) counts while
+    // a picture shows it, though its bank is written over (the game can
+    // keep it elsewhere: a picture frozen as the next fades in).
+    for (Kept& kept : kept_)
+      kept.in_memory = kept.number != 0 && ((modern_ && kept.number == last_put_) || in_video_memory(kept));
     hardware_capture_ = hardware_3d_ && capture && !from_main_memory;
     if (hardware_capture_) start_hardware_capture();
+    // Modern, in widescreen: a bitmap that showed a kept capture in the last
+    // frame goes on with its sides, if it is still kept.
+    for (unsigned n = 0; n < 2; ++n) {
+      DisplayEngine::CaptureSides sides;
+      SidesFor& f = capture_sides_for_[n];
+      f.applied = false;
+      for (const Kept& kept : kept_)
+        if (modern_ && f.number != 0 && kept.number == f.number && !kept.sides.empty()) {
+          sides = {f.data, f.row, f.by_screen, &kept.sides};
+          f.applied = true;
+        }
+      main_.set_capture_sides(n + 2, sides);
+    }
     if (capture) frame_log::state().counts.capture_made = true;
     scene_this_frame_ = hardware_3d_;
     if (hardware_wanted_ && swaps != 0) {
@@ -307,6 +324,8 @@ void Display::start_hardware_capture() {
   kept.number = 0;
   kept.bank = into;
   kept.pixels.assign(0x10000, kNotCaptured);
+  if (modern_ && main_.sides()) kept.sides.assign(static_cast<std::size_t>(256) * 2 * DisplayEngine::kSideColumns, kNotCaptured);
+  else kept.sides.clear();
   capture_source_.assign(static_cast<std::size_t>(kWidth) * kHeight, 0);
 }
 
@@ -377,12 +396,51 @@ void Display::capture_line(unsigned line) {
         kept_[kept_at_].pixels[place / 2] = six_bits_each(pixel);
       }
     }
+    if (hardware_capture_ && width == static_cast<unsigned>(kWidth)) capture_sides(line, write_at, read_at, source, only_3d);
   }
   if (line + 1 == height) {
     capturing_ = false;
     capture_control_ &= ~kCaptureOn;
     ++statistics_.captures;
     if (hardware_capture_) kept_[kept_at_].number = statistics_.frames + 1;
+  }
+}
+
+void Display::capture_sides(unsigned line, u32 write_at, u32 read_at, unsigned source, bool only_3d) {
+  Kept& kept = kept_[kept_at_];
+  constexpr std::size_t kAcross = 2 * DisplayEngine::kSideColumns;
+  const std::vector<std::uint32_t>& mixed = main_.side_mixed();
+  if (kept.sides.empty() || line >= static_cast<unsigned>(kHeight) || mixed.size() != kHeight * kAcross) return;
+  // The second source's sides: those of the kept capture it reads.
+  const Kept* read = nullptr;
+  if (source != 0)
+    for (const Kept& k : kept_)
+      if (recipe_.second_capture != 0 && k.number == recipe_.second_capture && !k.sides.empty()) read = &k;
+  const u32 weight_first = std::min<u32>(capture_control_ & 0x1F, 16);
+  const u32 weight_second = std::min<u32>((capture_control_ >> 8) & 0x1F, 16);
+  const std::size_t into = static_cast<std::size_t>((write_at / 512) & 255) * kAcross;
+  const std::size_t from = static_cast<std::size_t>((read_at / 512) & 255) * kAcross;
+  for (std::size_t c = 0; c < kAcross; ++c) {
+    // The first: the main engine's sides (the processor has no 3D there:
+    // the graphics hardware's capture has it, and is what is seen).
+    const u32 a = only_3d ? kNotCaptured : five_bits_each(mixed[line * kAcross + c] & 0x3FFFF);
+    const u32 second = read != nullptr ? read->sides[from + c] : kNotCaptured;
+    const u32 b = second == kNotCaptured ? kNotCaptured : five_bits_each(second);
+    u32 pixel;
+    if (source == 0) {
+      pixel = a;
+    } else if (source == 1) {
+      pixel = b;
+    } else if (a == kNotCaptured) {
+      pixel = kNotCaptured;
+    } else {
+      const u32 bb = b == kNotCaptured ? 0 : b;
+      pixel = 0x8000;
+      for (unsigned shift = 0; shift < 15; shift += 5)
+        pixel |= std::min<u32>((((a >> shift) & 0x1F) * weight_first + ((bb >> shift) & 0x1F) * weight_second) / 16, 31)
+                 << shift;
+    }
+    kept.sides[into + c] = pixel == kNotCaptured ? kNotCaptured : six_bits_each(pixel);
   }
 }
 
@@ -421,6 +479,8 @@ void Display::vertical_blank() {
     }
     capture_sides_.clear();
     if (main_.sides() && !main_.side_mixed().empty()) make_sides(main_.side_mixed(), shown, capture_sides_);
+    plan_capture_sides(shown);
+    last_put_ = recipe_.put_capture;
     std::swap(frame_recipe_, recipe_);
   }
   ScreenFill& main_fill = frame_fills_[main_on_top ? 0 : 1];
@@ -498,6 +558,16 @@ int bank_pixel(const DisplayEngine::BitmapLine& b, int row, int x) {
   return ((row + by) & 255) * 256 + bx;
 }
 
+// How many rows of a bitmap `height` high, from row `row` of its bank, the
+// capture `pixels` wrote (its first column; `none` where it did not), up to
+// the first it did not: past them, a bitmap that does not repeat shows nothing (that part of the
+// bank is the game's, not the capture's), at the screen's sides too.
+std::uint16_t captured_rows(const std::vector<std::uint32_t>& pixels, int row, std::uint16_t height, std::uint32_t none) {
+  std::uint16_t rows = 0;
+  while (rows < height && pixels[static_cast<std::size_t>(((row + rows) & 255) * 256)] != none) ++rows;
+  return rows;
+}
+
 }  // namespace
 
 Display::Shown Display::shown_capture(const DisplayEngine& engine, const std::vector<std::uint32_t>& colours,
@@ -558,7 +628,7 @@ void Display::put_in(const DisplayEngine& engine, const Shown& shown, const std:
   const bool wide = engine.sides() && layers.size() == static_cast<std::size_t>(kWidth) * kHeight;
   const bool layer_3d = (engine.control() & (1u << 3)) != 0;
   const auto past_edge = [&](const DisplayEngine::BitmapLine& b, int row, int x, const Kept& k, std::uint8_t layer) {
-    if (b.repeated || !(layer == 5 || (layer == 0 && layer_3d))) return false;
+    if (b.repeated || !(layer == 5 || (layer == 0 && layer_3d) || layer == shown.background)) return false;
     const int bx = (b.x0 + b.pa * x) >> 8, by = (b.y0 + b.pc * x) >> 8;
     if (by < 0 || by >= b.height || bx < -DisplayEngine::kSideColumns || bx >= kWidth + DisplayEngine::kSideColumns)
       return false;
@@ -579,7 +649,8 @@ void Display::put_in(const DisplayEngine& engine, const Shown& shown, const std:
     const int row = bitmap_row(engine, shown.background, line, kept.bank);
     if (row < 0) continue;
     const DisplayEngine::BitmapLine& b = engine.bitmap_line(static_cast<unsigned>(shown.background), line);
-    l = {true, b.repeated, b.x0, b.y0, b.pa, b.pb, b.pc, b.pd, static_cast<std::uint16_t>(row), b.height};
+    l = {true,  b.repeated, b.x0, b.y0, b.pa, b.pb, b.pc, b.pd, static_cast<std::uint16_t>(row),
+         b.repeated ? b.height : captured_rows(kept.pixels, row, b.height, kNotCaptured)};
     for (int x = 0; x < kWidth; ++x) {
       const int at = bank_pixel(b, row, x);
       if (at < 0) {
@@ -594,10 +665,57 @@ void Display::put_in(const DisplayEngine& engine, const Shown& shown, const std:
   }
 }
 
+void Display::plan_capture_sides(const Shown& shown) {
+  for (SidesFor& f : capture_sides_for_) f = SidesFor{};
+  if (!modern_ || shown.kept == nullptr || shown.kept->sides.empty() || !main_.sides()) return;
+  const Kept& kept = *shown.kept;
+  // A bitmap of background `n` as most lines have it; null if none.
+  const auto bitmap = [&](unsigned n) -> const DisplayEngine::BitmapLine* {
+    for (int line = kHeight / 2; line < kHeight + kHeight / 2; line += 8) {
+      const DisplayEngine::BitmapLine& b = main_.bitmap_line(n, line % kHeight);
+      if (b.on && b.width == 256 && !b.repeated) return &b;
+    }
+    return nullptr;
+  };
+  if (shown.background >= 2) {
+    const DisplayEngine::BitmapLine* b = bitmap(static_cast<unsigned>(shown.background));
+    const int row = b != nullptr ? bitmap_row(*b, kept.bank) : -1;
+    if (row >= 0) capture_sides_for_[static_cast<std::size_t>(shown.background - 2)] = {kept.number, b->data, row, false};
+    return;
+  }
+  // As the screen had it (shown where its bank would be): through the
+  // bitmap on top where most of it is (a picture frozen as the next fades
+  // in), with its rows from the bank's first.
+  const std::vector<std::uint8_t>& layers = main_.layers();
+  if (layers.size() != capture_source_.size()) return;
+  std::size_t count[2] = {}, marked = 0;
+  for (std::size_t i = 0; i < capture_source_.size(); i += 7) {
+    if ((capture_source_[i] & DisplayEngine::kCapturedBelow) == 0) continue;
+    ++marked;
+    if (layers[i] == 2 || layers[i] == 3) ++count[layers[i] - 2];
+  }
+  for (unsigned n = 0; n < 2; ++n) {
+    const DisplayEngine::BitmapLine* b = bitmap(n + 2);
+    if (b != nullptr && count[n] * 2 > marked) capture_sides_for_[n] = {kept.number, b->data, 0, true};
+  }
+}
+
 void Display::make_sides(const std::vector<std::uint32_t>& from, const Shown& shown,
                          std::vector<std::uint32_t>& sides) const {
   sides = from;
-  if (shown.kept == nullptr || shown.background < 0) return;
+  if (shown.kept == nullptr) return;
+  const std::vector<std::uint8_t>& layers = main_.side_layers();
+  if (shown.background < 0) {
+    // Modern: a background that goes on with the capture's sides, as the
+    // screen had it (plan_capture_sides()).
+    for (unsigned n = 0; n < 2; ++n) {
+      const SidesFor& f = capture_sides_for_[n];
+      if (!f.applied || !f.by_screen || f.number != shown.kept->number) continue;
+      for (std::size_t i = 0; i < sides.size() && i < layers.size(); ++i)
+        if (layers[i] == n + 2) sides[i] |= DisplayEngine::kCapturedBelow;
+    }
+    return;
+  }
   // Where the background that shows it is on top; and where nothing is,
   // if it is a background that goes on at the sides (a bitmap that does
   // not repeat ends at the screen's edge, but the capture is wider).
@@ -606,7 +724,6 @@ void Display::make_sides(const std::vector<std::uint32_t>& from, const Shown& sh
   words[1] = u32{main_.background_control(0)} | u32{main_.background_control(1)} << 16;
   words[2] = u32{main_.background_control(2)} | u32{main_.background_control(3)} << 16;
   const bool under = shown.background >= 0 && (DisplayEngine::side_backgrounds(words) & (1u << shown.background)) != 0;
-  const std::vector<std::uint8_t>& layers = main_.side_layers();
   for (std::size_t i = 0; i < sides.size() && i < layers.size(); ++i)
     if (layers[i] == shown.background || (under && layers[i] == 5)) sides[i] |= DisplayEngine::kCapturedBelow;
 }
@@ -730,7 +847,8 @@ void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sid
         if (layers[i] == background || layers[i] == 5) (*sides)[i] |= DisplayEngine::kCapturedBelow;
     }
     fill.lines.lines[static_cast<std::size_t>(line)] = {true, b.repeated, b.x0, b.y0, b.pa, b.pb, b.pc, b.pd,
-                                                        static_cast<std::uint16_t>(row), b.height};
+                                                        static_cast<std::uint16_t>(row),
+                                                        b.repeated ? b.height : captured_rows(chosen->pixels, row, b.height, kNotCaptured)};
   }
   fill.lines.sides_only = true;
   fill.lines.blur = static_cast<std::uint8_t>(blur.radius);
