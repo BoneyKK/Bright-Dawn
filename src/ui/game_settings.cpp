@@ -108,7 +108,7 @@ std::vector<SettingDef> game_setting_definitions() {
                         "between two of the game's pictures, each model is drawn where it is at that time. The "
                         "game still runs at its own speed, and the top screen, the text and the menus stay as it "
                         "draws them. With vsync, a screen that refreshes fewer times a second shows as many as it "
-                        "refreshes. The 3D is shown one of the game's pictures (33 ms) later than with Original.",
+                        "refreshes. The 3D is shown about 25 ms later than with Original.",
                         {{"original", "Original"}, {"60", "60"}, {"90", "90"}, {"120", "120"}}, "original"));
   defs.push_back(toggle(key::kWidescreen, "Graphics", "Widescreen (3D)",
                         "With the graphics hardware, shows the 3D scene on the main screen a third wider (16:9). "

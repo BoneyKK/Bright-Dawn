@@ -518,14 +518,19 @@ recompilations): the game's matrices are blended, not its pictures.
   step is late (a picture is left out when less than one and a half times
   its cost is left), and with vsync at most as many as the screen
   refreshes.
-- *Delay.* The newest scene is reached at the end of the time between the
-  two scenes, so the 3D is shown one scene later than with *Original*:
-  DELAY_MEASURED.
+- *Delay.* A picture is drawn between the two newest scenes, so the 3D
+  is shown later than with *Original*: measured on the field at 120 (each
+  picture compared with *Original*'s), the 120's picture holds the scene
+  that *Original* shows 1.5 DS frames earlier, about 25 ms (at most one
+  of the game's scenes, 33 ms). The help text says so.
 
 What stays at the game's rate: the top screen (never blended, the same as
 *Original* at every setting); the bottom screen's 2D layers, its text, the
 HUD and menus; the parts of a capture that hold 2D; scroll positions and
-the affine matrices of backgrounds and sprites (not blended); the 3D of
+the affine matrices of backgrounds and sprites (not blended: the swirl at
+a battle's start is a background that turns a capture, and the game turns
+it every DS frame, so it steps at 60 a second, and its 3D in between at
+the chosen rate); the 3D of
 groups at a cut; the title screen; and the processor's 3D (the frame rate
 needs the graphics hardware). *Original* records nothing and draws
 nothing between: `frame_rate_original_leaves_the_game_s_pictures_as_they_were`
