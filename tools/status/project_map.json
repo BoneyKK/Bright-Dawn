@@ -2,7 +2,7 @@
   "title": "Bright Dawn project map",
   "artifact": "https://claude.ai/artifact/Gt9rSTaUus5uaPnmhWNwN8",
   "last_change": {
-    "what": "Launcher: the Play page now looks like the game's settings menu (save and ROM on parchment strips, Play, the gear beside the message bar), with the mouse, the keys or a controller; the check for a newer release runs once at each start without waiting, and a popup once per start shows the new version, the start of its notes, and Open the download page, Later or Skip this version (kept in the settings).",
+    "what": "Launcher: the Play page now looks like the game's settings menu, as its other pages do (the pages listed on the left, the save and ROM on parchment strips, the Play button), with the mouse, the keys or a controller; the check for a newer release runs once at each start without waiting, and a popup once per start shows the new version, the start of its notes, and Open the download page, Later or Skip this version (kept in the settings).",
     "date": "2026-12-03"
   },
   "statuses": {
@@ -410,7 +410,7 @@
     {
       "part": "ui, app",
       "status": "done",
-      "now": "The launcher looks like the game's settings menu on every page, all from your ROM: its first page is your save, your ROM and Play, with a gear to the other pages; mouse, keys or a controller. The setup before the first build is in the program's own look. Settings book, pause menu. Settings, Quality of life: Start skips the opening of a new game. Report a problem opens a filled-in bug form on GitHub. An Updates page says when a newer release is out on GitHub (asked once at each start, without waiting for it; the first page's message bar says so too, and a popup once per start shows the version and the start of its notes: Open the download page, Later, or Skip this version). A Debug page switches on the frame log (what each frame costs, part by part), pause and step by frame, a frame overlay, a capture hotkey, a performance report to paste to Claude, the known GPU issues' workarounds, and Dump assets: the game's 3D textures (PNG), its sampled sounds and its music, each sequence recorded as heard (Ogg Vorbis, by libvorbis), written to the user data folder's dumps folder as they are first used."
+      "now": "The launcher looks like the game's settings menu on every page, all from your ROM, with its pages listed on the left: the first, Play, is your save, your ROM and the Play button; mouse, keys or a controller. The setup before the first build is in the program's own look. Settings book, pause menu. Settings, Quality of life: Start skips the opening of a new game. Report a problem opens a filled-in bug form on GitHub. An Updates page says when a newer release is out on GitHub (asked once at each start, without waiting for it; the first page's message bar says so too, and a popup once per start shows the version and the start of its notes: Open the download page, Later, or Skip this version). A Debug page switches on the frame log (what each frame costs, part by part), pause and step by frame, a frame overlay, a capture hotkey, a performance report to paste to Claude, the known GPU issues' workarounds, and Dump assets: the game's 3D textures (PNG), its sampled sounds and its music, each sequence recorded as heard (Ogg Vorbis, by libvorbis), written to the user data folder's dumps folder as they are first used."
     },
     {
       "part": "platform, core",

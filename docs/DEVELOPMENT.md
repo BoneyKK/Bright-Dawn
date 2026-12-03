@@ -37,15 +37,16 @@ Start `bright-dawn` without anything else. The first time, and again after an
 update, it opens the setup, in the program's own look: choose your ROM (it is
 remembered), and build the game from it (next section), following the build's
 log. Then it opens its launcher, in a 4 by 3 window that is not resized: its
-first page, Play, shows what your save holds (name, level, time played,
-coins) and the ROM, each on a strip of parchment, and the Play button below
-them. The gear at the right of the message bar, a click on the bar, or Escape
-opens the other pages: the settings, building the game again, updates and
-where the log is. Every page is on the game's settings menu (its wooden
-board, title ribbon, parchment strips and message bar, the travel journal's
-parchment), and works with the mouse, the keys and a controller: the arrow
-keys or the pad go between Play, the message bar and the gear, starting on
-Play; Enter or the controller's bottom button chooses. The pictures and the game's font are read from your ROM; nothing
+pages are listed down the left of its wooden board: Play, Build (building
+the game again), Settings, Updates, Log (where the log is) and Debug. Play,
+the first, shows what your save holds (name, level, time played, coins) and
+the ROM, each on a strip of parchment, and the Play button below them;
+Escape, or a click on the message bar, opens the settings. Every page is on
+the game's settings menu (its wooden board, title ribbon, parchment strips
+and message bar, the travel journal's parchment), and works with the mouse,
+the keys and a controller: the arrow keys or the pad go between the list of
+pages, the page and the message bar, starting on Play; Enter or the
+controller's bottom button chooses. The pictures and the game's font are read from your ROM; nothing
 of the game comes with Bright Dawn. Started with a ROM, it plays it at once,
 built or not:
 

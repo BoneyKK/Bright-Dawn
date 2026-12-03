@@ -10,12 +10,12 @@
 // journal's parchment, and the game's font (app/menu_skin.h), on every page.
 // Its window is 4 by 3, as those pictures are, and is not resized.
 //
-// The launcher's pages:
+// The launcher's pages, listed down the board's left side on each of them:
 //   Play      the first page: the save (whose game, how far, how long
-//             played) on a strip of parchment, and the Play button; the
-//             gear, Escape, or a click on the message bar opens the other
-//             pages; when a newer version is out, a popup says so, once a
-//             start (ui::UpdateOffer);
+//             played) and the ROM on strips of parchment, and the Play
+//             button; Escape, or a click on the message bar, opens the
+//             settings; when a newer version is out, a popup says so, once
+//             a start (ui::UpdateOffer);
 //   Build     choose the ROM (remembered), and build the game library from
 //             it, its code translated to C++ and compiled for this computer,
 //             following the builder as it goes; what it needs and the
@@ -104,13 +104,13 @@ class Launcher {
   // In the game's look, as its settings menu: the title on its ribbon, the
   // page on the wooden board, and the message bar below it.
   void draw_dressed(LauncherChoice& choice, bool& done);
-  // The first page's board: the save, on a strip of parchment as the
+  // The first page: the save and the ROM, on strips of parchment as the
   // settings' lines are, and the Play button.
-  void draw_play_board(LauncherChoice& choice, bool& done, const ImRect& inside);
+  void draw_play_board(LauncherChoice& choice, bool& done);
   // The popup about a newer version (ui::UpdateOffer: once a start), and
   // the player's answer: its page, later, or skip this version.
   void draw_update_popup();
-  void draw_pages_dressed();
+  void draw_pages_dressed(LauncherChoice& choice, bool& done);
   // The first page in the program's own look.
   void draw_start(LauncherChoice& choice, bool& done);
   // A page on parchment, filling what is left of the current window.

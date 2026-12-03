@@ -35,52 +35,6 @@ const ImVec4 kBadOnPaper(0.66f, 0.12f, 0.06f, 1.0f);
 constexpr ImGuiWindowFlags kWholeWindow = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
-// Bright Dawn's own gear, the way to the settings: '#' is its edge, 'o' its
-// body, and the rest is left clear.
-constexpr int kGearSize = 15;
-constexpr const char* kGear[kGearSize] = {
-    "......###......",
-    "..##..#o#..##..",
-    ".#oo##ooo##oo#.",
-    ".#ooooooooooo#.",
-    "..#ooo###ooo#..",
-    "###oo#...#oo###",
-    "#ooo#.....#ooo#",
-    "#ooo#.....#ooo#",
-    "#ooo#.....#ooo#",
-    "###oo#...#oo###",
-    "..#ooo###ooo#..",
-    ".#ooooooooooo#.",
-    ".#oo##ooo##oo#.",
-    "..##..#o#..##..",
-    "......###......",
-};
-
-// The gear as a button centred on `centre`, each of its pixels `pixel`
-// across (cut to a whole number, so that it stays sharp). Yellow while
-// pointed at or chosen with the keys or a controller, as a choice in the
-// menus. True when clicked.
-bool gear_button(ImDrawList* list, ImVec2 centre, float pixel) {
-  pixel = std::max(1.0f, std::floor(pixel));
-  const float side = pixel * kGearSize;
-  const ImVec2 min(std::floor(centre.x - side / 2), std::floor(centre.y - side / 2));
-  ImGui::SetCursorScreenPos(min);
-  const bool clicked = ImGui::InvisibleButton("settings gear", ImVec2(side, side), ImGuiButtonFlags_EnableNav);
-  const bool hovered = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible);
-  if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-  const ImU32 edge = ImGui::GetColorU32(skin::kEdge);
-  const ImU32 body = ImGui::GetColorU32(hovered ? skin::kChosen : skin::kButton);
-  for (int y = 0; y < kGearSize; ++y)
-    for (int x = 0; x < kGearSize; ++x) {
-      const char c = kGear[y][x];
-      if (c != '#' && c != 'o') continue;
-      const ImVec2 at(min.x + pixel * static_cast<float>(x), min.y + pixel * static_cast<float>(y));
-      list->AddRectFilled(at, ImVec2(at.x + pixel, at.y + pixel), c == '#' ? edge : body);
-    }
-  return clicked;
-}
-
-
 }  // namespace
 
 Launcher::Launcher(App& app) : app_(app) {
@@ -410,11 +364,6 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
   ImGui::SetNextWindowPos(view->Pos);
   ImGui::SetNextWindowSize(view->Size);
   ImGui::Begin("Bright Dawn", nullptr, kWholeWindow);
-  if (page_ == Page::Play) {
-    draw_start(choice, done);
-    ImGui::End();
-    return;
-  }
   // The title on a panel of its own.
   ImGui::BeginChild("title", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
   ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.8f);
@@ -445,7 +394,7 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
   ImGui::SameLine();
   ImGui::BeginChild("page", ImVec2(0, 0), page_ == Page::Settings ? ImGuiChildFlags_None : ImGuiChildFlags_Borders);
   switch (page_) {
-    case Page::Play: break;
+    case Page::Play: draw_start(choice, done); break;
     case Page::Build: draw_build(); break;
     case Page::Settings: app_.settings_changed(book_.draw(app_.settings)); break;
     case Page::Updates: draw_updates(); break;
@@ -520,47 +469,37 @@ void Launcher::draw_dressed(LauncherChoice& choice, bool& done) {
                        std::floor(band.GetCenter().y - title_extent.y / 2)),
                 ImGui::GetColorU32(skin::kText), title);
 
-  // The page, on the board: the first page's save and Play button, or the
-  // list of pages and the page chosen.
+  // The list of pages and the page chosen, on the board. The keys and a
+  // controller go between the list, the page and the message bar as if they
+  // were one window.
   const ImRect board = skin_.board(renderer);
   const float inset = std::max(em * 0.5f, 5.0f * scale);
-  const ImRect inside(board.Min.x + inset, board.Min.y + inset, board.Max.x - inset, board.Max.y - inset);
   if (page_ != Page::Play) play_shown_ = false;
-  if (page_ == Page::Play) {
-    // In this window itself, not in one of its own as the other pages: the
-    // keys and a controller then go from Play to the gear and the bar.
-    draw_play_board(choice, done, inside);
-  } else {
-    ImGui::SetCursorScreenPos(inside.Min);
-    ImGui::BeginChild("board", ImVec2(std::max(1.0f, inside.GetWidth()), std::max(1.0f, inside.GetHeight())),
-                      ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-    draw_pages_dressed();
-    ImGui::EndChild();
-  }
+  ImGui::SetCursorScreenPos(ImVec2(board.Min.x + inset, board.Min.y + inset));
+  ImGui::BeginChild("board", ImVec2(std::max(1.0f, board.GetWidth() - 2 * inset), std::max(1.0f, board.GetHeight() - 2 * inset)),
+                    ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
+  draw_pages_dressed(choice, done);
+  ImGui::EndChild();
 
   // The message bar: what is under the pointer, or what to do. On the first
-  // page, the gear is at its right end, and a click on the bar goes to the
-  // other pages too.
-  ImRect bar = skin_.area(renderer, skin::kMessageLeft, skin::kMessageTop, skin::kMessageRight, skin::kMessageBottom);
+  // page, a click on it goes to the Updates page when a newer version is
+  // out, else to the settings.
+  const ImRect bar = skin_.area(renderer, skin::kMessageLeft, skin::kMessageTop, skin::kMessageRight, skin::kMessageBottom);
   if (page_ == Page::Play) {
-    const ImRect whole = bar;
-    const float gear_room = (kGearSize + 7) * scale;
-    bar.Max.x -= gear_room;
     ImGui::SetCursorScreenPos(bar.Min);
     if (ImGui::InvisibleButton("other pages", bar.GetSize(), ImGuiButtonFlags_EnableNav)) page_ = bar_page();
     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    explain(update_found() ? "The Updates page: what is new, and where to download it."
-                           : "The other pages: settings, the build, updates and the log.");
-    if (gear_button(list, ImVec2(std::floor(whole.Max.x - gear_room / 2), std::floor(whole.GetCenter().y)), scale))
-      page_ = Page::Settings;
-    explain("Settings, the build, updates and the log.");
+    explain(update_found() ? "The Updates page: what is new, and where to download it." : "The settings.");
     draw_update_popup();
   }
   menu::message_bar(look(), list, bar, hint_.empty() ? standing_hint() : hint_);
   ImGui::End();
 }
 
-void Launcher::draw_play_board(LauncherChoice& choice, bool& done, const ImRect& inside) {
+void Launcher::draw_play_board(LauncherChoice& choice, bool& done) {
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  const ImVec2 room = ImGui::GetContentRegionAvail();
+  const ImRect inside(origin, ImVec2(origin.x + room.x, origin.y + room.y));
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float em = ImGui::GetFontSize();
   ImFont* outlined = app_.gui.outlined_font();
@@ -572,7 +511,7 @@ void Launcher::draw_play_board(LauncherChoice& choice, bool& done, const ImRect&
   std::string save_lines[2][2];
   if (!rom_check_.ok) {
     save_lines[0][0] = "No ROM chosen";
-    save_lines[1][0] = "Click the gear, then Build, to choose it.";
+    save_lines[1][0] = "Choose it on the Build page.";
   } else if (!save_) {
     save_lines[0][0] = "No saved game yet";
     save_lines[1][0] = "Play starts a new game.";
@@ -589,9 +528,7 @@ void Launcher::draw_play_board(LauncherChoice& choice, bool& done, const ImRect&
   const float gap = style.ItemSpacing.y;
   const float button_height = em * 2.6f;
   const float heading_height = text_height + gap;
-  const float block = heading_height + 2 * (strip_height + gap) + em * 0.4f + heading_height + strip_height + em * 1.4f +
-                      button_height;
-  float y = inside.Min.y + std::max(0.0f, std::floor((inside.GetHeight() - block) / 2));
+  float y = inside.Min.y;
   const auto heading_text = [&](const char* text) {
     list->AddText(outlined, em, ImVec2(inside.Min.x, y), light, text);
     y += heading_height;
@@ -624,6 +561,7 @@ void Launcher::draw_play_board(LauncherChoice& choice, bool& done, const ImRect&
   const ImVec2 button(std::max(em * 9, inside.GetWidth() * 0.5f), button_height);
   ImGui::SetCursorScreenPos(ImVec2(std::floor(inside.GetCenter().x - button.x / 2), std::floor(y)));
   play_button(choice, done, button);
+  ImGui::SetItemDefaultFocus();
   if (play_shown_) return;
   // Just shown: the keys and a controller start on Play (without showing
   // their frame until they are used).
@@ -713,14 +651,14 @@ void Launcher::draw_update_popup() {
   ImGui::EndPopup();
 }
 
-void Launcher::draw_pages_dressed() {
+void Launcher::draw_pages_dressed(LauncherChoice& choice, bool& done) {
   const float em = ImGui::GetFontSize();
-  ImGui::BeginChild("pages", ImVec2(em * 8, 0));
+  ImGui::BeginChild("pages", ImVec2(em * 8, 0), ImGuiChildFlags_NavFlattened);
   const struct {
     Page page;
     const char* name;
     const char* hint;
-  } pages[] = {{Page::Play, "Play", "Back to the first page, to play."},
+  } pages[] = {{Page::Play, "Play", "Your save, and the Play button."},
                {Page::Build, "Build", "Build the game from your ROM, so that its code runs natively."},
                {Page::Settings, "Settings", "How the game is shown and played, and how it is built."},
                {Page::Updates, "Updates", "Whether a newer version of Bright Dawn is out."},
@@ -736,6 +674,13 @@ void Launcher::draw_pages_dressed() {
   }
   ImGui::EndChild();
   ImGui::SameLine(0.0f, em * 0.6f);
+  if (page_ == Page::Play) {
+    // Its strips of parchment on the wood itself, as the settings' are.
+    ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground);
+    draw_play_board(choice, done);
+    ImGui::EndChild();
+    return;
+  }
   if (page_ == Page::Settings) {
     // The settings book lays its strips of parchment on the wood itself.
     ImGui::BeginChild("page", ImVec2(0, 0));
@@ -812,7 +757,7 @@ std::string Launcher::standing_hint() const {
   switch (page_) {
     case Page::Play:
       if (update_found()) return "Bright Dawn " + app_.update.result().latest.tag + " is out: click here.";
-      return "Settings, the build and the log: the gear, or Escape.";
+      return "Choose a page on the left; Escape goes to the settings.";
     case Page::Build: return "The game is built from your ROM, and its code then runs natively.";
     case Page::Settings: return "Point at a setting to see what it does.";
     case Page::Updates: return name + (update_found() ? ": a newer version is out." : ".");
@@ -880,7 +825,7 @@ bool Launcher::play_button(LauncherChoice& choice, bool& done, ImVec2 size) {
   ImGui::BeginDisabled(!rom_check_.ok);
   const bool pressed = button("Play", size);
   ImGui::EndDisabled();
-  explain(rom_check_.ok ? "Play Golden Sun: Dark Dawn from your ROM." : "Choose your ROM first: click the gear, then Build.");
+  explain(rom_check_.ok ? "Play Golden Sun: Dark Dawn from your ROM." : "Choose your ROM first, on the Build page.");
   if (pressed) {
     play(choice);
     done = true;
@@ -896,7 +841,7 @@ std::string Launcher::save_text() const {
 }
 
 void Launcher::draw_start(LauncherChoice& choice, bool& done) {
-  // Only the Play button, and the save below it, in the middle of the window.
+  // Only the Play button, and the save below it, in the middle of the page.
   const float em = ImGui::GetFontSize();
   const ImVec2 size(em * 12, em * 3);
   const ImVec2 area = ImGui::GetContentRegionAvail();
@@ -912,16 +857,6 @@ void Launcher::draw_start(LauncherChoice& choice, bool& done) {
     ImGui::TextUnformatted(line.c_str());
     from = end + 1;
   }
-  const std::string hint = standing_hint();
-  ImGui::SetCursorPos(ImVec2((area.x - ImGui::CalcTextSize(hint.c_str()).x) / 2, area.y - em * 1.5f));
-  ImGui::TextDisabled("%s", hint.c_str());
-  if (ImGui::IsItemClicked()) page_ = bar_page();
-  // The gear in the lower right corner, as on the dressed page.
-  const float pixel = std::max(2.0f, std::floor(em / 6));
-  const ImVec2 corner(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - ImGui::GetStyle().WindowPadding.x,
-                      ImGui::GetWindowPos().y + ImGui::GetWindowSize().y - ImGui::GetStyle().WindowPadding.y);
-  const float half = pixel * kGearSize / 2;
-  if (gear_button(ImGui::GetWindowDrawList(), ImVec2(corner.x - half, corner.y - half), pixel)) page_ = Page::Settings;
   draw_update_popup();
 }
 
