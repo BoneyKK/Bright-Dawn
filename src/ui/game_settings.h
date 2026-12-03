@@ -55,6 +55,9 @@ inline constexpr std::string_view kLogLevel = "log.level";
 inline constexpr std::string_view kLogsKept = "log.kept";
 // The launcher's Updates page: not in the settings book.
 inline constexpr std::string_view kCheckUpdates = "updates.check";
+// The version turned down in the launcher's popup ("Skip this version"): a
+// tag, such as "v0.2.0"; empty for none.
+inline constexpr std::string_view kSkippedVersion = "updates.skipped_version";
 // The launcher's Debug page: not in the settings book.
 inline constexpr std::string_view kFrameLog = "debug.frame_log";
 inline constexpr std::string_view kFrameLogSync = "debug.frame_log_sync";

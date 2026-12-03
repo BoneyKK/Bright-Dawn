@@ -37,12 +37,15 @@ Start `bright-dawn` without anything else. The first time, and again after an
 update, it opens the setup, in the program's own look: choose your ROM (it is
 remembered), and build the game from it (next section), following the build's
 log. Then it opens its launcher, in a 4 by 3 window that is not resized: its
-first page has only Play, and below it what your save holds (name, level,
-time played, coins), on the page of the game's own list of saves. The gear
-in its lower right corner, or Escape, opens the other pages: the settings, building the
-game again, and where the log is, on the game's settings menu (its wooden
+first page, Play, shows what your save holds (name, level, time played,
+coins) and the ROM, each on a strip of parchment, and the Play button below
+them. The gear at the right of the message bar, a click on the bar, or Escape
+opens the other pages: the settings, building the game again, updates and
+where the log is. Every page is on the game's settings menu (its wooden
 board, title ribbon, parchment strips and message bar, the travel journal's
-parchment). The pictures and the game's font are read from your ROM; nothing
+parchment), and works with the mouse, the keys and a controller: the arrow
+keys or the pad go between Play, the message bar and the gear, starting on
+Play; Enter or the controller's bottom button chooses. The pictures and the game's font are read from your ROM; nothing
 of the game comes with Bright Dawn. Started with a ROM, it plays it at once,
 built or not:
 
@@ -121,9 +124,21 @@ launcher starts, a release build (version `x.y.z-pre.N` or `x.y.z`) asks
 GitHub's API for the releases with the system's curl (`src/app/update_check.h`;
 the list is read and compared in `src/ui/update_check.h`, which
 `bd_tests` checks); a release is newer than its pre-releases, and drafts and
-tags without a version are left out. When one is newer, the first page's
-message bar says so and leads to the page, which opens the release's page on
-GitHub. Nothing is downloaded or installed but the list, and nothing is sent
+tags without a version are left out. The check is asked once each time the
+program starts (`App::update`, kept while the game is played), and is on by
+default. curl runs as a process of its own, so the launcher shows at once and
+never waits for it; without a network the check fails without a message, with
+one line in the log. When one is newer, the first page's message bar says so
+and leads to the page, which opens the release's page on GitHub; and a popup
+on the first page, in the launcher's look (parchment in a brown frame),
+shows the new version, the start of its release notes (`ui::notes_start`:
+some lines, without Markdown) and three buttons: *Open the download page*,
+*Later*, and *Skip this version*. Skip keeps the version in the settings
+(`updates.skipped_version`), and that version, or an older one, is not shown
+in the popup again; a newer one is. The popup is shown once per start of the
+program (`ui::UpdateOffer`), not each time the first page is shown, and
+waits until the first page is. Escape, or the controller's right button, is
+Later. Nothing is downloaded or installed but the list, and nothing is sent
 but the request. A build from the source tree (`-dev`) does not ask by
 itself; *Check now* shows it the newest release. The switch *Check for
 updates* (`updates.check`) turns the check at start off.

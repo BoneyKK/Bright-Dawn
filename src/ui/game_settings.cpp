@@ -200,6 +200,12 @@ std::vector<SettingDef> game_setting_definitions() {
                         "When the launcher starts, asks GitHub whether a newer version of Bright Dawn is out. "
                         "Only the list of releases is fetched; nothing about you or your game is sent.",
                         true));
+  SettingDef skipped;
+  skipped.key = std::string(key::kSkippedVersion);
+  skipped.label = "Skipped version";
+  skipped.help = "Holds the version that the launcher does not offer again (Skip this version); empty for none.";
+  skipped.kind = SettingKind::Text;
+  defs.push_back(skipped);
   // Shown on the launcher's Debug page, not in a chapter.
   defs.push_back(toggle(key::kFrameLog, "", "Frame log",
                         "Writes what each frame costs to bright-dawn-frames.csv, next to the program, from the "

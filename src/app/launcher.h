@@ -5,15 +5,17 @@
 // setup instead: one page, in the program's own look (nothing of the game is
 // shown before the game is built), on which the player chooses their ROM and
 // builds the game, and only then goes on to the launcher. The launcher is
-// dressed in the game's own menus, read from that ROM: the page of its list
-// of saves, the settings menu's wooden board, its title ribbon and message
-// bar, the travel journal's parchment, and the game's font (app/menu_skin.h).
+// dressed in the game's own settings menu, read from that ROM: its wooden
+// board, strips of parchment, title ribbon and message bar, the travel
+// journal's parchment, and the game's font (app/menu_skin.h), on every page.
 // Its window is 4 by 3, as those pictures are, and is not resized.
 //
 // The launcher's pages:
-//   Play      the first page: only the Play button, and what the save holds
-//             (whose game, how far, how long played); Escape, or a click on
-//             the message bar, opens the other pages;
+//   Play      the first page: the save (whose game, how far, how long
+//             played) on a strip of parchment, and the Play button; the
+//             gear, Escape, or a click on the message bar opens the other
+//             pages; when a newer version is out, a popup says so, once a
+//             start (ui::UpdateOffer);
 //   Build     choose the ROM (remembered), and build the game library from
 //             it, its code translated to C++ and compiled for this computer,
 //             following the builder as it goes; what it needs and the
@@ -99,11 +101,15 @@ class Launcher {
 
   void draw(LauncherChoice& choice, bool& done);
   void draw_setup();
-  // In the game's look: the first page on the page of the list of saves;
-  // the others with the title on its ribbon, the pages on the wooden board,
-  // and the message bar below it.
+  // In the game's look, as its settings menu: the title on its ribbon, the
+  // page on the wooden board, and the message bar below it.
   void draw_dressed(LauncherChoice& choice, bool& done);
-  void draw_start_dressed(LauncherChoice& choice, bool& done);
+  // The first page's board: the save, on a strip of parchment as the
+  // settings' lines are, and the Play button.
+  void draw_play_board(LauncherChoice& choice, bool& done, const ImRect& inside);
+  // The popup about a newer version (ui::UpdateOffer: once a start), and
+  // the player's answer: its page, later, or skip this version.
+  void draw_update_popup();
   void draw_pages_dressed();
   // The first page in the program's own look.
   void draw_start(LauncherChoice& choice, bool& done);
@@ -161,6 +167,8 @@ class Launcher {
   menu::Look look_;
   bool skin_changed_ = false;  // The game font is to change before the next frame.
   std::string hint_;           // For the message bar, this frame.
+  bool update_popup_ = false;  // The popup about a newer version is open.
+  bool play_shown_ = false;    // The first page was shown last frame too.
   SettingsBook book_;
   std::filesystem::path rom_;
   // Typed by the player during a frame: chosen before the next.
@@ -197,7 +205,6 @@ class Launcher {
   std::string build_result_;
   bool build_failed_ = false;
 
-  UpdateCheck update_;
   MusicDownload music_;
   std::size_t music_count_ = 0;  // The pieces of music in the music folder, as last counted,
   std::uint64_t music_counted_at_ = 0;  // when (SDL's ticks),

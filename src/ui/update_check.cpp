@@ -58,14 +58,14 @@ class Reader {
       space();
       if (!take(':')) return false;
       space();
-      if (key == "tag_name" || key == "html_url") {
+      if (key == "tag_name" || key == "html_url" || key == "body") {
         std::string value;
         if (peek() == '"') {
           if (!string(value)) return false;
         } else if (!skip_value(0)) {
           return false;
         }
-        (key == "tag_name" ? release.tag : release.page) = value;
+        (key == "tag_name" ? release.tag : key == "html_url" ? release.page : release.notes) = value;
       } else if (key == "draft" && text_.substr(at_, 4) == "true") {
         release.draft = true;
         at_ += 4;
@@ -239,6 +239,99 @@ UpdateResult compare_releases(std::string_view current_version, std::string_view
   if (!current) result.kind = UpdateResult::NotRelease;
   else result.kind = newer(*best, *current) ? UpdateResult::Newer : UpdateResult::UpToDate;
   return result;
+}
+
+namespace {
+
+// `line` without the Markdown around its words: heading marks, list marks
+// as "- ", emphasis and code marks, and links as their text.
+std::string plain_line(std::string_view line) {
+  while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+  while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
+  std::string out;
+  if (!line.empty() && line.front() == '#') {
+    while (!line.empty() && line.front() == '#') line.remove_prefix(1);
+    while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
+  } else if (line.size() >= 2 && (line[0] == '*' || line[0] == '-' || line[0] == '+') && line[1] == ' ') {
+    out = "- ";
+    line.remove_prefix(2);
+  }
+  for (std::size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (c == '*' || c == '_' || c == '`') continue;
+    if (c == '[') {
+      // [text](link): the text.
+      const std::size_t close = line.find("](", i);
+      const std::size_t end = close == std::string_view::npos ? close : line.find(')', close);
+      if (end != std::string_view::npos) {
+        out.append(line.substr(i + 1, close - i - 1));
+        i = end;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out;
+}
+
+// The first `count` characters of `text` (UTF-8), or all of it.
+std::size_t utf8_prefix(std::string_view text, std::size_t count) {
+  std::size_t at = 0;
+  for (std::size_t n = 0; at < text.size() && n < count; ++n) {
+    ++at;
+    while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80) ++at;
+  }
+  return at;
+}
+
+}  // namespace
+
+std::string notes_start(std::string_view notes, std::size_t lines, std::size_t line_length) {
+  std::vector<std::string> kept;
+  bool more = false;
+  std::size_t from = 0;
+  while (from < notes.size()) {
+    std::size_t end = notes.find('\n', from);
+    if (end == std::string_view::npos) end = notes.size();
+    std::string_view raw = notes.substr(from, end - from);
+    from = end + 1;
+    if (!raw.empty() && raw.back() == '\r') raw.remove_suffix(1);
+    std::string line = plain_line(raw);
+    if (line.empty()) continue;
+    if (kept.size() == lines) {
+      more = true;
+      break;
+    }
+    const std::size_t cut = utf8_prefix(line, line_length);
+    if (cut < line.size()) {
+      // At a space if there is one in the line's second half.
+      std::size_t at = line.rfind(' ', cut);
+      line = line.substr(0, at != std::string::npos && at > cut / 2 ? at : cut);
+      while (!line.empty() && line.back() == ' ') line.pop_back();
+      line += "...";
+    }
+    kept.push_back(std::move(line));
+  }
+  std::string out;
+  for (std::size_t i = 0; i < kept.size(); ++i) {
+    if (i > 0) out += '\n';
+    out += kept[i];
+  }
+  if (more && !kept.empty() && !out.ends_with("...")) out += "...";
+  return out;
+}
+
+bool skipped(const Release& latest, std::string_view skipped) {
+  const std::optional<ReleaseVersion> skip = parse_release_version(skipped);
+  const std::optional<ReleaseVersion> version = parse_release_version(latest.tag);
+  return skip && version && !newer(*version, *skip);
+}
+
+bool UpdateOffer::due(const UpdateResult* found, std::string_view skipped_tag, bool on_first_page) {
+  if (offered_ || found == nullptr || !on_first_page) return false;
+  if (found->kind != UpdateResult::Newer || skipped(found->latest, skipped_tag)) return false;
+  offered_ = true;
+  return true;
 }
 
 }  // namespace bd::ui

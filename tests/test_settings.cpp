@@ -305,3 +305,24 @@ TEST(build_progress_reads_version_numbers) {
   CHECK(!bd::ui::version_in("no version here 3").has_value());
   CHECK(!bd::ui::version_in("").has_value());
 }
+
+TEST(settings_keep_the_version_skipped_in_the_launcher) {
+  namespace key = bd::ui::key;
+  TempDir dir;
+  Settings s(bd::ui::game_setting_definitions());
+  const SettingDef* def = s.find(key::kSkippedVersion);
+  REQUIRE(def != nullptr);
+  CHECK(def->kind == SettingKind::Text);
+  // Not in the settings book, and none skipped at first.
+  CHECK(def->chapter.empty());
+  CHECK(s.value(key::kSkippedVersion).empty());
+  // The update check is on unless switched off.
+  CHECK(s.toggle(key::kCheckUpdates));
+  // "Skip this version": kept in the settings file, for the next start.
+  CHECK(s.set(key::kSkippedVersion, "v0.2.0").ok());
+  CHECK(s.save(dir.path() / "settings.txt").ok());
+  Settings t(bd::ui::game_setting_definitions());
+  REQUIRE(t.load(dir.path() / "settings.txt").ok());
+  CHECK(t.value(key::kSkippedVersion) == "v0.2.0");
+  CHECK(t.toggle(key::kCheckUpdates));
+}

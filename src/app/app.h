@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/gui.h"
+#include "app/update_check.h"
 #include "input/bindings.h"
 #include "platform/settings.h"
 #include "ui/problem_report.h"
@@ -74,6 +75,11 @@ struct App {
   std::vector<std::string> start_notes;
   // What "Report a problem" fills in; kept up to date as the run goes on.
   ui::ProblemReport report;
+  // The check for a newer Bright Dawn: asked of GitHub once a start, when
+  // the launcher first shows, and kept while the game is played; and
+  // whether its popup has been shown this start (ui/update_check.h).
+  UpdateCheck update;
+  ui::UpdateOffer update_offer;
 
   explicit App(platform::Settings s) : settings(std::move(s)) {}
 

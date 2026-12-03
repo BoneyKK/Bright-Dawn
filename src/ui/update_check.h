@@ -10,6 +10,7 @@
 // release is newer.
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +40,7 @@ std::string version_text(const ReleaseVersion& v);  // As a tag has it: "v0.1.0-
 struct Release {
   std::string tag;   // "v0.1.0-pre.218".
   std::string page;  // Its page on GitHub.
+  std::string notes;  // Its release notes, as written (Markdown); empty if none.
   bool draft = false;
 };
 
@@ -57,5 +59,31 @@ struct UpdateResult {
   Release latest;  // The newest release, with a version, not a draft.
 };
 UpdateResult compare_releases(std::string_view current_version, std::string_view json);
+
+// The start of release notes, for the launcher's popup: at most `lines`
+// lines of at most `line_length` characters (UTF-8 kept whole), without
+// Markdown's heading marks, emphasis and empty lines; "..." at the end when
+// something is left out.
+std::string notes_start(std::string_view notes, std::size_t lines, std::size_t line_length);
+
+// Whether the player turned `latest` down with "Skip this version":
+// `skipped` (the setting, a tag) is that version or a newer one. A newer
+// release than the one skipped is offered again.
+bool skipped(const Release& latest, std::string_view skipped);
+
+// The rule for the launcher's popup about a newer version: shown once per
+// start of the program, when the check has found a newer release that is
+// not skipped, and only while the first page is shown (it waits until the
+// player is back there). Kept for the whole run, as the launcher is made
+// again each time the game ends.
+class UpdateOffer {
+ public:
+  // Whether the popup is to open now. True at most once.
+  bool due(const UpdateResult* found, std::string_view skipped_tag, bool on_first_page);
+  bool offered() const { return offered_; }
+
+ private:
+  bool offered_ = false;
+};
 
 }  // namespace bd::ui

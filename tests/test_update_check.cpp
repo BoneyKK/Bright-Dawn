@@ -8,6 +8,10 @@ using bd::ui::newer;
 using bd::ui::parse_release_version;
 using bd::ui::parse_releases;
 using bd::ui::ReleaseVersion;
+using bd::ui::notes_start;
+using bd::ui::Release;
+using bd::ui::skipped;
+using bd::ui::UpdateOffer;
 using bd::ui::UpdateResult;
 
 namespace {
@@ -28,7 +32,8 @@ constexpr const char* kAnswer = R"([
     "body": null
   },
   {"html_url": "https://github.com/o/r/releases/tag/v0.2.0", "tag_name": "v0.2.0", "draft": true},
-  {"html_url": "https://github.com/o/r/releases/tag/v0.1.0-pre.9", "tag_name": "v0.1.0-pre.9", "draft": false},
+  {"html_url": "https://github.com/o/r/releases/tag/v0.1.0-pre.9", "tag_name": "v0.1.0-pre.9", "draft": false,
+   "body": "## What is new\r\n\r\n* **Faster** 3D\r\n* See [the guide](https://example.com/guide)."},
   {"html_url": "https://github.com/o/r/releases/tag/nightly", "tag_name": "nightly", "draft": false}
 ])";
 
@@ -87,4 +92,88 @@ TEST(update_check_finds_the_newest_release_against_this_version) {
   CHECK(r.latest.tag == "v0.1.0-pre.12");
   CHECK(compare_releases("0.1.0-pre.9", "[]").kind == UpdateResult::NoRelease);
   CHECK(compare_releases("0.1.0-pre.9", R"({"message": "Not Found"})").kind == UpdateResult::Unreadable);
+}
+
+TEST(update_check_compares_versions_part_by_part) {
+  const auto v = [](const char* text) { return *parse_release_version(text); };
+  CHECK(newer(v("v1.0.0"), v("v0.9.9")));
+  CHECK(newer(v("v0.2.0"), v("v0.1.9")));
+  CHECK(newer(v("v0.1.10"), v("v0.1.9")));  // As numbers, not as text.
+  CHECK(newer(v("v0.1.0-pre.10"), v("v0.1.0-pre.9")));
+  CHECK(newer(v("v0.1.1-pre.1"), v("v0.1.0")));  // A later version's pre-release, after a release.
+  CHECK(!newer(v("v0.1.0"), v("v0.1.0")));
+  CHECK(!newer(v("v0.1.0-pre.9"), v("0.1.0-pre.9 (abc1234)")));
+  CHECK(!newer(v("v0.9.9"), v("v1.0.0")));
+}
+
+TEST(update_check_reads_the_release_notes) {
+  const auto releases = parse_releases(kAnswer);
+  REQUIRE(releases.has_value() && releases->size() == 4);
+  CHECK((*releases)[0].notes.empty());  // "body": null.
+  CHECK((*releases)[2].notes == "## What is new\r\n\r\n* **Faster** 3D\r\n* See [the guide](https://example.com/guide).");
+}
+
+TEST(update_check_shows_the_start_of_the_release_notes_without_markdown) {
+  CHECK(notes_start("## What is new\r\n\r\n* **Faster** 3D\r\n* See [the guide](https://example.com/guide).", 6, 64) ==
+        "What is new\n- Faster 3D\n- See the guide.");
+  // At most so many lines, and "..." where something is left out.
+  CHECK(notes_start("one\ntwo\nthree\nfour", 2, 64) == "one\ntwo...");
+  // Long lines cut, at a space where one is near the end.
+  CHECK(notes_start("the quick brown fox jumps", 1, 12) == "the quick...");
+  CHECK(notes_start("abcdefghijklmnop", 1, 5) == "abcde...");
+  // UTF-8 kept whole: five characters, ten bytes.
+  CHECK(notes_start("\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", 1, 5) == "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9...");
+  CHECK(notes_start("", 6, 64).empty());
+  CHECK(notes_start("\n\n  \n", 6, 64).empty());
+}
+
+TEST(update_check_skips_the_version_turned_down_and_older_ones) {
+  Release latest;
+  latest.tag = "v0.2.0";
+  CHECK(!skipped(latest, ""));
+  CHECK(!skipped(latest, "not a version"));
+  CHECK(skipped(latest, "v0.2.0"));
+  CHECK(skipped(latest, "v0.3.0"));  // A newer one skipped: this one is not offered either.
+  CHECK(!skipped(latest, "v0.1.9"));  // A newer release than the one skipped is offered again.
+  CHECK(!skipped(latest, "v0.2.0-pre.5"));
+}
+
+TEST(update_check_offers_a_newer_version_once_per_start) {
+  UpdateResult found;
+  found.kind = UpdateResult::Newer;
+  found.latest.tag = "v0.2.0";
+  {
+    UpdateOffer offer;
+    // Not before the check has found one, and not away from the first page.
+    CHECK(!offer.due(nullptr, "", true));
+    CHECK(!offer.due(&found, "", false));
+    CHECK(!offer.offered());
+    // Then once, and never again in this start, whatever the answer was.
+    CHECK(offer.due(&found, "", true));
+    CHECK(offer.offered());
+    CHECK(!offer.due(&found, "", true));
+    CHECK(!offer.due(&found, "", false));
+    CHECK(!offer.due(&found, "", true));
+  }
+  {
+    // A new start: offered again (Later).
+    UpdateOffer offer;
+    CHECK(offer.due(&found, "", true));
+  }
+  {
+    // Skipped: not offered, in this start or the next.
+    UpdateOffer offer;
+    CHECK(!offer.due(&found, "v0.2.0", true));
+    CHECK(!offer.offered());
+    found.latest.tag = "v0.2.1";  // Until a newer one is out.
+    CHECK(offer.due(&found, "v0.2.0", true));
+  }
+  {
+    // Up to date, or a build from the source tree: nothing to offer.
+    UpdateOffer offer;
+    found.kind = UpdateResult::UpToDate;
+    CHECK(!offer.due(&found, "", true));
+    found.kind = UpdateResult::NotRelease;
+    CHECK(!offer.due(&found, "", true));
+  }
 }

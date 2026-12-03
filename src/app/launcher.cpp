@@ -58,15 +58,16 @@ constexpr const char* kGear[kGearSize] = {
 
 // The gear as a button centred on `centre`, each of its pixels `pixel`
 // across (cut to a whole number, so that it stays sharp). Yellow while
-// pointed at, as a choice in the menus. True when clicked.
+// pointed at or chosen with the keys or a controller, as a choice in the
+// menus. True when clicked.
 bool gear_button(ImDrawList* list, ImVec2 centre, float pixel) {
   pixel = std::max(1.0f, std::floor(pixel));
   const float side = pixel * kGearSize;
   const ImVec2 min(std::floor(centre.x - side / 2), std::floor(centre.y - side / 2));
   ImGui::SetCursorScreenPos(min);
-  const bool clicked = ImGui::InvisibleButton("settings gear", ImVec2(side, side));
-  const bool hovered = ImGui::IsItemHovered();
-  if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  const bool clicked = ImGui::InvisibleButton("settings gear", ImVec2(side, side), ImGuiButtonFlags_EnableNav);
+  const bool hovered = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible);
+  if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   const ImU32 edge = ImGui::GetColorU32(skin::kEdge);
   const ImU32 body = ImGui::GetColorU32(hovered ? skin::kChosen : skin::kButton);
   for (int y = 0; y < kGearSize; ++y)
@@ -94,9 +95,14 @@ Launcher::Launcher(App& app) : app_(app) {
   setup_ = needs_setup();
   // Without a ROM there is nothing to play: the page where it is chosen.
   if (!setup_ && !rom_check_.ok) page_ = Page::Build;
-  // A newer version: asked of GitHub at once, for a release only (a build
-  // from the source tree is no release to compare).
-  if (app_.settings.toggle(ui::key::kCheckUpdates) && ui::parse_release_version(BD_VERSION)) update_.start();
+  // A newer version: asked of GitHub once a start, when the launcher first
+  // shows, for a release only (a build from the source tree is no release
+  // to compare). curl asks in a process of its own: the launcher does not
+  // wait for it, and without a network the check fails with a line in the
+  // log only.
+  if (app_.update.state() == UpdateCheck::State::Idle && app_.settings.toggle(ui::key::kCheckUpdates) &&
+      ui::parse_release_version(BD_VERSION))
+    app_.update.start();
   if (setup_) {
     log::info("launcher", built_state_ == BuiltState::None ? "the setup: the game is not built yet"
                                                            : "the setup: the game built before cannot be used");
@@ -355,7 +361,7 @@ LauncherChoice Launcher::run() {
       rom_asked_.reset();
     }
     poll_build();
-    update_.poll();
+    app_.update.poll();
     music_.poll();
     if (done) break;
     // The game's menus, read from a ROM just chosen: their font from now on,
@@ -370,10 +376,7 @@ LauncherChoice Launcher::run() {
     book_.set_look(look());
     SDL_SetRenderDrawColor(app_.renderer, 0, 0, 0, 255);
     SDL_RenderClear(app_.renderer);
-    if (look() != nullptr) {
-      if (page_ == Page::Play) skin_.draw_save_page(app_.renderer);
-      else skin_.draw_background(app_.renderer);
-    }
+    if (look() != nullptr) skin_.draw_background(app_.renderer);
     app_.gui.begin_frame();
     draw(choice, done);
     app_.gui.end_frame();
@@ -396,7 +399,8 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
   }
   // Escape goes between the first page and the others, unless the settings
   // wait for a key to bind.
-  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput && !book_.waiting_for_input())
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput && !book_.waiting_for_input() &&
+      !update_popup_)
     page_ = page_ == Page::Play ? Page::Settings : Page::Play;
   if (look() != nullptr) {
     draw_dressed(choice, done);
@@ -467,8 +471,8 @@ void Launcher::draw_setup() {
   if (built_state_ == BuiltState::OtherVersion || built_state_ == BuiltState::Broken)
     note("The game built before cannot be used (" + built_detail_ + "): build it again for this version.");
   if (update_found()) {
-    coloured(true, "Bright Dawn " + update_.result().latest.tag + " is out: you may want it before you build.");
-    if (small_button("Open its page") && !SDL_OpenURL(update_.result().latest.page.c_str()))
+    coloured(true, "Bright Dawn " + app_.update.result().latest.tag + " is out: you may want it before you build.");
+    if (small_button("Open its page") && !SDL_OpenURL(app_.update.result().latest.page.c_str()))
       log::warning("update", std::string("cannot open the browser: ") + SDL_GetError());
   }
   ImGui::Spacing();
@@ -490,10 +494,6 @@ void Launcher::draw_setup() {
 }
 
 void Launcher::draw_dressed(LauncherChoice& choice, bool& done) {
-  if (page_ == Page::Play) {
-    draw_start_dressed(choice, done);
-    return;
-  }
   SDL_Renderer* renderer = app_.renderer;
   const ImGuiViewport* view = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(view->Pos);
@@ -520,81 +520,197 @@ void Launcher::draw_dressed(LauncherChoice& choice, bool& done) {
                        std::floor(band.GetCenter().y - title_extent.y / 2)),
                 ImGui::GetColorU32(skin::kText), title);
 
-  // The pages, on the board.
+  // The page, on the board: the first page's save and Play button, or the
+  // list of pages and the page chosen.
   const ImRect board = skin_.board(renderer);
   const float inset = std::max(em * 0.5f, 5.0f * scale);
-  ImGui::SetCursorScreenPos(ImVec2(board.Min.x + inset, board.Min.y + inset));
-  ImGui::BeginChild("board", ImVec2(std::max(1.0f, board.GetWidth() - 2 * inset), std::max(1.0f, board.GetHeight() - 2 * inset)),
-                    ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-  draw_pages_dressed();
-  ImGui::EndChild();
+  const ImRect inside(board.Min.x + inset, board.Min.y + inset, board.Max.x - inset, board.Max.y - inset);
+  if (page_ != Page::Play) play_shown_ = false;
+  if (page_ == Page::Play) {
+    // In this window itself, not in one of its own as the other pages: the
+    // keys and a controller then go from Play to the gear and the bar.
+    draw_play_board(choice, done, inside);
+  } else {
+    ImGui::SetCursorScreenPos(inside.Min);
+    ImGui::BeginChild("board", ImVec2(std::max(1.0f, inside.GetWidth()), std::max(1.0f, inside.GetHeight())),
+                      ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    draw_pages_dressed();
+    ImGui::EndChild();
+  }
 
-  // What is under the pointer, or what to do, in the message bar.
-  menu::message_bar(look(), list,
-                    skin_.area(renderer, skin::kMessageLeft, skin::kMessageTop, skin::kMessageRight,
-                               skin::kMessageBottom),
-                    hint_.empty() ? standing_hint() : hint_);
+  // The message bar: what is under the pointer, or what to do. On the first
+  // page, the gear is at its right end, and a click on the bar goes to the
+  // other pages too.
+  ImRect bar = skin_.area(renderer, skin::kMessageLeft, skin::kMessageTop, skin::kMessageRight, skin::kMessageBottom);
+  if (page_ == Page::Play) {
+    const ImRect whole = bar;
+    const float gear_room = (kGearSize + 7) * scale;
+    bar.Max.x -= gear_room;
+    ImGui::SetCursorScreenPos(bar.Min);
+    if (ImGui::InvisibleButton("other pages", bar.GetSize(), ImGuiButtonFlags_EnableNav)) page_ = bar_page();
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    explain(update_found() ? "The Updates page: what is new, and where to download it."
+                           : "The other pages: settings, the build, updates and the log.");
+    if (gear_button(list, ImVec2(std::floor(whole.Max.x - gear_room / 2), std::floor(whole.GetCenter().y)), scale))
+      page_ = Page::Settings;
+    explain("Settings, the build, updates and the log.");
+    draw_update_popup();
+  }
+  menu::message_bar(look(), list, bar, hint_.empty() ? standing_hint() : hint_);
   ImGui::End();
 }
 
-void Launcher::draw_start_dressed(LauncherChoice& choice, bool& done) {
-  SDL_Renderer* renderer = app_.renderer;
-  const ImGuiViewport* view = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(view->Pos);
-  ImGui::SetNextWindowSize(view->Size);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  ImGui::Begin("Bright Dawn", nullptr,
-               kWholeWindow | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
-                   ImGuiWindowFlags_NoScrollWithMouse);
-  ImGui::PopStyleVar();
+void Launcher::draw_play_board(LauncherChoice& choice, bool& done, const ImRect& inside) {
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float em = ImGui::GetFontSize();
-
-  // The Play button on the page's first line.
-  const ImRect first = skin_.area(renderer, skin::kSaveLineLeft, skin::kSaveFirstTop, skin::kSaveLineRight,
-                                  skin::kSaveFirstBottom);
-  const ImVec2 size(std::max(em * 9, first.GetWidth() * 0.45f), std::max(em * 2.2f, first.GetHeight() * 0.7f));
-  ImGui::SetCursorScreenPos(ImVec2(std::floor(first.GetCenter().x - size.x / 2), std::floor(first.GetCenter().y - size.y / 2)));
-  play_button(choice, done, size);
-
-  // Below it, the save: one line on each of the page's next two lines, in
-  // its ink, at the size of the game's own text (12 of its pixels), smaller
-  // if a line would not fit.
-  const std::string text = save_text();
-  const std::size_t split = text.find('\n');
-  const std::string lines[2] = {text.substr(0, split), split == std::string::npos ? "" : text.substr(split + 1)};
-  const ImRect bands[2] = {
-      skin_.area(renderer, skin::kSaveLineLeft, skin::kSaveFirstBottom, skin::kSaveLineRight, skin::kSaveSecondBottom),
-      skin_.area(renderer, skin::kSaveLineLeft, skin::kSaveSecondBottom, skin::kSaveLineRight, skin::kSaveThirdBottom)};
-  ImFont* font = ImGui::GetFont();
-  float text_size = app_.gui.sharp_size(12.0f * skin_.picture_scale(renderer));
-  for (const std::string& line : lines) {
-    const float width = font->CalcTextSizeA(text_size, FLT_MAX, 0.0f, line.c_str()).x;
-    if (width > bands[0].GetWidth() * 0.9f) text_size = app_.gui.sharp_size(text_size * bands[0].GetWidth() * 0.9f / width);
+  ImFont* outlined = app_.gui.outlined_font();
+  const ImU32 light = ImGui::GetColorU32(skin::kText);
+  // The save, as the game's list of saves shows one: whose game and how
+  // far, then how long played and the coins; and the game in the ROM. Each
+  // line on a strip of parchment, as the settings' lines are, in their
+  // light outlined text, at their size and spacing.
+  std::string save_lines[2][2];
+  if (!rom_check_.ok) {
+    save_lines[0][0] = "No ROM chosen";
+    save_lines[1][0] = "Click the gear, then Build, to choose it.";
+  } else if (!save_) {
+    save_lines[0][0] = "No saved game yet";
+    save_lines[1][0] = "Play starts a new game.";
+  } else {
+    save_lines[0][0] = save_->name;
+    save_lines[0][1] = "Lv. " + std::to_string(save_->level);
+    save_lines[1][0] = ui::play_time(save_->frames_played) + " played";
+    save_lines[1][1] = std::to_string(save_->coins) + " coins";
   }
-  for (int i = 0; i < 2; ++i) {
-    const ImVec2 extent = font->CalcTextSizeA(text_size, FLT_MAX, 0.0f, lines[i].c_str());
-    list->AddText(font, text_size,
-                  ImVec2(std::floor(bands[i].GetCenter().x - extent.x / 2), std::floor(bands[i].GetCenter().y - extent.y / 2)),
-                  ImGui::GetColorU32(skin::kInk), lines[i].c_str());
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float pad = em * 0.6f;
+  const float text_height = ImGui::GetTextLineHeight();
+  const float strip_height = text_height + pad;
+  const float gap = style.ItemSpacing.y;
+  const float button_height = em * 2.6f;
+  const float heading_height = text_height + gap;
+  const float block = heading_height + 2 * (strip_height + gap) + em * 0.4f + heading_height + strip_height + em * 1.4f +
+                      button_height;
+  float y = inside.Min.y + std::max(0.0f, std::floor((inside.GetHeight() - block) / 2));
+  const auto heading_text = [&](const char* text) {
+    list->AddText(outlined, em, ImVec2(inside.Min.x, y), light, text);
+    y += heading_height;
+  };
+  const auto line = [&](const std::string& left, const std::string& right, const char* hint) {
+    const ImVec2 min(inside.Min.x, y), max(inside.Max.x, y + strip_height);
+    skin_.draw_strip(list, app_.renderer, min, max);
+    const float text_y = std::floor(y + (strip_height - text_height) / 2);
+    list->AddText(outlined, em, ImVec2(min.x + pad, text_y), light, left.c_str());
+    if (!right.empty()) {
+      const float width = outlined->CalcTextSizeA(em, FLT_MAX, 0.0f, right.c_str()).x;
+      list->AddText(outlined, em, ImVec2(std::floor(max.x - pad - width), text_y), light, right.c_str());
+    }
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(min, max)) hint_ = hint;
+    y += strip_height + gap;
+  };
+  heading_text("Your save");
+  const char* save_hint = save_ ? "Your saved game, as the game's own list of saves shows it."
+                                : "Your saved game shows here once the game has saved.";
+  line(save_lines[0][0], save_lines[0][1], save_hint);
+  line(save_lines[1][0], save_lines[1][1], save_hint);
+  y += em * 0.4f;
+  heading_text("Your ROM");
+  line(rom_check_.ok || !rom_.empty() ? rom_check_.text : "None chosen yet", "",
+       "The ROM the game is played from; choose another on the Build page.");
+
+  // The Play button below them, in the middle; the keys and a controller
+  // start on it.
+  y += em * 1.4f - gap;
+  const ImVec2 button(std::max(em * 9, inside.GetWidth() * 0.5f), button_height);
+  ImGui::SetCursorScreenPos(ImVec2(std::floor(inside.GetCenter().x - button.x / 2), std::floor(y)));
+  play_button(choice, done, button);
+  if (play_shown_) return;
+  // Just shown: the keys and a controller start on Play (without showing
+  // their frame until they are used).
+  play_shown_ = true;
+  ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+}
+
+void Launcher::draw_update_popup() {
+  const ui::UpdateResult* found = update_found() ? &app_.update.result() : nullptr;
+  if (app_.update_offer.due(found, app_.settings.value(ui::key::kSkippedVersion), page_ == Page::Play && !building())) {
+    log::info("update", "the popup about " + found->latest.tag + " is shown");
+    ImGui::OpenPopup("newer version");
   }
-
-  // In the lower right corner, where the game has its round button: the
-  // gear, the way to the other pages.
-  const ImRect corner = skin_.area(renderer, skin::kSaveGearLeft, skin::kSaveBelowTop, skin::kSaveLineRight,
-                                   skin::kSaveBelowBottom);
-  if (gear_button(list, corner.GetCenter(), skin_.picture_scale(renderer))) page_ = Page::Settings;
-  if (ImGui::IsItemHovered()) hint_ = "Settings, the build and the log.";
-
-  // The message bar beside it: what to do. A click on it goes to the other
-  // pages too.
-  const ImRect bar = skin_.area(renderer, skin::kSaveLineLeft, skin::kSaveBelowTop, skin::kSaveGearLeft - 2,
-                                skin::kSaveBelowBottom);
-  ImGui::SetCursorScreenPos(bar.Min);
-  if (ImGui::InvisibleButton("other pages", bar.GetSize())) page_ = bar_page();
-  if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-  menu::message_bar(look(), list, bar, hint_.empty() ? standing_hint() : hint_);
-  ImGui::End();
+  update_popup_ = ImGui::IsPopupOpen("newer version");
+  if (!update_popup_) return;
+  const ui::Release& latest = app_.update.result().latest;
+  const float em = ImGui::GetFontSize();
+  const ImGuiViewport* view = ImGui::GetMainViewport();
+  const float width = std::min(view->Size.x * 0.84f, em * 34);
+  ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, view->Size.y * 0.9f));
+  ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0.0f, 0.0f, 0.0f, 0.45f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 1.2f, em));
+  const bool open = ImGui::BeginPopupModal("newer version", nullptr,
+                                           ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
+                                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                               (look() != nullptr ? ImGuiWindowFlags_NoBackground : 0));
+  ImGui::PopStyleVar();
+  ImGui::PopStyleColor();
+  if (!open) return;
+  if (look() != nullptr) {
+    // On the journal's parchment, in the message bar's brown frame, as the
+    // other pages are.
+    const ImVec2 min = ImGui::GetWindowPos();
+    const ImVec2 max(min.x + ImGui::GetWindowSize().x, min.y + ImGui::GetWindowSize().y);
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const float edge = std::max(2.0f, std::floor(em / 6));
+    list->PushClipRectFullScreen();
+    skin_.draw_paper(list, app_.renderer, min, max);
+    list->AddRect(ImVec2(min.x + edge / 2, min.y + edge / 2), ImVec2(max.x - edge / 2, max.y - edge / 2),
+                  ImGui::GetColorU32(skin::kMessageEdge), 0.0f, 0, edge);
+    list->PopClipRect();
+  }
+  heading(("Bright Dawn " + latest.tag + " is out").c_str());
+  note(std::string("You have ") + BD_VERSION + ".");
+  ImGui::Spacing();
+  const std::string notes = ui::notes_start(latest.notes, 6, 64);
+  if (!notes.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, look() != nullptr ? skin::kInk : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    ImGui::TextWrapped("%s", notes.c_str());
+    ImGui::PopStyleColor();
+  } else {
+    note("Its page tells what is new.");
+  }
+  ImGui::Spacing();
+  ImGui::Spacing();
+  enum class Answer { None, Open, Later, Skip } answer = Answer::None;
+  const float height = em * 1.9f;
+  if (button("Open the download page", ImVec2(0, height))) answer = Answer::Open;
+  ImGui::SetItemDefaultFocus();
+  explain("Opens the new version's page on GitHub in your browser, to download it.");
+  ImGui::SameLine();
+  if (button("Later", ImVec2(0, height))) answer = Answer::Later;
+  explain("Closes this. The next start asks again.");
+  ImGui::SameLine();
+  if (button("Skip this version", ImVec2(0, height))) answer = Answer::Skip;
+  explain("Does not show this again for this version; a newer one is shown.");
+  // Escape, or a controller's back button: later.
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+    answer = Answer::Later;
+  switch (answer) {
+    case Answer::None: break;
+    case Answer::Open:
+      log::info("update", "the popup: the download page is opened");
+      if (!SDL_OpenURL(latest.page.c_str())) log::warning("update", std::string("cannot open the browser: ") + SDL_GetError());
+      break;
+    case Answer::Later: log::info("update", "the popup: later"); break;
+    case Answer::Skip:
+      log::info("update", "the popup: " + latest.tag + " is skipped");
+      app_.set_setting(ui::key::kSkippedVersion, latest.tag);
+      break;
+  }
+  if (answer != Answer::None) {
+    ImGui::CloseCurrentPopup();
+    update_popup_ = false;
+  }
+  ImGui::EndPopup();
 }
 
 void Launcher::draw_pages_dressed() {
@@ -695,7 +811,7 @@ std::string Launcher::standing_hint() const {
   if (building()) return "The game is being built from your ROM. This takes some minutes.";
   switch (page_) {
     case Page::Play:
-      if (update_found()) return "Bright Dawn " + update_.result().latest.tag + " is out: click here.";
+      if (update_found()) return "Bright Dawn " + app_.update.result().latest.tag + " is out: click here.";
       return "Settings, the build and the log: the gear, or Escape.";
     case Page::Build: return "The game is built from your ROM, and its code then runs natively.";
     case Page::Settings: return "Point at a setting to see what it does.";
@@ -806,6 +922,7 @@ void Launcher::draw_start(LauncherChoice& choice, bool& done) {
                       ImGui::GetWindowPos().y + ImGui::GetWindowSize().y - ImGui::GetStyle().WindowPadding.y);
   const float half = pixel * kGearSize / 2;
   if (gear_button(ImGui::GetWindowDrawList(), ImVec2(corner.x - half, corner.y - half), pixel)) page_ = Page::Settings;
+  draw_update_popup();
 }
 
 void Launcher::draw_build() {
@@ -1017,17 +1134,17 @@ void Launcher::draw_log() {
 }
 
 bool Launcher::update_found() const {
-  return update_.state() == UpdateCheck::State::Done && update_.result().kind == ui::UpdateResult::Newer;
+  return app_.update.state() == UpdateCheck::State::Done && app_.update.result().kind == ui::UpdateResult::Newer;
 }
 
 void Launcher::draw_updates() {
   heading("Updates");
   ImGui::TextWrapped("This version: %s", BD_VERSION);
-  const ui::UpdateResult& result = update_.result();
-  switch (update_.state()) {
+  const ui::UpdateResult& result = app_.update.result();
+  switch (app_.update.state()) {
     case UpdateCheck::State::Idle: note("Not checked yet."); break;
     case UpdateCheck::State::Checking: note("Asking GitHub..."); break;
-    case UpdateCheck::State::Failed: coloured(false, "The check failed: " + update_.error() + "."); break;
+    case UpdateCheck::State::Failed: coloured(false, "The check failed: " + app_.update.error() + "."); break;
     case UpdateCheck::State::Done:
       switch (result.kind) {
         case ui::UpdateResult::Newer:
@@ -1042,7 +1159,7 @@ void Launcher::draw_updates() {
       }
       break;
   }
-  const bool found = update_.state() == UpdateCheck::State::Done && result.kind != ui::UpdateResult::NoRelease &&
+  const bool found = app_.update.state() == UpdateCheck::State::Done && result.kind != ui::UpdateResult::NoRelease &&
                      result.kind != ui::UpdateResult::Unreadable;
   if (found && result.kind != ui::UpdateResult::UpToDate) {
     if (button("Open its page")) {
@@ -1052,8 +1169,8 @@ void Launcher::draw_updates() {
     explain("Open the release's page on GitHub, with its notes and its downloads.");
     ImGui::SameLine();
   }
-  ImGui::BeginDisabled(update_.state() == UpdateCheck::State::Checking);
-  if (button("Check now")) update_.start();
+  ImGui::BeginDisabled(app_.update.state() == UpdateCheck::State::Checking);
+  if (button("Check now")) app_.update.start();
   ImGui::EndDisabled();
   explain("Ask GitHub now whether a newer version is out.");
   ImGui::SameLine();
