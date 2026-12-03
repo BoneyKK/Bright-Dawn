@@ -139,7 +139,7 @@ void GameScreen::update_music() {
   std::array<audio::PlayerState, audio::MusicReplacer::kPlayers> players{};
   for (unsigned p = 0; p < audio::MusicReplacer::kPlayers; ++p) {
     const nds::SequencePlayer::PlayerInfo info = sequences.player_info(p);
-    players[p] = audio::PlayerState{info.prepared, info.playing, info.paused, info.starts, info.ends, info.decibels};
+    players[p] = audio::PlayerState{info.prepared, info.playing, info.paused, info.starts, info.ends, info.decibels, info.skipped};
   }
   const auto master = static_cast<float>(console_->sound_hardware().read(nds::SoundHardware::kControl, 2) & 0x7F) / 127.0f;
   music_->update(players, master, mixer_);

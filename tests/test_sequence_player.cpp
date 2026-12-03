@@ -225,3 +225,20 @@ TEST(sequence_player_tells_a_stop_from_an_end) {
   info = f.driver.sequences().player_info(0);
   CHECK(!info.prepared && info.starts == 1 && info.ends == 0);
 }
+
+TEST(sequence_player_counts_the_ticks_the_game_skips) {
+  Fixture f;
+  f.sequence({0x3C, 0x7F, 0x30, 0xFE, 0x00, 0x30, 0x00});  // A note, then waits for ever.
+  f.play();
+  f.beats(2);
+  CHECK(f.driver.sequences().player_info(0).skipped == 0);
+  // The game plays it from a later place: it skips ticks, twice.
+  f.command(SoundDriver::kSkipSequence, {0, 50});
+  f.command(SoundDriver::kSkipSequence, {0, 7});
+  SequencePlayer::PlayerInfo info = f.driver.sequences().player_info(0);
+  CHECK(info.prepared && info.skipped == 57);
+  // Prepared again: counted from 0.
+  f.play();
+  info = f.driver.sequences().player_info(0);
+  CHECK(info.starts == 2 && info.skipped == 0);
+}

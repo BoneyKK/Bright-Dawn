@@ -184,8 +184,13 @@ While a file plays, the game's sequence still runs, note for note, at volume
 variables a sequence sets) is as before. The file starts, pauses and stops
 with the sequence, and follows its player's volume and fader (the game's
 fades) and the master volume; a sequence that ends by itself (a fanfare) lets
-its file play to its end. The game's tempo changes and what it does to single
-tracks do not reach the file. A file at full scale plays at its own level
+its file play to its end. After a jingle the game plays the music from before
+it again and skips it forward to where it was (a command to skip ticks); the
+file then goes on from where it was when the game stopped that sequence, not
+from its beginning (with no such place, from its beginning). After a battle
+the game starts the field music from its beginning, and so does the file.
+The game's tempo changes and what it does to single tracks do not reach the
+file. A file at full scale plays at its own level
 under the player's volume: the game's own music reaches 0.7 to 0.9 of the
 console's full scale (RMS about -15 dB, measured on the opening's music),
 about what music files are made to. *Replacement music* (`sound.music_pack`,

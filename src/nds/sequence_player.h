@@ -88,6 +88,10 @@ class SequencePlayer {
     std::uint32_t starts = 0;  // Sequences prepared on it so far.
     std::uint32_t ends = 0;    // Of those, the ones that ended by themselves.
     int decibels = 0;          // Its volume and fader, in tenths of a decibel.
+    // Ticks the main program has skipped since the sequence was prepared
+    // (a command to skip): the game plays music from a place within it so,
+    // as when it plays the music before a jingle again from where it was.
+    std::uint32_t skipped = 0;
   };
   PlayerInfo player_info(unsigned player) const;
   // Called when a sequence is prepared on a player, with the player, the
@@ -195,6 +199,7 @@ class SequencePlayer {
     std::uint32_t data = 0;  // Where the sequence's events are.
     std::array<std::int8_t, kTracksPerPlayer> tracks{};
     std::uint32_t ticks = 0;
+    std::uint32_t skipped = 0;  // Ticks skipped by command since it was prepared.
   };
 
   enum class Argument { kByte, kShort, kVariableLength, kRandom, kVariable };

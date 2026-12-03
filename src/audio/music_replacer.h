@@ -15,6 +15,12 @@
 // the game stops the sequence. When the sequence ends by itself (a fanfare,
 // which does not loop), the file plays on to its end. The tempo the game
 // sets, and what it changes of single tracks, do not reach the file.
+//
+// When the game plays a sequence and at once skips it forward, it is
+// playing that music again from where it was (after a jingle, the game plays
+// the music from before it so): the file goes back to where it was when the
+// game last stopped that sequence. With no such place, it plays from its
+// beginning.
 #pragma once
 
 #include <array>
@@ -60,6 +66,7 @@ struct PlayerState {
   std::uint32_t starts = 0;  // Sequences prepared on it so far.
   std::uint32_t ends = 0;    // Of those, the ones that ended by themselves.
   int decibels = 0;          // Its volume and fader, in tenths of a decibel.
+  std::uint32_t skipped = 0; // Ticks the game skipped since it was prepared.
 };
 
 class MusicReplacer {
@@ -98,6 +105,10 @@ class MusicReplacer {
   const SequenceCatalog& catalog() const { return catalog_; }
   // What is playing for a player: the sequence's name, or empty.
   const std::string& playing(unsigned player) const { return current_[player].name; }
+  // Where the file for a player is, in its frames (0: none), for tests.
+  std::uint64_t position(unsigned player) const {
+    return current_[player].voice ? current_[player].voice->position() : 0;
+  }
 
  private:
   struct Slot {
@@ -107,12 +118,22 @@ class MusicReplacer {
     std::shared_ptr<MusicVoice> voice;
     bool in_mixer = false;
     std::uint32_t ends = 0;  // The player's `ends` when it started.
+    std::uint32_t skipped = 0;  // The player's `skipped` as last seen.
     bool fresh = false;      // Not yet seen in update().
   };
+
+  // The game stopped what plays in `slot`: where its file was is kept.
+  void left(const Slot& slot);
+  // The game skipped the sequence of `slot` forward: its file goes back to
+  // where it was left.
+  void resume(Slot& slot);
 
   SequenceCatalog catalog_;
   MusicPack pack_;
   std::array<Slot, kPlayers> pending_{}, current_{};
+  // Where each sequence's file was when the game last stopped it, in frames
+  // of the file.
+  std::unordered_map<std::string, std::uint64_t> left_at_;
   std::uint32_t failed_ = 0;
   float volume_ = 1.0f;
   bool enabled_ = true;

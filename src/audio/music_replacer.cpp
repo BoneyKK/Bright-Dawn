@@ -76,6 +76,25 @@ void MusicReplacer::stop_all() {
     current_[p] = Slot{};
     pending_[p] = Slot{};
   }
+  left_at_.clear();
+}
+
+void MusicReplacer::left(const Slot& slot) {
+  if (slot.voice && !slot.name.empty()) left_at_[slot.name] = slot.voice->position();
+}
+
+void MusicReplacer::resume(Slot& slot) {
+  const auto it = left_at_.find(slot.name);
+  if (it == left_at_.end()) {
+    log::info("music", slot.name + " is played from a later place; " + slot.track->file.filename().string() +
+                           " plays from its beginning, as no earlier place is known");
+    return;
+  }
+  const std::uint64_t frame = it->second;
+  left_at_.erase(it);
+  if (slot.voice->seek(frame))
+    log::info("music", slot.name + " plays on: " + slot.track->file.filename().string() + " from frame " +
+                           std::to_string(slot.voice->position()));
 }
 
 void MusicReplacer::update(const std::array<PlayerState, kPlayers>& players, float master, Mixer& mixer) {
@@ -84,7 +103,10 @@ void MusicReplacer::update(const std::array<PlayerState, kPlayers>& players, flo
     Slot& cur = current_[p];
     // A new sequence on this player: what played for the one before stops.
     if (pending_[p].fresh) {
-      if (cur.voice) cur.voice->stop();
+      if (cur.voice) {
+        left(cur);
+        cur.voice->stop();
+      }
       cur = pending_[p];
       cur.fresh = false;
       pending_[p].fresh = false;
@@ -110,11 +132,19 @@ void MusicReplacer::update(const std::array<PlayerState, kPlayers>& players, flo
     if (state.starts != cur.starts) continue;  // Its own sequence is not yet seen.
     if (!state.prepared) {
       // The game stopped it, or it ended by itself.
-      if (state.ends != cur.ends) cur.voice->finish();
-      else cur.voice->stop();
+      if (state.ends != cur.ends) {
+        cur.voice->finish();
+      } else {
+        left(cur);
+        cur.voice->stop();
+      }
       if (!cur.in_mixer) cur.voice.reset();
       cur = Slot{};
       continue;
+    }
+    if (state.skipped != cur.skipped) {
+      if (state.skipped > cur.skipped) resume(cur);
+      cur.skipped = state.skipped;
     }
     const float level = std::pow(10.0f, static_cast<float>(state.decibels) / 200.0f);
     cur.voice->set_gain(level * master * static_cast<float>(cur.track->volume) * volume_ * kFileLevel);

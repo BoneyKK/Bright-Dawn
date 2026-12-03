@@ -343,6 +343,24 @@ TEST(mixer_paces_music_by_the_console_and_records_the_mix) {
   CHECK(!Mixer::too_far_behind(Mixer::kTargetQueued * 2) && Mixer::too_far_behind(Mixer::kTargetQueued * 9));
 }
 
+TEST(music_voice_seeks_within_its_loop) {
+  // Before it is heard: there at once, at full level.
+  MusicVoice v(std::make_unique<Counting>(48000, 1000), Loop{true, 10, 20}, 48000);
+  CHECK(v.seek(25) && v.position() == 15);  // Past the loop's end: where the loop brings it.
+  std::vector<float> out = frames_of(v, 3);
+  CHECK(out[0] == 15.0f && out[2] == 16.0f && out[4] == 17.0f);
+  // While heard: it comes in again, over 10 ms.
+  CHECK(v.seek(12));
+  out = frames_of(v, 600);
+  CHECK(out[0] < 1.0f && out[2 * 100] > 0.0f && out[2 * 100] < 12.0f);
+  CHECK(std::abs(out[2 * 500] - static_cast<float>(10 + (12 - 10 + 500) % 10)) < 1e-4f);
+  // Past the end of a file that does not loop: done.
+  MusicVoice once(std::make_unique<Counting>(48000, 30), Loop{false, 0, 30}, 48000);
+  CHECK(!once.seek(40));
+  frames_of(once, 1);
+  CHECK(once.done());
+}
+
 TEST(sequence_catalog_tells_a_sequence_by_its_events) {
   const std::vector<std::uint8_t> map1 = {0xFE, 0x03, 0x00, 0x93, 0x01, 0x10, 0x00, 0x00, 0xC1, 0x7F, 0xE1, 0x78,
                                           0x00, 0x3C, 0x7F, 0x30, 0x80, 0x30, 0xFF, 0x11};
@@ -428,6 +446,31 @@ TEST(music_replacer_follows_the_sequence_it_replaces) {
   CHECK(mixer.voices() == 1);
   for (int i = 0; i < 40; ++i) frame();
   CHECK(mixer.voices() == 0);
+  // Played again from where it was (after a jingle): the game stops it,
+  // then prepares it anew and skips it forward. The file goes on from where
+  // it was when the game stopped it.
+  CHECK(music.prepared(1, 1, memory, 8));
+  players[1] = PlayerState{true, true, false, 1, 0, 0};
+  for (int i = 0; i < 10; ++i) frame();
+  const std::uint64_t was = music.position(1);
+  CHECK(was > 1000);
+  players[1].prepared = players[1].playing = false;
+  frame();
+  CHECK(music.position(1) == 0);
+  CHECK(music.prepared(1, 2, memory, 8));
+  players[1] = PlayerState{true, true, false, 2, 0, 0, 480};
+  frame();
+  CHECK(music.position(1) >= was && music.position(1) < was + 4000);
+  // Played again without a skip (after a battle): from its beginning.
+  players[1].prepared = players[1].playing = false;
+  frame();
+  CHECK(music.prepared(1, 3, memory, 8));
+  players[1] = PlayerState{true, true, false, 3, 0, 0};
+  frame();
+  CHECK(music.position(1) < was);
+  players[1].prepared = players[1].playing = false;
+  frame();
+  frame();
   // A file that cannot be read: the sequence is to be heard after all.
   std::ofstream(dir.path() / "seq_test.ogg", std::ios::binary | std::ios::trunc) << "nothing";
   CHECK(music.prepared(2, 1, memory, 8));

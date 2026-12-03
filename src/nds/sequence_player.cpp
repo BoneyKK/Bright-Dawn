@@ -169,6 +169,7 @@ void SequencePlayer::command(std::uint32_t number, const std::uint32_t* a) {
           break;
         }
         ++players_[player].ticks;
+        ++players_[player].skipped;
       }
       return;
     case SoundDriver::kSetPlayerValue:
@@ -377,6 +378,7 @@ SequencePlayer::PlayerInfo SequencePlayer::player_info(unsigned p) const {
   info.starts = starts_[p];
   info.ends = ends_[p];
   info.decibels = decibels_squared(pl.volume) + pl.fader;
+  info.skipped = pl.skipped;
   return info;
 }
 

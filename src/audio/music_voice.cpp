@@ -39,6 +39,20 @@ std::size_t MusicVoice::read(float* stereo, std::size_t frames) {
   return done;
 }
 
+bool MusicVoice::seek(std::uint64_t frame) {
+  if (loop_.on && frame >= loop_.end && loop_.end > loop_.start)
+    frame = loop_.start + (frame - loop_.start) % (loop_.end - loop_.start);
+  if (frame >= source_->length() || !source_->seek(frame)) {
+    ended_ = done_ = true;
+    return false;
+  }
+  position_ = frame;
+  ended_ = false;
+  resampler_.reset();
+  if (started_) fade_ = 0;
+  return true;
+}
+
 void MusicVoice::add_to(float* out, std::size_t frames) {
   if (done_) return;
   if (!started_) {

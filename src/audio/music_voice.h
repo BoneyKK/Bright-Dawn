@@ -30,6 +30,11 @@ class MusicVoice {
   void finish() { loop_.on = false; }
   // Goes quiet over kRampSeconds, then is done.
   void stop() { stopping_ = true; }
+  // Goes to `frame` of its file; past the loop's end, to where the loop
+  // would have brought it. Before it is first heard, without a sound;
+  // later, it comes in again over kRampSeconds. False if the file could not
+  // go there (it is then done).
+  bool seek(std::uint64_t frame);
 
   // Adds `frames` frames of it to `out` (interleaved stereo).
   void add_to(float* out, std::size_t frames);
