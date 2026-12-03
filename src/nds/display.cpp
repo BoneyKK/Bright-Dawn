@@ -534,9 +534,14 @@ void Display::vertical_blank() {
       default: sides.assign(main_.side_shown().size(), 0u); break;
     }
     if (main_shown.kept == nullptr && ((main_.control() >> DisplayEngine::kDisplayModeShift) & 3) == 1)
-      capture_at_sides(main_fill, &sides);
+      capture_at_sides(main_fill, &sides, &(main_on_top ? top_ : bottom_));
+  } else if (modern_ && !main_.sides() && !by_hardware_[0] && main_shown.kept == nullptr &&
+             ((main_.control() >> DisplayEngine::kDisplayModeShift) & 3) == 1) {
+    // Without the sides: the screen's 256 columns only.
+    std::vector<std::uint32_t> none;
+    capture_at_sides(main_fill, &none, &(main_on_top ? top_ : bottom_));
   }
-  if (by_hardware_[0] && main_.sides()) capture_at_sides(main_fill, nullptr);
+  if (by_hardware_[0] && (main_.sides() || modern_)) capture_at_sides(main_fill, nullptr, nullptr);
   if (blending_ && frame_fills_[1].brightness != bright_now_.value) {
     bright_before_ = bright_now_;
     bright_now_ = Bright{frame_fills_[1].brightness, statistics_.frames};
@@ -915,7 +920,7 @@ Display::Blur Display::blur_between(const std::vector<std::uint32_t>& kept, cons
   return found;
 }
 
-void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sides) {
+void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sides, std::vector<std::uint32_t>* screen) {
   // Each line's registers: as recorded for the graphics hardware, or, where
   // the processor drew the line, the background controls at the end.
   const bool hardware = sides == nullptr;
@@ -966,6 +971,12 @@ void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sid
   if (blur.radius < 0) return;
   const std::vector<std::uint8_t>& layers = main_.side_layers();
   constexpr std::size_t kAcross = 2 * DisplayEngine::kSideColumns;
+  // The screen's 256 columns too (modern): marked where that background is
+  // on top.
+  const bool middle = modern_;
+  const std::vector<std::uint8_t>& on_top = main_.layers();
+  const bool middle_known = hardware || (screen != nullptr && screen->size() == static_cast<std::size_t>(kWidth) * kHeight &&
+                                         on_top.size() == static_cast<std::size_t>(kWidth) * kHeight);
   for (int line = 0; line < kHeight; ++line) {
     int background;
     DisplayEngine::BitmapLine b;
@@ -973,7 +984,11 @@ void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sid
     if (row < 0) continue;
     if (hardware) {
       words(line)[23] |= 1u << (background - 2);
+      if (middle) words(line)[23] |= Frame2D::kCaptureMiddle;
     } else {
+      if (middle && middle_known)
+        for (std::size_t i = static_cast<std::size_t>(line) * kWidth; i < (static_cast<std::size_t>(line) + 1) * kWidth; ++i)
+          if (on_top[i] == background) (*screen)[i] |= DisplayEngine::kCapturedBelow;
       // Where that background is on top, or nothing is.
       for (std::size_t i = static_cast<std::size_t>(line) * kAcross; i < (static_cast<std::size_t>(line) + 1) * kAcross &&
                                                                      i < sides->size() && i < layers.size();
@@ -985,6 +1000,7 @@ void Display::capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sid
                                                         b.repeated ? b.height : captured_rows(chosen->pixels, row, b.height, kNotCaptured)};
   }
   fill.lines.sides_only = true;
+  fill.lines.middle = middle && middle_known;
   fill.lines.blur = static_cast<std::uint8_t>(blur.radius);
   fill.lines.offset = blur.offset;
   fill.capture = chosen->number;

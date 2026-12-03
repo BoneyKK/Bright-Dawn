@@ -20,6 +20,7 @@ layout(location = 1) in vec4 v_colour;
 layout(location = 2) flat in uvec4 v_info;
 layout(location = 3) in float v_w_depth;
 layout(location = 4) noperspective in vec3 v_corner;
+layout(location = 5) noperspective in vec2 v_place;
 
 layout(location = 0) out vec4 o_colour;
 layout(location = 1) out vec4 o_fog;
@@ -95,6 +96,11 @@ float on_edge() {
 void main() {
   // Before anything is discarded, while the pixels around are there.
   const float edge = on_edge();
+  // Without perspective (nds::HardwareScene::kFlat), the texel coordinates
+  // at the top left corner of this DS pixel, where the DS takes them: how
+  // they change for a DS pixel across and down, back from here.
+  const vec2 per_x = dFdx(v_texel), per_y = dFdy(v_texel);
+  const float across = dFdx(v_place.x), down = dFdy(v_place.y);
   vec4 colour = v_colour;
   uint flags = v_info.z;
   uint mode = flags & 3u;
@@ -103,8 +109,17 @@ void main() {
   if ((flags & 4u) != 0u) {
     ivec2 size = ivec2(int(v_info.y & 0xFFFFu), int(v_info.y >> 16));
     ivec2 place = ivec2(int(v_info.x & 0xFFFFu), int(v_info.x >> 16));
-    vec4 texel = (flags & 256u) != 0u ? smoothed_texel(v_texel, place, size, flags)
-                                      : atlas_texel(ivec2(floor(v_texel)), place, size, flags);
+    vec2 at = v_texel;
+    if ((flags & 1024u) != 0u && abs(across) > 1e-6 && abs(down) > 1e-6) {
+      const vec2 inside = fract(v_place);
+      // The DS's coordinates are whole sixteenths of a texel: one that is
+      // on a texel's first is not taken as the one before for want of
+      // precision.
+      at -= inside.x / across * per_x + inside.y / down * per_y;
+      at += 1.0 / 1024.0;
+    }
+    vec4 texel = (flags & 256u) != 0u ? smoothed_texel(at, place, size, flags)
+                                      : atlas_texel(ivec2(floor(at)), place, size, flags);
     if (mode == 0u) {
       colour = texel * v_colour;
     } else if (mode == 1u) {

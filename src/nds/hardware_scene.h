@@ -61,6 +61,11 @@ struct HardwareScene {
   // PolygonRenderer::smoothed_texel()).
   static constexpr std::uint32_t kSmooth = 1u << 8;
   static constexpr std::uint32_t kOwnAlpha = 1u << 9;
+  // Drawn without perspective (a HUD, a menu): each texel is taken where the
+  // DS takes it, at the top left corner of its pixel, not at a point inside
+  // it (the last column of a picture that runs right to left in its
+  // texture is then the DS's, not the texel past it).
+  static constexpr std::uint32_t kFlat = 1u << 10;
 
   // How a run of triangles is drawn.
   enum class Kind : std::uint8_t {
@@ -226,6 +231,9 @@ struct CaptureLines {
   // pixels are marked; the screen's 256 columns show video memory as it is
   // (a capture the game changed since, as a menu blurs the field under it).
   bool sides_only = false;
+  // Modern: the screen's 256 columns too, where marked: the capture at its
+  // own resolution, changed as at the sides (Display::capture_at_sides).
+  bool middle = false;
   // And blurred there as the game blurred it: a box this many DS pixels
   // each way from each pixel (0 for none).
   std::uint8_t blur = 0;

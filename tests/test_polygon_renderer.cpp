@@ -972,6 +972,12 @@ TEST(renderer_scene_for_the_graphics_hardware) {
   f.io.write(PolygonRenderer::kAlphaTestReference, 2, 10);
   f.r.build_scene(f.frame, f.video);
   CHECK(scene.alpha_threshold == 21.5f / 63.0f);
+  // Without perspective (a HUD, a menu), its texels are taken where the DS
+  // takes them.
+  CHECK((scene.vertices[6].info[2] & Scene::kFlat) == 0);
+  f.frame.polygons[1].flat = true;
+  f.r.build_scene(f.frame, f.video);
+  CHECK((scene.vertices[6].info[2] & Scene::kFlat) != 0 && (scene.vertices[0].info[2] & Scene::kFlat) == 0);
 }
 
 // With w as the depth, the graphics hardware gets w too: the polygon with

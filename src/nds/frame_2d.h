@@ -36,8 +36,12 @@ struct Frame2D {
   //  19    blend control | blend alpha << 16
   //  20    blend brightness | master brightness << 16
   //  21    which palette copy, 22 which sprite attribute copy
-  //  23    unused
+  //  23    bits 0 and 1: background 2 or 3 is a bitmap in the place of a
+  //        kept capture the game changed since (a menu's blurred field;
+  //        Display::capture_at_sides), to show at the sides; kCaptureMiddle:
+  //        in the screen's 256 columns too
   static constexpr int kWords = 24;
+  static constexpr std::uint32_t kCaptureMiddle = 1u << 2;
   static constexpr std::size_t kCopySize = 0x400;  // A palette or sprite attribute copy: 1 KiB.
 
   bool by_hardware = false;    // Drawn by the graphics hardware (else by the processor).

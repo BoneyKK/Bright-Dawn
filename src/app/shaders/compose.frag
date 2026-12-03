@@ -34,11 +34,14 @@
 // capture is as wide as the scene, its bank's 256 columns in the middle: a
 // capture of all of each line of a bank has sides made as a screen's are
 // (the second source's sides too, if it is a kept capture); others' sides
-// are black. Where the put map is for the sides only (u_put_sides.x: a
-// capture the game has changed since, as a menu blurs the field under it),
-// the screen's 256 columns are as they are, and the sides show the capture
-// blurred as the game blurred it (u_put_sides.y: a box that many DS pixels
-// each way), lighter or darker as the game made it (u_put_sides.z).
+// are black. Where the put map is for a capture the game has changed since
+// (u_put_sides.x; as a menu blurs the field under it), the sides show the
+// capture blurred as the game blurred it (u_put_sides.y: a box that many DS
+// pixels each way), lighter or darker as the game made it (u_put_sides.z);
+// the screen's 256 columns are as they are (u_put_sides.x is 1), or, with
+// the modern effects (2), show it so too where they are marked: at the
+// capture's own resolution, blurred smoothly (blurred_smooth()), not the
+// 256 by 192 pixels of video memory.
 #version 450
 
 layout(location = 0) in vec2 v_place;
@@ -234,6 +237,25 @@ vec3 blurred_kept(sampler2D kept, vec2 bank, float r) {
   return sum / float((2 * n + 1) * (2 * n + 1));
 }
 
+// The modern version: the same box (2r + 1 DS pixels across, as the
+// game's), at the capture's own resolution: taps less than half a DS pixel
+// apart for the game's usual box (r = 1), at most 9 by 9 of them, each
+// blended between the four nearest pixels, so the field under a menu is
+// soft and even, not in blocks of DS pixels.
+vec3 blurred_smooth(sampler2D kept, vec2 bank, float r) {
+  const float half_width = r + 0.5;
+  const int n = min(int(ceil(2.0 * half_width)), 4);
+  const float step = (half_width - 0.25) / float(n);
+  vec3 sum = vec3(0.0);
+  for (int j = -n; j <= n; ++j)
+    for (int i = -n; i <= n; ++i) {
+      vec2 p = bank + vec2(float(i), float(j)) * step;
+      p.y = clamp(p.y, 0.0, 255.5);
+      sum += kept_colour(kept, p, true);
+    }
+  return sum / float((2 * n + 1) * (2 * n + 1));
+}
+
 // Where in its bank u_put shows at `at` of the screen; false where it shows
 // nothing. Past the bank's sides (`sides`), as far as the capture is wide;
 // never past that (no pixel of its edge repeated).
@@ -274,6 +296,23 @@ bool side_pixel(vec2 at, out vec4 pixel) {
   return true;
 }
 
+// A kept capture's pixel at `bank` where it stands for a bitmap the game
+// changed (u_put_sides): blurred and lightened as the game did, smoothly
+// above the DS's resolution when modern (mode 2).
+vec3 kept_below(vec2 bank) {
+  const bool changed = u_put_sides.x != 0u;
+  vec3 c;
+  if (changed && u_put_sides.x == 2u)
+    c = u_put_sides.y != 0u ? blurred_smooth(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank, true);
+  else
+    c = changed && u_put_sides.y != 0u ? blurred_kept(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank, u_put_sides.w != 0u);
+  if (changed) {
+    const uvec3 o = (uvec3(u_put_sides.z) >> uvec3(0u, 8u, 16u)) & 0xFFu;
+    c = clamp(c + (vec3(o) - 128.0) / 63.0, 0.0, 1.0);
+  }
+  return c;
+}
+
 // The screen at `at` (its pixel `screen`; past its sides if `side`) with
 // what u_scene holds at `inside` put in.
 vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
@@ -286,12 +325,8 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
   vec2 bank;
   // Modern, in widescreen: past the edge of a bitmap that shows it too.
   const bool past = side || (modern() && u_wide.x > 0.5);
-  if ((bytes.r & 1u) != 0u && u_put_info.x != 0u && (side || u_put_sides.x == 0u) && put_at(at, past, bank)) {
-    below = side && u_put_sides.y != 0u ? blurred_kept(u_put, bank, float(u_put_sides.y)) : kept_colour(u_put, bank, u_put_sides.w != 0u);
-    if (side && u_put_sides.x != 0u) {
-      const uvec3 o = (uvec3(u_put_sides.z) >> uvec3(0u, 8u, 16u)) & 0xFFu;
-      below = clamp(below + (vec3(o) - 128.0) / 63.0, 0.0, 1.0);
-    }
+  if ((bytes.r & 1u) != 0u && u_put_info.x != 0u && (side || u_put_sides.x != 1u) && put_at(at, past, bank)) {
+    below = kept_below(bank);
     if (lit) below = brightened(below, uint(u_brightness.x + 0.5) + 1u, u_brightness.y);
   }
   uint mark = bytes.a;
@@ -337,11 +372,14 @@ vec3 side(vec2 at, vec2 inside, bool lit) {
   const vec2 end = vec2(clamp(at.x, 0.5 / 256.0, 255.5 / 256.0), at.y);
   // A kept capture put in at the line's end, past it.
   vec2 bank;
-  if (u_put_info.x != 0u && (uint(texture(u_screen, end).r * 255.0 + 0.5) & 1u) != 0u && put_at(at, true, bank))
-    c = kept_colour(u_put, bank, u_put_sides.w != 0u);
+  const bool kept = u_put_info.x != 0u && (uint(texture(u_screen, end).r * 255.0 + 0.5) & 1u) != 0u && put_at(at, true, bank);
+  if (kept) c = kept_below(bank);
   const uint line = min(uint(at.y * 192.0), 191u);
   const uint word = line / 32u;
-  if (u_wide.w > 0.5 && ((u_wide_rows[word / 4u][word % 4u] >> (line % 32u)) & 1u) != 0u) {
+  // Where the capture stands for a bitmap over the 3D at the line's end
+  // (no 3D mark there), the 3D is under that bitmap, not over it.
+  const bool covered = kept && uint(texture(u_screen, end).a * 255.0 + 0.5) == 0u;
+  if (!covered && u_wide.w > 0.5 && ((u_wide_rows[word / 4u][word % 4u] >> (line % 32u)) & 1u) != 0u) {
     const vec4 scene = scene_at(inside);
     if (scene.a >= 0.5 / 63.0) {
       vec3 s = scene.rgb / scene.a;

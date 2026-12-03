@@ -754,6 +754,31 @@ TEST(polygons_a_flat_shape_without_a_texture_reaches_the_wide_sides) {
   CHECK(right_most(wide, 1) == 256);
 }
 
+TEST(polygons_a_flat_shape_out_of_the_ds_view_stays_out_of_the_wide_frame) {
+  // A shape the game put past the screen's left edge (a menu's dark box,
+  // its right side on the edge) is out of sight on the DS, and stays so in
+  // the wide picture; one that reaches into the screen goes on as before.
+  Fixture f;
+  f.g.set_wide(true);
+  f.send(GeometryEngine::kViewport, {kWholeScreen});
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(-2 * W, 0);
+  f.v(-W, 0);
+  f.v(-W, W / 2);
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(-2 * W, 0);
+  f.v(-W + W / 8, 0);
+  f.v(-W, W / 2);
+  f.swap();
+  // (The DS's own frame keeps what its cut leaves of the first: a line on
+  // the edge, which covers no pixel.)
+  REQUIRE(f.g.wide_finished().polygons.size() == 1);
+  const auto& wide = f.g.wide_finished();
+  int right = -1000;
+  for (unsigned i = 0; i < wide.polygons[0].size; ++i) right = std::max(right, wide.vertices[wide.polygons[0].first + i].x);
+  CHECK(right > 0);
+}
+
 TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
   Fixture f;
   f.g.set_wide(true);

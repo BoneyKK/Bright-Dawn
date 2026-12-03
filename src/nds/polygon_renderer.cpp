@@ -373,6 +373,7 @@ const HardwareScene& PolygonRenderer::build_into(HardwareScene& scene, const Geo
       // so nothing of it is left out for its alpha.
       u32 info[4] = {0, 0, (shadow ? 0u : shape.mode) | (shape.fog ? HardwareScene::kFog : 0u), shape.number};
       const GeometryEngine::Polygon& polygon = *shape.polygon;
+      if (polygon.flat) info[2] |= HardwareScene::kFlat;
       // Polygons drawn without perspective (a HUD, a menu, a message box)
       // stay at the DS's whole pixels: their pieces are made to meet there,
       // and between them they can leave gaps of less than a pixel, which a

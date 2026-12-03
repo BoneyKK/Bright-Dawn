@@ -681,7 +681,8 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   if (put != nullptr && lines != nullptr) {
     uniforms.put_info[0] = 1;
     put_lines(*lines);
-    uniforms.put_sides[0] = sides_only ? 1u : 0u;
+    // 1: at the sides only; 2: in the screen's 256 columns too (modern).
+    uniforms.put_sides[0] = sides_only ? (lines->middle && modern_effects() ? 2u : 1u) : 0u;
     uniforms.put_sides[1] = sides_only ? lines->blur : 0u;
     uniforms.put_sides[3] = turned(*lines) ? 1u : 0u;
     // The difference for each part, plus 128, a byte each.

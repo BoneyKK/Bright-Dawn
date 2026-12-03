@@ -580,7 +580,12 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   pixels only. For widescreen: the kept capture is wide, and the game's
   change to it is measured from the bank (a box blur of radius 0 to 3 and
   a change of each colour part), not taken from its code. On the cave save
-  the fit is within 1/64 of each part.
+  the fit is within 1/64 of each part. With modern effects (above 1x or in
+  widescreen) the screen's 256 columns show it too (`DisplayEngine::layers`,
+  `Frame2D::kCaptureMiddle`): the field at the picture's resolution, its blur
+  taken smoothly between the texels (`blurred_smooth`), not the DS's 256 by
+  192 blurred bank. At the sides the capture stands for its bitmap: where the
+  bitmap is above the 3D layer, the 3D is under it there too.
 - *Box test by a wider view* (`GeometryEngine::kWideBoxTimes`): the DS
   tests boxes against its 4:3 view. For widescreen: x within 3/2 of w (the
   wide picture shows 4/3). The game draws more models than it would.
@@ -651,7 +656,17 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   (`GeometryEngine::add_wide_polygon`): a flat polygon without a texture
   (the rays of light at a battle's start) is cut at the wide view, not at
   the DS's; flat textured ones (menus, boxes) stay on the DS's view, for the
-  widescreen HUD.
+  widescreen HUD. A shape wholly on or past one edge of the DS's view (a
+  menu's dark box left of the screen) is out of sight on the DS and is left
+  out of the wide frame (`out_of_view`).
+- *Texels of flat polygons where the DS takes them* (`scene.frag`,
+  `HardwareScene::kFlat`): the DS takes a pixel's texel at the pixel's top
+  left corner; the graphics hardware above 1x at points inside it. For a
+  picture that runs right to left in its texture (a menu's mirrored corner)
+  that is the texel past its end, a line of another picture of the atlas.
+  For polygons without perspective (HUD, menus), each texel is taken at the
+  top left corner of its DS pixel, so they are the DS's texels at every
+  scale; polygons with perspective are sampled inside their pixels.
 - *Smooth 3D textures* (`scene.frag`, `raster.comp`): the DS takes one texel.
   For *Textures in 3D scenes: Smooth*: four texels mixed in each texture's
   own place in the atlas, with its wrap, mirror and clamp. Polygons that use

@@ -260,11 +260,11 @@ void DisplayEngine::draw_line(int line) {
   for (auto& lines : bitmap_lines_) lines[static_cast<std::size_t>(line)].on = false;
   draw_layers(line, false);
   for (std::size_t x = 0; x < static_cast<std::size_t>(kWidth); ++x) mixed_[x] = top_[x].colour;
-  if (sides_ && line >= 0 && line < kHeight) {
+  if ((sides_ || keep_layers_) && line >= 0 && line < kHeight) {
     layers_.resize(static_cast<std::size_t>(kWidth) * kHeight, 5);
     for (std::size_t x = 0; x < static_cast<std::size_t>(kWidth); ++x)
       layers_[static_cast<std::size_t>(line) * kWidth + x] = top_[x].layer;
-  } else if (!sides_ && !layers_.empty()) {
+  } else if (!sides_ && !keep_layers_ && !layers_.empty()) {
     layers_.clear();
   }
 

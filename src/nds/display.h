@@ -148,7 +148,12 @@ class Display {
   // kept though its bank is written over, and a capture's sides are kept
   // for the background that shows it to go on past its edges
   // (DisplayEngine::set_capture_sides). Off: as before.
-  void set_modern_effects(bool on) { modern_ = on; }
+  // A menu's background made from a kept capture of the field is drawn
+  // anew from that capture across the whole screen (capture_at_sides()).
+  void set_modern_effects(bool on) {
+    modern_ = on;
+    main_.set_keep_layers(on);
+  }
   // For checks: the processor draws the pictures the graphics hardware
   // draws too.
   void set_check_2d(bool on) { check_2d_ = on; }
@@ -304,14 +309,17 @@ class Display {
   // marked where they show `shown`, into `sides`.
   void make_sides(const std::vector<std::uint32_t>& from, const Shown& shown, std::vector<std::uint32_t>& sides) const;
 
-  // Widescreen: where the background under all the others on the main
-  // engine (DisplayEngine::side_background) is a bitmap in the place of a
-  // kept capture, though the game has changed it since (blurred it:
-  // blur_between()), the sides of the screen show that capture's sides,
-  // blurred as much, in `fill`. The side pixels are marked: in `sides`
-  // where the processor drew them; else (null) the lines the graphics
-  // hardware draws (Frame2D word 23).
-  void capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sides);
+  // Widescreen, or the modern effects: where the background under all the
+  // others on the main engine (DisplayEngine::side_background) is a bitmap
+  // in the place of a kept capture, though the game has changed it since
+  // (blurred it: blur_between()), the sides of the screen show that
+  // capture's sides, blurred as much, in `fill`. With the modern effects
+  // the screen's 256 columns do too, where that background is on top: the
+  // capture at its own resolution, not the bank's 256 by 192 (a menu's
+  // background is the field, blurred and lightened). The pixels are
+  // marked: in `sides` and `screen` where the processor drew them; else
+  // (null) the lines the graphics hardware draws (Frame2D word 23).
+  void capture_at_sides(ScreenFill& fill, std::vector<std::uint32_t>* sides, std::vector<std::uint32_t>* screen);
 
   // Starts this frame's capture by the graphics hardware.
   void start_hardware_capture();

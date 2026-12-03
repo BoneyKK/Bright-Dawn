@@ -181,6 +181,9 @@ class DisplayEngine {
   // the effects; without the processor's 3D picture.
   static constexpr int kSideColumns = 44;
   void set_sides(bool on) { sides_ = on; }
+  // Keeps the top layer of each pixel (layers()) without the sides too: for
+  // a kept capture under a menu drawn anew (Display::capture_at_sides).
+  void set_keep_layers(bool on) { keep_layers_ = on; }
   // The widescreen HUD's moves for this frame (WideHud), or null: sprites
   // drawn further across by entry, areas of backgrounds moved, on the
   // screen and at the sides. Null draws as without it.
@@ -213,9 +216,10 @@ class DisplayEngine {
   const std::vector<std::uint32_t>& side_mixed() const { return side_mixed_; }
   const std::vector<std::uint32_t>& side_shown() const { return side_shown_; }
   const std::vector<std::uint8_t>& side_layers() const { return side_layers_; }
-  // Widescreen: the top layer of each pixel of the screen (kWidth *
-  // kHeight, Dot::layer), for where a kept capture can go on past its
-  // bitmap's edges (Display::put_in); empty without the sides.
+  // Widescreen, or set_keep_layers(): the top layer of each pixel of the
+  // screen (kWidth * kHeight, Dot::layer), for where a kept capture can go
+  // on past its bitmap's edges (Display::put_in) or is drawn anew
+  // (Display::capture_at_sides); empty without either.
   const std::vector<std::uint8_t>& layers() const { return layers_; }
   // Main memory, for the sides: a background that the game fills from a
   // wider picture there as it scrolls (a battle's backdrop, 512 across)
@@ -321,6 +325,7 @@ class DisplayEngine {
   // draw_tiles() where the HUD moves an area of the background on the line.
   void draw_tiles_moved(unsigned background, int line);
   bool sides_ = false;
+  bool keep_layers_ = false;
   std::vector<std::uint32_t> side_mixed_, side_shown_;
   std::vector<std::uint8_t> side_layers_;
   std::vector<std::uint8_t> layers_;

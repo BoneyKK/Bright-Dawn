@@ -24,6 +24,8 @@
 // capture_at_sides()), the pixel is marked to show the capture (the lowest
 // bit of red: nds::DisplayEngine::kCapturedBelow), and where nothing is
 // drawn over it.
+// With nds::Frame2D::kCaptureMiddle (the modern effects), the screen's
+// 256 columns are marked so too, where that bitmap is on top.
 //
 // The widescreen HUD (nds::WideHud): after the lines, its moves for the
 // frame (nds::HudPlan::to_words()): sprites drawn further across by entry,
@@ -55,6 +57,7 @@ layout(set = 3, binding = 0) uniform Engine {
 const int kWidth = 256, kHeight = 192, kSide = 44;
 const uint kWhite = 0x3FFFFu;
 const uint kMark3D = 1u << 31;
+const uint kCaptureMiddle = 1u << 2;  // nds::Frame2D::kCaptureMiddle
 
 // The line's registers.
 uint w[24];
@@ -720,8 +723,20 @@ void main() {
   }
   if (side) {
     // Marked to show the kept capture, or not.
-    const bool captured = display_mode == 1u && base >= 2 && ((w[23] >> uint(base - 2)) & 1u) != 0u &&
-                          (top.layer == uint(base) || top.layer == 5u);
+    const bool on_capture = display_mode == 1u && base >= 2 && ((w[23] >> uint(base - 2)) & 1u) != 0u;
+    // The capture stands for its bitmap here: where the bitmap is above the
+    // 3D layer (a smaller priority), the 3D is under it, as on the screen,
+    // not over it (a menu's background on a line where the 3D layer is on).
+    const bool covers_3d = on_capture && (mark & kMark3D) != 0u &&
+                           (background_control(uint(base)) & 3u) < (background_control(0u) & 3u);
+    const bool captured = on_capture && (top.layer == uint(base) || top.layer == 5u || covers_3d);
+    bytes.r = (bytes.r & 0xFEu) | (captured ? 1u : 0u);
+    if (covers_3d) bytes.a = 0u;
+  } else if (!second_engine && (w[23] & kCaptureMiddle) != 0u) {
+    // The screen's 256 columns too (nds::Frame2D::kCaptureMiddle): where the
+    // bitmap in the capture's place is on top.
+    const bool captured = display_mode == 1u && (((w[23] & 1u) != 0u && top.layer == 2u) ||
+                                                 ((w[23] & 2u) != 0u && top.layer == 3u));
     bytes.r = (bytes.r & 0xFEu) | (captured ? 1u : 0u);
   }
   o_colour = vec4(bytes) / 255.0;

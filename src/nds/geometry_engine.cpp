@@ -87,6 +87,20 @@ Vertex crossing(const Vertex& a, const Vertex& b, i64 d1, i64 d2) {
   return v;
 }
 
+// Whether every corner is on or past the same edge of the DS's view (x or
+// y at -w or w): the polygon covers none of its pixels.
+bool out_of_view(const Vertex* v, std::size_t size) {
+  bool left = true, right = true, bottom = true, top = true;
+  for (std::size_t i = 0; i < size; ++i) {
+    const i64 w = std::abs(static_cast<i64>(v[i].w));
+    left = left && v[i].x <= -w;
+    right = right && v[i].x >= w;
+    bottom = bottom && v[i].y <= -w;
+    top = top && v[i].y >= w;
+  }
+  return size != 0 && (left || right || bottom || top);
+}
+
 // A polygon without perspective, cut to the view, that reaches both sides of
 // the screen (x = -w and w): the corners on them moved on to the sides of a
 // picture a third wider (x = -4/3 w and 4/3 w), with their depth, colours
@@ -1219,6 +1233,9 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // are textured: it too goes as far as the wide picture shows, so the
   // effect is not cut off at the DS's 4:3 edges.
   const bool shape = polygon.flat && ((polygon.texture >> 26) & 7) == 0;
+  // But a shape wholly out of the DS's view is one the game put out of
+  // sight (a menu's dark box past the screen's left edge): not shown.
+  if (shape && out_of_view(corners, count)) return;
   const bool cut = polygon.flat && !shape ? cut_to_view(corner, size, false)
                                           : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
   if (polygon.flat && size >= 3) widen_across(corner, size);
