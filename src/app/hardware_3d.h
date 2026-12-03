@@ -26,7 +26,7 @@
 // without the master brightness, as its recipe says (nds::CaptureRecipe):
 // the main engine's picture with the scene or the scene alone, blended with
 // a bank of video memory or with a capture made before, into a texture laid
-// out as its bank. Four are kept, those the console keeps among them. A
+// out as its bank. Five are kept, those the console keeps among them. A
 // screen marked where it shows one (nds::DisplayEngine::kCapturedBelow) is
 // drawn with it put in at its resolution, under the scene, as each line's
 // map says (nds::CaptureLines): shown as its bank is, or as a bitmap
@@ -66,6 +66,9 @@ namespace bd::app {
 class Hardware3D {
  public:
   static constexpr int kLargestScale = 8;
+  // The captures the console keeps (nds::Display::kKept); one more is kept
+  // here, the one being made.
+  static constexpr std::size_t kConsoleKept = 4;
 
   Hardware3D() = default;
   Hardware3D(const Hardware3D&) = delete;
@@ -113,7 +116,7 @@ class Hardware3D {
   // `sides`: the source's sides (nds::Display::capture_sides()), or null.
   bool capture(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
                const std::vector<std::uint32_t>& source, std::uint64_t number, int scale,
-               const std::array<std::uint64_t, 3>& keep = {}, const std::vector<std::uint32_t>* sides = nullptr);
+               const std::array<std::uint64_t, kConsoleKept>& keep = {}, const std::vector<std::uint32_t>* sides = nullptr);
   // Frame rate (docs/DEVELOPMENT.md, "Frame rate"): a capture made for the
   // screen only, between two of the game's: as capture() would make it of
   // `scene` (a scene between two of the game's) and `source`, with the
@@ -363,7 +366,7 @@ class Hardware3D {
   SDL_GPUTexture* depth_ = nullptr;
   std::array<SDL_GPUTexture*, 2> outputs_{};  // For the top and the bottom screen,
   std::array<SDL_Texture*, 2> shown_{};       // as textures of the renderer.
-  std::array<Kept, 4> kept_{};
+  std::array<Kept, kConsoleKept + 1> kept_{};
   // Frame rate: the captures made between the game's (capture_between()),
   // the last at chain_at_, and the numbers they are given: apart from the
   // console's.

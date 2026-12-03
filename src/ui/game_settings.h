@@ -23,6 +23,7 @@ inline constexpr std::string_view kScale = "display.scale";
 inline constexpr std::string_view kArrangement = "display.arrangement";
 inline constexpr std::string_view kPreviousArrangement = "display.previous_arrangement";
 inline constexpr std::string_view kTouchScreenFirst = "display.touch_screen_first";
+inline constexpr std::string_view kTitleLogo = "display.title_logo";
 inline constexpr std::string_view kGap = "display.gap";
 inline constexpr std::string_view kScaling = "display.scaling";
 inline constexpr std::string_view kScreenFilter = "display.filter";

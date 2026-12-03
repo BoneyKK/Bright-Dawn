@@ -65,6 +65,10 @@ std::vector<SettingDef> game_setting_definitions() {
   defs.push_back(previous);
   defs.push_back(toggle(key::kTouchScreenFirst, "Display", "Touch screen first",
                         "Puts the touch screen above or left of the other.", false));
+  defs.push_back(toggle(key::kTitleLogo, "Display", "Title logo on the touch screen",
+                        "On the game's title, shows its logo from the top screen on the touch screen too, above "
+                        "its text: most of use with Bottom screen only. With the graphics hardware.",
+                        true));
   defs.push_back(number(key::kGap, "Display", "Gap between the screens",
                         "Sets the space between the screens, in DS pixels.", 0, 96, 0));
   defs.push_back(choice(key::kScaling, "Display", "Scaling",

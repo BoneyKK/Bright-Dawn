@@ -322,11 +322,12 @@ void Display::start_hardware_capture() {
   // In place of a capture no longer in video memory, else of the oldest;
   // not of the one this capture reads. One that a picture shows (a
   // background behind a menu, say) is kept while it is there.
-  std::size_t pick = kept_.size();
-  for (std::size_t i = 0; i < kept_.size(); ++i) {
+  const std::size_t slots = modern_ ? kept_.size() : kept_.size() - 1;
+  std::size_t pick = slots;
+  for (std::size_t i = 0; i < slots; ++i) {
     const Kept& k = kept_[i];
     if (&k == held) continue;
-    if (pick == kept_.size() || (k.in_memory ? 1 : 0) < (kept_[pick].in_memory ? 1 : 0) ||
+    if (pick == slots || (k.in_memory ? 1 : 0) < (kept_[pick].in_memory ? 1 : 0) ||
         ((k.in_memory == kept_[pick].in_memory) && k.number < kept_[pick].number))
       pick = i;
   }
@@ -514,7 +515,8 @@ void Display::vertical_blank() {
   // box the game draws in 3D.
   Shown main_shown;
   if (!by_hardware_[0]) main_shown = find_capture(main_, main_on_top ? top_ : bottom_, main_fill);
-  if (!by_hardware_[1]) find_capture(second_, main_on_top ? bottom_ : top_, second_fill);
+  Shown second_shown;
+  if (!by_hardware_[1]) second_shown = find_capture(second_, main_on_top ? bottom_ : top_, second_fill);
   // A capture the game shows (not one put in at the sides only, below).
   capture_shown_ = main_fill.fill == Fill::kCapture || second_fill.fill == Fill::kCapture || main_fill.capture != 0 ||
                    second_fill.capture != 0;
@@ -542,6 +544,10 @@ void Display::vertical_blank() {
     capture_at_sides(main_fill, &none, &(main_on_top ? top_ : bottom_));
   }
   if (by_hardware_[0] && (main_.sides() || modern_)) capture_at_sides(main_fill, nullptr, nullptr);
+  // The second engine's sides, where it shows a whole kept capture as its
+  // bank would (the title's copy): the capture's sides.
+  if (main_.sides() && second_shown.kept != nullptr && second_shown.background < 0 && !main_.side_shown().empty())
+    screen_sides_[main_on_top ? 1 : 0].assign(main_.side_shown().size(), DisplayEngine::kCapturedBelow);
   if (blending_ && frame_fills_[1].brightness != bright_now_.value) {
     bright_before_ = bright_now_;
     bright_now_ = Bright{frame_fills_[1].brightness, statistics_.frames};
@@ -677,13 +683,18 @@ Display::Shown Display::shown_capture(const DisplayEngine& engine, const std::ve
                                       bool through_backgrounds) const {
   Shown best;
   unsigned best_count = 0;
+  // Modern: a copy of a kept capture on the second engine, wherever the game
+  // keeps it.
+  const bool copies = modern_ && &engine == &second_;
   for (const Kept& kept : kept_) {
     // A capture made in this frame is not complete until the frame is: what
     // the engines show now can only be an earlier one. Only one still in
-    // video memory as it was made, as the frame began, can be shown.
-    if (kept.number == 0 || kept.number > statistics_.frames || !kept.in_memory) continue;
+    // video memory as it was made, as the frame began, can be shown, but
+    // for such a copy.
+    if (kept.number == 0 || kept.number > statistics_.frames || (!kept.in_memory && !copies)) continue;
     for (int background = -1; background <= 3; ++background) {
       if (background == 0 || background == 1 || (background >= 2 && !through_backgrounds)) continue;
+      if (!kept.in_memory && background >= 0) continue;
       unsigned count = 0, samples = 0;
       if (background < 0) {
         // Where the screen would show its bank (as display mode 2 does).

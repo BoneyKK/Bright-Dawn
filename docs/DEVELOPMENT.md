@@ -405,10 +405,41 @@ test (which the field uses to leave out models out of view) finds boxes by
 a view a little wider than the wide picture, so those models are drawn at
 the sides, and are ready before they come in; so does the position test
 when the game measures points against its view's planes (the people and
-objects of a town). Its limits: the view-plane test also moves people at
-the sides as if they were on screen, so they can stand in other places than
-on the DS; 3D on both screens at once (the title) stays 4:3; at 1x
-the polygon edges are not smoothed.
+objects of a town). The title shows its 3D on both screens in turn (each
+frame the main engine goes to the other screen and draws that screen's
+scene); there both screens are wide, each showing the last capture of its
+scene with the capture's sides (see *Copy of a capture on the second
+engine*, below), and the stylus touches the touch screen's middle. Its
+limits: the view-plane test also moves people at the sides as if they were
+on screen, so they can stand in other places than on the DS; at 1x the
+polygon edges are not smoothed.
+
+*Title logo on the touch screen* (Settings, Display; on by default) shows
+the title's logo on the touch screen too, above its own text ("Touch the
+Touch Screen" and the copyright), which matters most with *Bottom screen
+only*. On the DS the logo is part of the top screen's 3D scene: two flat
+polygons (no perspective, numbers 61 and 62) as large as the screen, each
+with a 256 by 256 texture, the logo and its dark shadow, drawn over the sky
+and its clouds. The window draws them again over the touch screen's
+picture (`nds/title_logo`, `GameScreen::draw_title_logo`): from the top
+screen's scene as the graphics hardware has it, each texel shaded as
+`scene.frag` shades it and taken at its DS pixel's top left corner, the
+shadow not over the logo (the DS's depth test at one depth), with the touch
+screen's master brightness. It is as large as on the top screen, in the
+middle across, and in the middle of the lines above the touch screen's own
+text (the top of the flat polygons of its scene, 123 on the title), 4 DS
+pixels from it and from the top; smaller only where it would not fit. It is
+drawn at the window's resolution, with the screen filter (sharp, sharp
+with smooth edges or smooth), so above 1x it is as sharp as on the top
+screen. The title is known by what the screens show, not by the game's
+code or memory (`nds::TitleCheck`): the main engine on the other screen
+than in the frame before, for 8 frames in a row, and the logo's polygons
+(after a polygon with perspective as large as the screen, the sky) in the
+scene whose capture the top screen shows in the next frames. The file
+select, which shows the logo too, keeps its 3D on one screen, so it is not
+taken for the title. The logo needs the graphics hardware's 3D (the
+default); with the processor's, it is not shown. Only drawn over the
+picture: the game, its memory and its touches are not changed.
 
 What decides what is drawn, and what the wide view does with each (found
 on the Saha Town save, in the town, west of it on the field and in a
@@ -668,6 +699,19 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   for a picture shown as the screen was (the cross-fade), by the screen's
   lines. In the first frame after a cut the sides are those of the capture
   with the marks of the layer at the screen's edge.
+- *Copy of a capture on the second engine* (`Display::shown_capture`,
+  `Display::kKept`): a screen shows a capture at its resolution where it
+  shows the capture's bank. The title shows the other screen's last
+  capture through the second engine: the game copies it, a line at a time
+  in the horizontal blank, into a small bitmap that the second engine shows
+  (direct colours, banks H and I), and the capture's bank is written over by
+  the next capture. With the modern effects (above 1x or in widescreen), a
+  picture of the second engine that is a kept capture's, pixel for pixel
+  where it was made (three quarters of those looked at), shows that capture
+  at its resolution, with its sides, though it is no longer in its bank; one
+  more capture is kept for it (four, and five by the graphics hardware). At
+  1x without widescreen, as before (the DS's picture). Before, at 4x the
+  title showed each screen sharp and at 1x in turn.
 - *Shapes over the scene as wide as the picture*
   (`GeometryEngine::add_wide_polygon`): a flat polygon without a texture
   (the rays of light at a battle's start) is cut at the wide view, not at

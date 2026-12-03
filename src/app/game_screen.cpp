@@ -65,6 +65,7 @@ GameScreen::~GameScreen() {
   if (bottom_ != nullptr) SDL_DestroyTexture(bottom_);
   for (SDL_Texture* t : enlarged_)
     if (t != nullptr) SDL_DestroyTexture(t);
+  if (logo_texture_ != nullptr) SDL_DestroyTexture(logo_texture_);
 }
 
 void GameScreen::detach() {
@@ -369,6 +370,8 @@ void GameScreen::apply_settings(bool first) {
   // The widescreen HUD: at the wide screen's edges, or centred as the game
   // puts it (nds::WideHud).
   wide_hud_ = wide_ && s.choice(key::kWidescreenHud) == "wide";
+  // The title's logo on the touch screen too.
+  title_logo_ = s.toggle(key::kTitleLogo);
   console_->geometry().set_wide_hud(wide_hud_);
   // Frame rate: the bottom screen's 3D drawn between the game's scenes,
   // with the graphics hardware. Original: as before, nothing recorded.
@@ -1539,7 +1542,14 @@ void GameScreen::draw() {
   } else if (main_screen_pictures_ < kSteadyPictures) {
     ++main_screen_pictures_;
   }
-  layout_.wide_screen = wide_ && main_screen_pictures_ >= kSteadyPictures ? main : -1;
+  if (view_.frame != title_frame_) {
+    title_frame_ = view_.frame;
+    update_title();
+  }
+  layout_.wide_screen = !wide_                                  ? -1
+                        : main_screen_pictures_ >= kSteadyPictures ? main
+                        : both_wide_                               ? 2
+                                                                   : -1;
   screens_ = gfx::lay_out(width, height, layout_);
   // Each screen: the graphics hardware's picture where it made one (at a
   // whole multiple of the DS screen's size), else the console's own. For
@@ -1597,6 +1607,100 @@ void GameScreen::draw() {
   };
   place(0, shown[0], screens_.top, screens_.top_wide);
   place(1, shown[1], screens_.bottom, screens_.bottom_wide);
+  if (title_logo_ && title_shown_) draw_title_logo();
+}
+
+static_assert(Hardware3D::kConsoleKept == nds::Display::kKept, "the graphics hardware keeps the console's captures");
+
+void GameScreen::update_title() {
+  // Only while the 3D goes to the other screen in each frame: the title's
+  // way (nds::TitleCheck), not the field's, which stays on one.
+  const int main = main_screen();
+  bool has_logo = false;
+  if (title_check_.turning() && view_.scene != nullptr && (title_logo_ || wide_)) {
+    nds::TitleLogo found;
+    has_logo = nds::find_title_logo(*view_.scene, found);
+    if (has_logo) {
+      if (found.pixels != logo_.pixels || found.x0 != logo_.x0 || found.y0 != logo_.y0 || found.x1 != logo_.x1 ||
+          found.y1 != logo_.y1) {
+        logo_ = std::move(found);
+        logo_stale_ = true;
+      }
+    } else {
+      text_top_ = nds::text_top(*view_.scene);
+    }
+  }
+  const nds::Display::ScreenFill* top = view_.fills[0];
+  const nds::Display::ScreenFill* bottom = view_.fills[1];
+  title_check_.frame(main, view_.capture, has_logo, top != nullptr ? top->capture : 0);
+  // Widescreen: both wide while each shows a kept capture, which has its
+  // sides (nds::Display::shown_capture() finds the second engine's copy).
+  both_wide_ = title_check_.turning() && top != nullptr && bottom != nullptr && top->fill == nds::Display::Fill::kCapture &&
+               bottom->fill == nds::Display::Fill::kCapture;
+  const bool shown = title_check_.title() && !logo_.empty();
+  if (shown != title_shown_) {
+    title_shown_ = shown;
+    log::writef(log::Level::Info, "title", shown ? "the title is shown (3D on both screens in turn, its logo on the top "
+                                                   "screen's)%s"
+                                                 : "the title is no longer shown%s",
+                shown && title_logo_ ? "; its logo is shown on the touch screen too" : "");
+  }
+}
+
+void GameScreen::draw_title_logo() {
+  const gfx::Rect& r = screens_.bottom;
+  if (r.w <= 0 || r.h <= 0 || logo_.empty()) return;
+  // The master brightness of the touch screen, on the logo as on it.
+  const std::uint16_t brightness = view_.fills[1] != nullptr ? view_.fills[1]->brightness : 0;
+  if (logo_texture_ == nullptr) {
+    logo_texture_ = SDL_CreateTexture(app_.renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC,
+                                      nds::TitleLogo::kWidth, nds::TitleLogo::kHeight);
+    if (logo_texture_ == nullptr) {
+      log::warning("title", std::string("cannot make the title's logo for the touch screen: ") + SDL_GetError());
+      title_logo_ = false;
+      return;
+    }
+    SDL_SetTextureBlendMode(logo_texture_, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    logo_stale_ = true;
+  }
+  if (logo_stale_ || brightness != logo_brightness_) {
+    // Towards white or black by sixteenths, as the screen (Hardware3D::draw).
+    const unsigned direction = brightness >> 14;
+    const unsigned amount = std::min(brightness & 0x1Fu, 16u);
+    std::vector<std::uint32_t> pixels = logo_.pixels;
+    if ((direction == 1 || direction == 2) && amount != 0)
+      for (std::uint32_t& p : pixels) {
+        const std::uint32_t a = p >> 24;
+        std::uint32_t out = a << 24;
+        for (unsigned k = 0; k < 3; ++k) {
+          const std::uint32_t c = (p >> (8 * k)) & 255;
+          const std::uint32_t to = direction == 1 ? c + (a - std::min(c, a)) * amount / 16 : c * (16 - amount) / 16;
+          out |= std::min(to, a) << (8 * k);
+        }
+        p = out;
+      }
+    SDL_UpdateTexture(logo_texture_, nullptr, pixels.data(), nds::TitleLogo::kWidth * 4);
+    logo_stale_ = false;
+    logo_brightness_ = brightness;
+  }
+  SDL_SetTextureScaleMode(logo_texture_, filter_ == gfx::ScreenFilter::Smooth  ? SDL_SCALEMODE_LINEAR
+                                         : filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST
+                                                                               : SDL_SCALEMODE_PIXELART);
+  // The DS's 256 columns: the middle of a wide screen.
+  double left = r.x, across = r.w;
+  if (screens_.bottom_wide) {
+    across = r.w * gfx::kScreenWidth / gfx::kWideWidth;
+    left = r.x + (r.w - across) / 2;
+  }
+  const double px = across / gfx::kScreenWidth, py = r.h / gfx::kScreenHeight;
+  const nds::LogoPlace place = nds::place_title_logo(logo_, text_top_);
+  if (place.scale <= 0) return;
+  const double w = logo_.x1 - logo_.x0, h = logo_.y1 - logo_.y0;
+  const SDL_FRect from{static_cast<float>(logo_.x0), static_cast<float>(logo_.y0), static_cast<float>(w),
+                       static_cast<float>(h)};
+  const SDL_FRect to{static_cast<float>(left + place.x * px), static_cast<float>(r.y + place.y * py),
+                     static_cast<float>(w * place.scale * px), static_cast<float>(h * place.scale * py)};
+  SDL_RenderTexture(app_.renderer, logo_texture_, &from, &to);
 }
 
 void GameScreen::dump_3d() {

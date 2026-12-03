@@ -41,7 +41,7 @@ struct FramePacket {
   std::uint64_t capture = 0;
   nds::CaptureRecipe recipe;
   std::vector<std::uint32_t> capture_source, capture_sides;
-  std::array<std::uint64_t, 3> kept{};
+  std::array<std::uint64_t, nds::Display::kKept> kept{};
   std::uint32_t power_control = 0, main_control = 0;
   nds::HudPlan hud_plan;
 
@@ -82,7 +82,7 @@ struct FrameView {
   const nds::CaptureRecipe* recipe = nullptr;
   const std::vector<std::uint32_t>* capture_source = nullptr;
   const std::vector<std::uint32_t>* capture_sides = nullptr;
-  std::array<std::uint64_t, 3> kept{};
+  std::array<std::uint64_t, nds::Display::kKept> kept{};
   std::uint32_t power_control = 0;
   const FramePacket* packet = nullptr;  // Null: the console's own.
 

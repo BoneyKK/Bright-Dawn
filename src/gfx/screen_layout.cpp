@@ -14,8 +14,10 @@ struct Size {
 // A screen's width at `scale`: a wide one's as 256 * scale * 4 / 3, which
 // is exact where it is whole.
 double screen_width(bool wide, double scale) { return wide ? kScreenWidth * scale * 4 / 3 : kScreenWidth * scale; }
-double top_width(const LayoutOptions& options, double scale) { return screen_width(options.wide_screen == 0, scale); }
-double bottom_width(const LayoutOptions& options, double scale) { return screen_width(options.wide_screen == 1, scale); }
+bool top_is_wide(const LayoutOptions& options) { return options.wide_screen == 0 || options.wide_screen == 2; }
+bool bottom_is_wide(const LayoutOptions& options) { return options.wide_screen == 1 || options.wide_screen == 2; }
+double top_width(const LayoutOptions& options, double scale) { return screen_width(top_is_wide(options), scale); }
+double bottom_width(const LayoutOptions& options, double scale) { return screen_width(bottom_is_wide(options), scale); }
 
 // The pair's size at `scale` (1: in DS pixels).
 Size unscaled_size(const LayoutOptions& options, double scale = 1) {
@@ -40,8 +42,8 @@ ScreenLayout lay_out(int width, int height, const LayoutOptions& options) {
     scale = std::floor(fit + 0.5 / std::max(size.x, size.y));
   }
   layout.scale = scale;
-  layout.top_wide = options.wide_screen == 0 && options.arrangement != Arrangement::BottomOnly;
-  layout.bottom_wide = options.wide_screen == 1;
+  layout.top_wide = top_is_wide(options) && options.arrangement != Arrangement::BottomOnly;
+  layout.bottom_wide = bottom_is_wide(options);
 
   const Size scaled = unscaled_size(options, scale);
   const double h = kScreenHeight * scale;

@@ -583,7 +583,7 @@ const Hardware3D::Kept* Hardware3D::kept(std::uint64_t number) const {
 
 bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
                          const std::vector<std::uint32_t>& source, std::uint64_t number, int scale,
-                         const std::array<std::uint64_t, 3>& keep, const std::vector<std::uint32_t>* sides) {
+                         const std::array<std::uint64_t, kConsoleKept>& keep, const std::vector<std::uint32_t>* sides) {
   if (!ready(scale)) return false;
   const Kept* read = kept(recipe.second_capture);
   const Kept* put = kept(recipe.put_capture);

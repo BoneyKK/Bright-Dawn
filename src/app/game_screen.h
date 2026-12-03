@@ -45,6 +45,7 @@
 #include "ui/game_settings.h"
 #include "gfx/screen_layout.h"
 #include "nds/console.h"
+#include "nds/title_logo.h"
 #include "platform/frame_clock.h"
 
 namespace bd::app {
@@ -188,6 +189,12 @@ class GameScreen {
   // The screen the main engine shows (0 the top, 1 the touch screen): the
   // one that is wide with widescreen on.
   int main_screen() const;
+  // Once a frame of the game, as it is drawn: whether the title is shown
+  // (nds::TitleCheck), its logo, and whether both screens are wide.
+  void update_title();
+  // The title's logo over the touch screen (Settings, Display: Title logo
+  // on the touch screen), where nds::place_title_logo() puts it.
+  void draw_title_logo();
   void draw();
   void capture(bool last);
   // Writes the window's picture as a BMP file; false (logged) if it cannot.
@@ -262,6 +269,21 @@ class GameScreen {
   // row: the wide one only once it stays (the 3D on both screens, as the
   // title has it, switches it every frame).
   int main_screen_seen_ = -1, main_screen_pictures_ = 0;
+  // The title (nds/title_logo.h): the frame last looked at; the check;
+  // both screens wide (widescreen, the 3D on both in turn and each showing
+  // a kept capture); the logo found in the top screen's scene, the first
+  // line of the touch screen's own text, and the logo as a texture, with
+  // the master brightness it was made with.
+  bool title_logo_ = true;  // The setting.
+  std::uint64_t title_frame_ = 0;
+  nds::TitleCheck title_check_;
+  bool title_shown_ = false;
+  bool both_wide_ = false;
+  nds::TitleLogo logo_;
+  int text_top_ = nds::TitleLogo::kHeight;
+  SDL_Texture* logo_texture_ = nullptr;
+  bool logo_stale_ = false;
+  std::uint16_t logo_brightness_ = 0;
   std::uint64_t checked_2d_ = 0, differed_2d_ = 0;  // --check-2d: pictures checked, and those that differ.
   std::string hardware_problem_;  // Why the graphics hardware cannot draw, when it is asked for.
   // The screens as the graphics hardware drew them (top, bottom), where it

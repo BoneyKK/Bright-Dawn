@@ -13,7 +13,8 @@
 // With the graphics hardware's widescreen (app/hardware_3d.h), one screen,
 // the one with the 3D scene, is a third wider (16:9: kWideWidth DS pixels
 // across), its 256 columns in the middle; the other stays 4:3, and in a
-// stack it is centred over or under the wide one.
+// stack it is centred over or under the wide one. Both are wide where the
+// 3D goes to each in turn and each shows it (the title).
 //
 // Nothing here knows about a window system: sizes are in window pixels.
 #pragma once
@@ -37,7 +38,7 @@ struct LayoutOptions {
   Scaling scaling = Scaling::WholeNumbers;
   int gap = 0;                // DS pixels between the screens; 0 or more.
   bool bottom_first = false;  // The touch screen above (or left of) the other.
-  int wide_screen = -1;       // The screen shown wide: 0 the top, 1 the touch screen, -1 neither.
+  int wide_screen = -1;       // The screen shown wide: 0 the top, 1 the touch screen, 2 both, -1 neither.
 };
 
 struct Rect {

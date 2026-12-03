@@ -152,6 +152,7 @@ class Display {
   // anew from that capture across the whole screen (capture_at_sides()).
   void set_modern_effects(bool on) {
     modern_ = on;
+    if (!on) kept_[kKept - 1].number = 0;
     main_.set_keep_layers(on);
   }
   // For checks: the processor draws the pictures the graphics hardware
@@ -196,8 +197,11 @@ class Display {
   std::uint64_t frame_capture() const { return frame_capture_; }
   // The numbers of the captures kept (0 for none): those the graphics
   // hardware is to keep too.
-  std::array<std::uint64_t, 3> kept_numbers() const {
-    return {kept_[0].number, kept_[1].number, kept_[2].number};
+  // Modern, one more: the second engine can show a copy of the capture
+  // before the one in video memory (shown_capture()).
+  static constexpr std::size_t kKept = 4;
+  std::array<std::uint64_t, kKept> kept_numbers() const {
+    return {kept_[0].number, kept_[1].number, kept_[2].number, kept_[3].number};
   }
   const CaptureRecipe& capture_recipe() const { return frame_recipe_; }
   const std::vector<std::uint32_t>& capture_source() const { return capture_source_; }
@@ -348,7 +352,11 @@ class Display {
   // The kept capture still in video memory that `colours` (kWidth * kHeight,
   // the colour in the low 18 bits) show most of, at one pixel in many; it
   // counts if three quarters of those it covers are the same. Through a
-  // background only with `through_backgrounds`.
+  // background only with `through_backgrounds`. Modern: on the second
+  // engine, also a kept capture no longer in video memory, where the
+  // picture shows it as its bank would: the game copies it a line at a time
+  // into a bitmap of that engine as it is shown (the title, whose 3D goes
+  // to each screen in turn, shows the last screen's capture so).
   Shown shown_capture(const DisplayEngine& engine, const std::vector<std::uint32_t>& colours,
                       bool through_backgrounds) const;
   // Marks `marked` DisplayEngine::kCapturedBelow where `colours` are those of
@@ -398,7 +406,7 @@ class Display {
   // and how it is made.
   bool hardware_capture_ = false;
   std::size_t kept_at_ = 0;
-  std::array<Kept, 3> kept_;
+  std::array<Kept, kKept> kept_;  // The last only with the modern effects.
   bool modern_ = false;
   // For each of backgrounds 2 and 3: the kept capture whose sides it goes on
   // with (its number, 0 for none), as DisplayEngine::CaptureSides; whether
