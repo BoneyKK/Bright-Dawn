@@ -35,7 +35,9 @@ layout(set = 3, binding = 0) uniform Scene {
   // draws those of a translucent polygon so); w: 1 where depths are w
   // (nds::HardwareScene::depth_is_w).
   vec4 u_options;
-  vec4 u_edge;  // x: how many pixels a DS pixel is wide.
+  // x: how many pixels a DS pixel is wide; y: for a polygon drawn where it
+  // is as near, how much further it may be (the DS's margin, 0 to 1).
+  vec4 u_edge;
 };
 
 // A texel coordinate inside a texture `size` texels wide: repeated (every
@@ -141,7 +143,9 @@ void main() {
   // Depth by z goes in proportion across the screen, as the graphics
   // hardware takes it; depth by w with perspective.
   float d = clamp(u_options.w > 0.5 ? v_w_depth : gl_FragCoord.z, 0.0, 1.0);
-  gl_FragDepth = d;
+  // Tested (as near or nearer) less the margin; the depth kept is the same
+  // within it.
+  gl_FragDepth = max(d - u_edge.y, 0.0);
   uint depth = uint(d * 16777215.0 + 0.5);
   o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 0.0, 1.0);
   o_fog = vec4(vec3(uvec3(depth >> 16, (depth >> 8) & 255u, depth & 255u)) / 255.0, (flags & 128u) != 0u ? 1.0 : 0.0);

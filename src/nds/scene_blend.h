@@ -138,5 +138,18 @@ using GroupKey = GeometryEngine::GroupKey;
 // For each group of `now`, the index of the same group in `before`, or -1:
 // the n-th group with a key is the n-th with that key before.
 std::vector<int> match(const std::vector<GroupKey>& before, const std::vector<GroupKey>& now);
+// The same, for the groups of two scenes, so that copies of one model (the
+// same key: stalagmites of a cave) are matched to themselves when the game
+// draws one more or one fewer (one left out at the view's edge): where
+// there is more than one group with a key, the n-th is matched to the n-th
+// only if each is the nearest on the screen to the other (within
+// kSameJump); else each group to the one nearest to it on the screen,
+// where it is the nearest to that one too, and the others are new (drawn
+// as the newer scene has them, not blended). Matched by order, a copy
+// after the one left out was blended with its neighbour, drawn for a
+// picture halfway between two stalagmites.
+std::vector<int> match_groups(const std::vector<Group>& before, const std::vector<Group>& now);
+// Two moves on the screen this near (a share of it) are as near.
+constexpr double kSameJump = 1.0 / 1024;
 
 }  // namespace bd::nds::scene_blend

@@ -1037,13 +1037,17 @@ TEST(display_widescreen_sides_of_a_background_filled_from_a_wider_picture) {
 // The widescreen HUD (nds::HudPlan) on the processor's picture: a sprite at
 // the bottom left corner (where the field's map icon is) is drawn the side's
 // width further left, at the wide screen's corner, and none of it is left
-// where it was; with no plan it is drawn as before.
+// where it was; with no plan it is drawn as before. (The shortcuts move
+// only with at least three of their corners there: two more, in L's and
+// R's corners.)
 TEST(engine_draws_a_moved_hud_sprite_at_the_wide_corner) {
   Fixture f;
   f.simple_sprite_tile();
-  for (unsigned n = 1; n < 128; ++n) f.sprite(n, kOff, 0, 0);
+  for (unsigned n = 3; n < 128; ++n) f.sprite(n, kOff, 0, 0);
   f.control(0 | kSprites | kPicture);
   f.sprite(0, 160, 0, kTile3Palette1);  // 8 by 8 at (0, 160).
+  f.sprite(1, 4, 4, kTile3Palette1);
+  f.sprite(2, 4, 230, kTile3Palette1);
   constexpr int kShift = 43, kSide = DisplayEngine::kSideColumns;
   bd::nds::WideHud hud;
   hud.set_shift(kShift);

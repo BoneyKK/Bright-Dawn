@@ -210,3 +210,150 @@ TEST(wide_hud_touch_on_a_moved_icon_maps_back) {
   REQUIRE(scripted.has_value());
   CHECK(scripted->x == 5);
 }
+
+namespace {
+
+constexpr u32 kBubbleTexture = 0x31000400;
+
+// A speech bubble of three flat pieces (its left end, middle and right
+// end), x0..x1 by y0..y1, that belongs to no element of the HUD.
+void bubble(Frame& f, float x0, float y0, float x1, float y1) {
+  rectangle(f, x0, y0, x0 + 8, y1, 0, 128, kBubbleTexture);
+  rectangle(f, x0 + 8, y0, x1 - 8, y1, 128, 256, kBubbleTexture);
+  rectangle(f, x1 - 8, y0, x1, y1, 256, 384, kBubbleTexture);
+}
+
+// Sprite `n` of the attribute memory: 16 by 16 at x, y.
+void sprite(std::array<std::uint8_t, 0x400>& sprites, unsigned n, int x, int y) {
+  sprites[n * 8] = static_cast<std::uint8_t>(y & 0xFF);
+  sprites[n * 8 + 1] = 0;
+  sprites[n * 8 + 2] = static_cast<std::uint8_t>(x & 0xFF);
+  sprites[n * 8 + 3] = static_cast<std::uint8_t>(((x >> 8) & 1) | 1u << 6);
+}
+
+std::array<std::uint8_t, 0x400> no_sprites() {
+  std::array<std::uint8_t, 0x400> sprites{};
+  for (unsigned n = 0; n < 128; ++n) sprites[n * 8 + 1] = 2;  // Off.
+  return sprites;
+}
+
+}  // namespace
+
+// A speech bubble and its text stay where the game puts them: the 3D of
+// the bubble as it is, and nothing of the text layer moved from where it
+// is, while the bubble is there and for kBubbleScenes scenes after.
+TEST(wide_hud_a_speech_bubble_and_its_text_stay_in_place) {
+  // The party's numbers (text, top right) would go to the right side.
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  screen.has_pixels = [](unsigned, int x0, int y0, int x1, int y1) {
+    return x0 >= 150 && y0 >= 0 && x1 <= 256 && y1 <= 34;  // Only where the numbers are.
+  };
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(Frame{}, out);
+  REQUIRE(hud.plan_2d(screen).on);
+  CHECK(hud.plan().source_x(1, 10, 200 + kShift) == 200);
+  // A bubble just under them: its words could reach where they are.
+  Frame in;
+  bubble(in, 140, 38, 250, 90);
+  hud.apply_3d(in, out);
+  CHECK(same_frames(in, out));
+  REQUIRE(hud.bubbles().size() == 1);
+  CHECK(hud.bubbles()[0].x0 == 140 && hud.bubbles()[0].x1 == 250);
+  const HudPlan& plan = hud.plan_2d(screen);
+  CHECK(!plan.on);
+  for (int x = 0; x < 256; x += 5)
+    for (int y : {10, 40, 60, 89}) CHECK(plan.source_x(1, y, x) == x);
+  CHECK(plan.touch_x(200, 10) == 200);
+  // The bubble closes (the game makes a scene every second frame): kept a
+  // while, then the numbers move again.
+  for (unsigned k = 0; k < WideHud::kBubbleScenes; ++k) {
+    hud.apply_3d(Frame{}, out);
+    CHECK(!hud.plan_2d(screen).on);
+  }
+  hud.apply_3d(Frame{}, out);
+  CHECK(hud.plan_2d(screen).on);
+  // Centred (or no widescreen): nothing is found and nothing moves.
+  WideHud off;
+  off.apply_3d(in, out);
+  CHECK(same_frames(in, out) && off.bubbles().empty() && !off.plan_2d(screen).on);
+}
+
+// A help bar under a bubble whose words reach the bar's place: the bar and
+// its text are left where they are, not made longer or split.
+TEST(wide_hud_a_bar_under_a_bubble_is_not_split) {
+  Frame in = help_bar();
+  bubble(in, 40, 120, 220, 172);
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(in, out);
+  CHECK(hud.bubbles().size() == 1);
+  CHECK(same_frames(in, out));
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  const HudPlan& plan = hud.plan_2d(screen);
+  for (int x = 0; x < 256; x += 3) CHECK(plan.source_x(1, 180, x) == x);
+  CHECK(plan.touch_x(240, 180) == 240);
+}
+
+// The field's shortcuts move to the corners only when at least three of
+// the four are there (one sprite in a corner alone is part of something
+// else: the B button of the screen where the hero is named), and a corner
+// near a bubble keeps its sprite.
+TEST(wide_hud_shortcuts_need_three_corners_and_no_bubble_near) {
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  screen.sprites_on = true;
+  std::array<std::uint8_t, 0x400> sprites = no_sprites();
+  screen.sprites = sprites.data();
+  sprite(sprites, 0, 230, 4);  // In R's corner alone.
+  hud.apply_3d(Frame{}, out);
+  CHECK(!hud.plan_2d(screen).on);
+  sprite(sprites, 1, 4, 4);     // L
+  sprite(sprites, 2, 8, 168);   // Y, the map
+  hud.apply_3d(Frame{}, out);
+  const HudPlan& plan = hud.plan_2d(screen);
+  REQUIRE(plan.on);
+  CHECK(plan.sprite_dx[0] == kShift && plan.sprite_dx[1] == -kShift && plan.sprite_dx[2] == -kShift);
+  // A bubble near R's corner: that one stays, the others move.
+  Frame in;
+  bubble(in, 120, 36, 250, 100);
+  hud.apply_3d(in, out);
+  const HudPlan& near = hud.plan_2d(screen);
+  CHECK(near.sprite_dx[0] == 0 && near.sprite_dx[1] == -kShift && near.sprite_dx[2] == -kShift);
+}
+
+// In a menu, the command ring while it opens (its pieces not yet a ring)
+// is not a bubble: the coins box beside it still goes to its corner; nor is
+// a shop's box while it slides in.
+TEST(wide_hud_an_opening_ring_or_box_is_not_a_bubble) {
+  Frame in;
+  rectangle(in, 0, 101, 8, 135, 0, 128, kFrameTexture);
+  rectangle(in, 8, 101, 56, 135, 128, 256, kFrameTexture);
+  rectangle(in, 56, 101, 64, 135, 256, 384, kFrameTexture);
+  // The ring, half open: three pieces 44..208 by 130..155, the left one
+  // just under the coins box's corner.
+  bubble(in, 44, 130, 208, 155);
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(in, out);
+  CHECK(hud.bubbles().empty());
+  CHECK(left_of(out, 0) == -kShift);
+  // A shop: the item's information sliding in (not yet at its place)
+  // beside the price box: the price box still goes to its side.
+  Frame shop;
+  rectangle(shop, 192, 102, 200, 135, 0, 128, kFrameTexture);
+  rectangle(shop, 200, 102, 248, 135, 128, 256, kFrameTexture);
+  rectangle(shop, 248, 102, 256, 135, 256, 384, kFrameTexture);
+  bubble(shop, 196, 56, 256, 104);
+  hud.apply_3d(shop, out);
+  CHECK(hud.bubbles().empty());
+  CHECK(left_of(out, 0) == 192 + kShift);
+}

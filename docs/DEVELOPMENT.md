@@ -519,7 +519,14 @@ recompilations): the game's matrices are blended, not its pictures.
   matrix and its first vertex. A group's key is the display list's DMA
   source (or the call that sent it), its texture, its polygon attributes
   and its number of vertices; the n-th group with a key in one scene is
-  matched to the n-th with that key in the scene before. The engine itself
+  matched to the n-th with that key in the scene before. Where a key has
+  more than one group (the same model twice: a pair of mushrooms in the
+  first cave), they are matched by place (`scene_blend::match_groups`): each
+  with the one of the scene before whose matrices put its first vertex
+  nearest on the screen, where that one is nearest to it too; the others
+  are new. By order alone, when one of a pair left the view (walking east
+  in the cave), the other was blended from the first one's place for a
+  picture: one mushroom where two were, or one in the air. The engine itself
   tells the groups apart: no hook in the translated code is needed. On the
   cave save about 177 groups make a field scene and 700 a battle scene; 98%
   are matched.
@@ -665,9 +672,19 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   DS place (`gfx::touch_point` with `TouchMove`; `--touch-wide X,Y@F` for
   runs). The game, its memory and its sprite attributes are not changed.
   An element not found whole in a frame (in a fade, while a box opens) is
-  drawn centred that frame. It differs from the DS in that the HUD is
-  further apart; elements not in the list stay centred (a dialogue's
-  speech bubble, the characters and names on the status screen).
+  drawn centred that frame. A speech bubble, and its text, stays where the
+  game puts it (`WideHud::bubbles`): a framed box of at least three flat
+  pieces that belong to no element is a bubble; an element whose text
+  area it reaches is not moved, nor the party's numbers or a field icon
+  within 8 DS pixels of it, for four scenes after it was last seen (while
+  it opens and closes). In a menu, pieces in the place of its ring or one
+  of its boxes are that ring or box, opening or sliding in, not a bubble.
+  The field's icons move only with at least three of their four corners
+  there: one sprite in a corner alone is part of something else (the B
+  button of the screen where the hero is named moved to the edge before).
+  It differs from the DS in that the HUD is further apart; elements not in
+  the list stay centred (a dialogue's speech bubble, the characters and
+  names on the status screen).
 - *Battle effects, modern* (`Display::set_modern_effects`, `Hardware3D::modern_effects`,
   `compose.frag`'s `modern()`): on above 1x or in widescreen, off at 1x
   without it, where the DS's way draws as before (`bd_gpu_tests` keeps that
@@ -727,6 +744,15 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   For polygons without perspective (HUD, menus), each texel is taken at the
   top left corner of its DS pixel, so they are the DS's texels at every
   scale; polygons with perspective are sampled inside their pixels.
+- *As near, within the DS's margin* (`scene.frag`, `Hardware3D`): a polygon
+  drawn where it is as near (attribute bit 14: a glow or a mark on the
+  ground) passes the DS's depth test within a margin, 0x200 by z or 0xFF by
+  w of 24 bits, as in the processor's renderer. The graphics hardware's
+  triangle pass (above 1x, or in widescreen) tests its pixels that much
+  less far. Without it, such a polygon placed by the game's own sums was
+  lost where its depth differed a little from the ground's, as in a scene
+  drawn between two of the game's (*Frame rate*): the cave's glow went dark
+  for a picture.
 - *Smooth 3D textures* (`scene.frag`, `raster.comp`): the DS takes one texel.
   For *Textures in 3D scenes: Smooth*: four texels mixed in each texture's
   own place in the atlas, with its wrap, mirror and clamp. Polygons that use

@@ -257,7 +257,7 @@ Blended blend_scene(const std::vector<Group>& before, const std::vector<Group>& 
   b.reserve(now.size());
   for (const Group& g : before) a.push_back(g.key);
   for (const Group& g : now) b.push_back(g.key);
-  const std::vector<int> m = match(a, b);
+  const std::vector<int> m = match_groups(before, now);
   for (std::size_t i = 0; i < now.size(); ++i) {
     if (m[i] < 0) continue;
     ++result.matched;
@@ -303,6 +303,72 @@ std::vector<int> match(const std::vector<GroupKey>& before, const std::vector<Gr
     if (it == found.end()) continue;
     std::size_t& n = used[k];
     if (n < it->second.size()) result[i] = it->second[n++];
+  }
+  return result;
+}
+
+std::vector<int> match_groups(const std::vector<Group>& before, const std::vector<Group>& now) {
+  std::vector<GroupKey> a, b;
+  a.reserve(before.size());
+  b.reserve(now.size());
+  for (const Group& g : before) a.push_back(g.key);
+  for (const Group& g : now) b.push_back(g.key);
+  std::vector<int> result = match(a, b);
+  using Key = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+  const auto key = [](const GroupKey& k) { return Key{k.source, k.texture, k.attributes, k.vertices}; };
+  std::map<Key, std::pair<std::vector<std::size_t>, std::vector<std::size_t>>> by_key;
+  for (std::size_t i = 0; i < a.size(); ++i) by_key[key(a[i])].first.push_back(i);
+  for (std::size_t j = 0; j < b.size(); ++j) by_key[key(b[j])].second.push_back(j);
+  constexpr double kFar = 1e30;
+  for (const auto& [k, lists] : by_key) {
+    const std::vector<std::size_t>& was = lists.first;
+    const std::vector<std::size_t>& is = lists.second;
+    if (was.empty() || is.empty() || (was.size() == 1 && is.size() == 1)) continue;
+    // How far each group of `now` is on the screen from each of `before`
+    // (its first vertex through each one's matrices).
+    std::vector<double> far(was.size() * is.size(), kFar);
+    const auto at_far = [&](std::size_t i, std::size_t j) -> double& { return far[i * is.size() + j]; };
+    std::vector<double> row_least(was.size(), kFar), column_least(is.size(), kFar);
+    for (std::size_t i = 0; i < was.size(); ++i)
+      for (std::size_t j = 0; j < is.size(); ++j) {
+        const Group& ga = before[was[i]];
+        const Group& gb = now[is[j]];
+        const std::array<double, 3> point = {gb.first[0] / kOne, gb.first[1] / kOne, gb.first[2] / kOne};
+        const std::optional<double> jump = screen_jump(ga.position, ga.projection, gb.position, gb.projection, point);
+        if (!jump) continue;
+        at_far(i, j) = *jump;
+        row_least[i] = std::min(row_least[i], *jump);
+        column_least[j] = std::min(column_least[j], *jump);
+      }
+    const auto nearest = [&](std::size_t i, std::size_t j) {
+      const double f = at_far(i, j);
+      return f < kFar && f <= row_least[i] + kSameJump && f <= column_least[j] + kSameJump;
+    };
+    // In the same order, each the nearest to the other: as matched.
+    if (was.size() == is.size()) {
+      bool in_order = true;
+      for (std::size_t n = 0; n < is.size() && in_order; ++n) in_order = nearest(n, n);
+      if (in_order) continue;
+    }
+    // Else each with the one it is nearest to, where that one is nearest to
+    // it too; the nearest first, then in order. The others are new.
+    for (std::size_t j : is) result[j] = -1;
+    struct Pair {
+      double far;
+      std::size_t apart, i, j;
+    };
+    std::vector<Pair> pairs;
+    for (std::size_t i = 0; i < was.size(); ++i)
+      for (std::size_t j = 0; j < is.size(); ++j)
+        if (nearest(i, j)) pairs.push_back(Pair{at_far(i, j), i > j ? i - j : j - i, i, j});
+    std::sort(pairs.begin(), pairs.end(),
+              [](const Pair& x, const Pair& y) { return x.far != y.far ? x.far < y.far : x.apart < y.apart; });
+    std::vector<bool> taken(was.size(), false);
+    for (const Pair& p : pairs) {
+      if (taken[p.i] || result[is[p.j]] >= 0) continue;
+      taken[p.i] = true;
+      result[is[p.j]] = static_cast<int>(was[p.i]);
+    }
   }
   return result;
 }

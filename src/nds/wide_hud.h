@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "nds/geometry_engine.h"
 
@@ -122,6 +123,29 @@ class WideHud {
   // Which elements the last frames found, by name (for the log and tests).
   std::string found() const;
 
+  // A speech bubble (or any other framed box the HUD does not know): flat
+  // 3D pieces, at least kLeastBubblePieces, side by side or over each
+  // other, that belong to no element, together a box of a bubble's size.
+  // What is on it or beside it (its frame, its text, the sprites of its
+  // name and its portrait) is never moved: a bubble stays where the game
+  // puts it. It is kept for kBubbleScenes scenes after it was last seen
+  // (the game makes one every second frame), so that its text is not moved
+  // while the bubble opens or closes. In a menu, pieces in the place of
+  // its ring or one of its boxes are that (opening or sliding in, not yet
+  // found), not a bubble.
+  struct Bubble {
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  };
+  static constexpr unsigned kLeastBubblePieces = 3;
+  static constexpr unsigned kBubbleScenes = 4;
+  // Its size: at least kBubbleLeast each way, at most the screen's width
+  // and kBubbleMostHeight high (a fade over all the screen is not one).
+  static constexpr float kBubbleLeast = 16, kBubbleMostHeight = 120;
+  // Around a bubble, what is this near (DS pixels) belongs to it.
+  static constexpr float kBubbleMargin = 8;
+  // The bubbles the last scenes had (for tests).
+  const std::vector<Bubble>& bubbles() const { return bubbles_; }
+
  private:
   // An element of the 3D found in the frame, for the 2D part.
   struct Found {
@@ -133,6 +157,15 @@ class WideHud {
   enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kElements };
   std::array<Found, kElements> found_{};
   bool flat_over_stats_ = false;  // A flat polygon where the party's numbers are (a speech bubble).
+  // The bubbles of the newest scene, and those of the scenes before, each
+  // with the number of scenes since it was last seen.
+  std::vector<Bubble> bubbles_;
+  struct SeenBubble {
+    Bubble box;
+    unsigned age = 0;
+  };
+  std::vector<SeenBubble> seen_bubbles_;
+  bool near_bubble(float x0, float y0, float x1, float y1, float margin) const;
   int shift_ = 0;
   HudPlan plan_;
 };

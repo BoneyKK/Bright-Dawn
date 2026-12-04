@@ -28,7 +28,8 @@ static_assert(sizeof(Scene::Vertex) == 44, "the vertex layout the shaders read")
 struct SceneUniforms {
   float toon[32][4];
   float options[4];  // The alpha under which nothing is drawn; 1 for highlight; 1 for opaque; 1 for depth by w.
-  float edge[4];     // How many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge).
+  float edge[4];     // x: how many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge);
+                     // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1).
 };
 constexpr std::uint32_t kBankBytes = 256 * 256 * 4;
 static_assert(sizeof(Scene::Raster::Corner) == 24 && sizeof(Scene::Raster::Polygon) == 32,
@@ -1264,6 +1265,12 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         if (!stencil_ && run.kind >= Scene::Kind::ShadowClear) continue;
         SDL_PushGPUVertexUniformData(commands, 0, run.kind == Scene::Kind::ShadowClear ? whole : across, sizeof across);
         uniforms.options[2] = static_cast<float>(pixels_drawn(run.kind));
+        // As the DS (and the processor's renderer): a polygon drawn where it
+        // is as near passes within a margin, 0xFF by w or 0x200 by z, of 24
+        // bits. Without it, one placed by the game's own sums over another
+        // (a glow on the ground) is lost where their depths differ a little,
+        // as in a scene drawn between two of the game's.
+        uniforms.edge[1] = run.depth_equal ? (scene.depth_is_w ? 255.0f : 512.0f) / 16777216.0f : 0.0f;
         SDL_BindGPUGraphicsPipeline(pass, scene_pipelines_[static_cast<int>(run.kind) * 2 + (run.depth_equal ? 1 : 0)]);
         if (stencil_) SDL_SetGPUStencilReference(pass, stencil_reference(run));
         SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof uniforms);

@@ -227,6 +227,49 @@ TEST(scene_blend_groups_are_matched_by_their_key_in_order) {
   CHECK(m[0] == 0 && m[1] == -1 && m[2] == 2 && m[3] == 3 && m[4] == -1);
 }
 
+// Two of the same model (the same key: a pair of mushrooms in the first
+// cave) are matched by where they are, not by their order: with one of them
+// gone from the view, or the two sent the other way round, each is still
+// blended from its own place, and never from the other's.
+TEST(scene_blend_the_same_model_twice_is_matched_by_place) {
+  const Matrix p = perspective_projection();
+  const auto mushroom = [&](double x) {
+    sb::Group g;
+    g.key = {0x02100000, 7, 9, 24};
+    g.position = make(0, {1, 1, 1}, {x, 0, -20});
+    g.projection = p;
+    return g;
+  };
+  sb::Group rock = mushroom(0);
+  rock.key.texture = 8;
+  // The camera goes east a little: everything moves 0.2 to the left.
+  const std::vector<sb::Group> before = {mushroom(-3), mushroom(3), rock};
+  // The left one has left the view: the one left is the right one.
+  const std::vector<sb::Group> one_gone = {mushroom(2.8), rock};
+  std::vector<int> m = sb::match_groups(before, one_gone);
+  REQUIRE(m.size() == 2);
+  CHECK(m[0] == 1 && m[1] == 2);
+  const sb::Blended b = sb::blend_scene(before, one_gone, 0.5);
+  REQUIRE(b.clips[0].has_value());
+  // Half way from 3 to 2.8 on the screen (x / w, 20 away), not from -3.
+  const Matrix half = GeometryEngine::product(mushroom(2.9).position, p);
+  CHECK(near(*b.clips[0], half, 4));
+  // The two sent the other way round: each to its own.
+  const std::vector<sb::Group> swapped = {mushroom(2.8), mushroom(-3.2), rock};
+  m = sb::match_groups(before, swapped);
+  REQUIRE(m.size() == 3);
+  CHECK(m[0] == 1 && m[1] == 0 && m[2] == 2);
+  // In order and each nearest its own: as match() has it.
+  const std::vector<sb::Group> in_order = {mushroom(-3.2), mushroom(2.8), rock};
+  m = sb::match_groups(before, in_order);
+  CHECK(m[0] == 0 && m[1] == 1 && m[2] == 2);
+  // A new one far from both: new, not blended from either.
+  const std::vector<sb::Group> come = {mushroom(-3.2), mushroom(2.8), mushroom(12), rock};
+  m = sb::match_groups(before, come);
+  REQUIRE(m.size() == 4);
+  CHECK(m[0] == 0 && m[1] == 1 && m[2] == -1 && m[3] == 2);
+}
+
 namespace {
 
 struct Engine {

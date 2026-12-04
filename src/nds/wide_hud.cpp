@@ -126,6 +126,7 @@ struct SpriteRule {
   Box region;
   int direction;
 };
+constexpr unsigned kLeastShortcuts = 3;
 constexpr SpriteRule kFieldShortcuts[] = {
     {{-32, -12, 48, 32}, -1},    // L
     {{208, -12, 288, 32}, 1},    // R
@@ -422,6 +423,78 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
   const Polygon* ring_frame = find_bar(kCommandRing, true);
   const Polygon* help_frame = find_bar(kHelpBar, false);
 
+  // Speech bubbles: framed boxes of flat pieces that no element has. An
+  // element whose words would move from where a bubble is stays where it
+  // is, and so does the bubble with all on it.
+  bubbles_.clear();
+  if (d != 0) {
+    // In a menu, the places of its boxes and its ring hold those, also
+    // while they open or slide in and are not yet found: not a bubble.
+    bool menu = false;
+    for (Element e : {kCoins, kPrice, kItemInfo, kHelpBar, kLabel}) menu = menu || found_[e].on;
+    const auto menu_place = [&](const Box& b) {
+      for (const Box& r : {kRingRegion, kCoinsBox.region, kPriceBox.region, kItemInfoBox.region, kLabelRegion})
+        if (b.inside(r, 0)) return true;
+      return false;
+    };
+    std::vector<std::size_t> pieces;
+    for (std::size_t i = 0; i < n; ++i) {
+      const Polygon& p = frame.polygons[i];
+      if (!p.flat || p.beyond || p.size == 0 || owner[i] >= 0 || i >= mark_first) continue;
+      if (box[i].x0 < -1 || box[i].x1 > 257) continue;  // A band across the wide picture.
+      if (menu && menu_place(box[i])) continue;
+      pieces.push_back(i);
+    }
+    // Pieces side by side or over each other (a gap of at most a pixel) go
+    // together.
+    std::vector<std::size_t> root(pieces.size());
+    for (std::size_t a = 0; a < pieces.size(); ++a) root[a] = a;
+    const auto find = [&](std::size_t a) {
+      while (root[a] != a) a = root[a] = root[root[a]];
+      return a;
+    };
+    for (std::size_t a = 0; a < pieces.size(); ++a)
+      for (std::size_t b = a + 1; b < pieces.size(); ++b)
+        if (box[pieces[a]].overlaps(box[pieces[b]], -1.5f)) root[find(a)] = find(b);
+    std::vector<Box> together(pieces.size(), kNothing);
+    std::vector<unsigned> count(pieces.size(), 0);
+    for (std::size_t a = 0; a < pieces.size(); ++a) {
+      together[find(a)].add(box[pieces[a]]);
+      ++count[find(a)];
+    }
+    for (std::size_t a = 0; a < pieces.size(); ++a) {
+      const Box& b = together[a];
+      if (count[a] < kLeastBubblePieces) continue;
+      const float w = b.x1 - b.x0, h = b.y1 - b.y0;
+      if (w < kBubbleLeast || h < kBubbleLeast || w > 257 || h > kBubbleMostHeight) continue;
+      bubbles_.push_back(Bubble{b.x0, b.y0, b.x1, b.y1});
+    }
+    const auto on_a_bubble = [&](const Box& area) {
+      for (const Bubble& bubble : bubbles_)
+        if (area.overlaps(Box{bubble.x0, bubble.y0, bubble.x1, bubble.y1})) return true;
+      return false;
+    };
+    // The places each element's words move from (plan_2d).
+    const struct {
+      Element element;
+      Box area;
+    } words[] = {{kCoins, kCoinsBox.region},
+                 {kPrice, kPriceBox.region},
+                 {kItemInfo, kItemInfoBox.region},
+                 {kHelpBar, Box{0, found_[kHelpBar].frame_y0, 256, 192}},
+                 {kLogBand, Box{0, found_[kLogBand].y0, 256, 192}}};
+    for (const auto& w : words) {
+      if (!found_[w.element].on || !on_a_bubble(w.area)) continue;
+      found_[w.element] = Found{};
+      drop(w.element);
+      if (w.element == kHelpBar) help_frame = nullptr;
+      if (w.element == kLogBand) mark_first = n;
+    }
+    for (SeenBubble& s : seen_bubbles_) ++s.age;
+    std::erase_if(seen_bubbles_, [](const SeenBubble& s) { return s.age > kBubbleScenes; });
+    for (const Bubble& b : bubbles_) seen_bubbles_.push_back(SeenBubble{b, 0});
+  }
+
   // Out: each polygon as it is, moved, or made longer.
   int dx[10];
   Vertex corners[10];
@@ -598,16 +671,41 @@ const HudPlan& WideHud::plan_2d(const Screen2D& screen) {
     // The mark that the message goes on, with it.
     move_sprites(Box{-64, f.y0, 256, 192}, -d, false);
   }
-  // The party's numbers: to the right side.
-  if (!flat_over_stats_ && has(kStatsArea) && !has(kStatsLeftOf) && !has(kStatsUnder))
+  // The party's numbers: to the right side. Not with a bubble near: its
+  // words could be where the numbers are.
+  if (!flat_over_stats_ && !near_bubble(kStatsArea.x0, kStatsArea.y0, kStatsArea.x1, kStatsArea.y1, kBubbleMargin) &&
+      has(kStatsArea) && !has(kStatsLeftOf) && !has(kStatsUnder))
     plan_.add_area(static_cast<int>(kStatsArea.x0), static_cast<int>(kStatsArea.y0), static_cast<int>(kStatsArea.x1),
                    static_cast<int>(kStatsArea.y1), d, text_bit);
-  // The field's shortcuts.
-  if (!menus)
-    for (const SpriteRule& rule : kFieldShortcuts) move_sprites(rule.region, rule.direction * d, true);
+  // The field's shortcuts: only where at least kLeastShortcuts of the four
+  // are there (one sprite in a corner alone can be part of something else,
+  // a bubble's name or a button of another screen), and none near a bubble.
+  if (!menus) {
+    unsigned there = 0;
+    for (const SpriteRule& rule : kFieldShortcuts) {
+      bool any = false, partly = false;
+      for (const Sprite& s : sprites) {
+        if (!s.on) continue;
+        if (s.box.inside(rule.region, 0)) any = true;
+        else if (s.box.overlaps(rule.region, 0)) partly = true;
+      }
+      if (any && !partly) ++there;
+    }
+    if (there >= kLeastShortcuts)
+      for (const SpriteRule& rule : kFieldShortcuts)
+        if (!near_bubble(rule.region.x0, rule.region.y0, rule.region.x1, rule.region.y1, kBubbleMargin))
+          move_sprites(rule.region, rule.direction * d, true);
+  }
 
   plan_.on = plan_.area_count != 0 || plan_.moves_sprites();
   return plan_;
+}
+
+bool WideHud::near_bubble(float x0, float y0, float x1, float y1, float margin) const {
+  const Box area{x0 - margin, y0 - margin, x1 + margin, y1 + margin};
+  for (const SeenBubble& s : seen_bubbles_)
+    if (area.overlaps(Box{s.box.x0, s.box.y0, s.box.x1, s.box.y1}, 0)) return true;
+  return false;
 }
 
 std::string WideHud::found() const {
