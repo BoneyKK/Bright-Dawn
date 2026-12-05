@@ -1133,10 +1133,11 @@ Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
   std::vector<u32> pixels;
   REQUIRE(h.read_2d(pixels));
   int differ = 0;
-  const auto eight = [](u32 six) { return (six & 63) << 2 | (six & 63) >> 4; };
   for (std::size_t i = 0; i < pixels.size(); ++i) {
     const u32 c = drawn.screen()[i];
-    const u32 wanted = eight(c) | eight(c >> 6) << 8 | eight(c >> 12) << 16 | (c >> 24) << 24;
+    // As the processor's picture is handed to the graphics hardware with
+    // the marks (red's lowest bit the capture's mark alone).
+    const u32 wanted = bd::nds::DisplayEngine::for_hardware(c, true);
     if (pixels[i] == wanted) continue;
     if (differ++ < 5)
       std::printf("    (%zu, %zu): %08x, not %08x (control %08x)\n", i % 256, i / 256, pixels[i], wanted,
@@ -1627,6 +1628,45 @@ TEST(hardware_2d_sides_are_never_mirrored_nor_the_edge_repeated) {
     for (int x = -left; x < kWidth + left; ++x)
       if ((x < 0 || x >= kWidth) && at(x, y) != second_half && differ++ < 5)
         std::printf("    512 (%d, %d): %06x, not %06x\n", x, y, at(x, y), second_half);
+  CHECK(differ == 0);
+  h.set_wide(false);
+}
+
+// Widescreen, the graphics hardware's 2D, as the processor's
+// (DisplayEngine::find_side_covers): under the text, a background fixed to
+// the screen (256 across, not scrolled across) with a pixel at its edge
+// covers those under it on the DS; at the sides neither it nor they go on,
+// and the backdrop shows. Scrolled across, it goes on.
+TEST(hardware_2d_a_fixed_background_covers_those_under_it_at_the_sides) {
+  Hardware3D& h = hardware();
+  h.set_wide(true);
+  Handmade2D m;
+  tiles_under_a_bar(m);
+  // Background 2: tiles of 256 colours, map at 0xB000 (block 22), all tile
+  // 41, priority 2.
+  for (u32 i = 0; i < 64; i += 4) m.video.write(0x06000000 + 41 * 64 + i, 4, 41 * 0x01010101u);
+  m.colour(41, 0x3E0u);
+  for (u32 row = 0; row < 32; ++row)
+    for (u32 column = 0; column < 32; ++column) m.video.write(0x0600B000 + (row * 32 + column) * 2, 2, 41);
+  m.all(0, 1u << 16 | 1u << 9 | 1u << 10 | 1u << 11);  // Mode 0, backgrounds 1, 2 and 3, the picture.
+  m.all(2, 0x1083u << 16 | (0x1682u));                 // 2: 256 colours, map 0xB000, priority 2; 3 as before.
+  std::vector<u32> pixels = m.draw();
+  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
+  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+  const u32 backdrop = shown_colour(0), green = shown_colour(0x3E0u);
+  int differ = 0;
+  for (const int y : {0, 50, 191})
+    for (int x = -left; x < kWidth + left; ++x) {
+      const u32 want = x < 0 || x >= kWidth ? backdrop : green;
+      if (at(x, y) != want && differ++ < 5) std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
+    }
+  CHECK(differ == 0);
+  // Scrolled 8 across: not fixed, its map goes on.
+  m.all(5, 8);
+  pixels = m.draw();
+  for (const int y : {0, 50, 191})
+    for (int x = -left; x < kWidth + left; ++x)
+      if (at(x, y) != green && differ++ < 5) std::printf("    scrolled (%d, %d): %06x, not %06x\n", x, y, at(x, y), green);
   CHECK(differ == 0);
   h.set_wide(false);
 }

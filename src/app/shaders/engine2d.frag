@@ -595,9 +595,27 @@ void draw_layer(uint n) {
   }
 }
 
-// At a side: of side_backgrounds() but those fixed to the screen, the one
-// nearest the top with a pixel at the screen's edge on this line, on this
-// side; -1 for none.
+// nds::DisplayEngine::fixed_at_sides(): a picture fixed to the screen, tiles
+// 256 across not scrolled across (fixed_to_screen()), or 256 across through
+// a matrix that neither turns it nor makes it larger across, repeated, with
+// its left edge at the screen's.
+bool fixed_at_sides(uint n) {
+  const uint mode = control() & 7u;
+  if (mode >= 6u) return false;
+  if (n < 2u || mode == 0u || (n == 2u && (mode == 1u || mode == 3u))) return fixed_to_screen(n);
+  const uint bg_control = background_control(n);
+  const bool bitmap = ((n == 3u && mode >= 3u) || (n == 2u && mode == 5u)) && (bg_control & (1u << 7)) != 0u;
+  const int across = bitmap ? ((bg_control >> 14) & 3u) >= 2u ? 512 : 128 << ((bg_control >> 14) & 3u)
+                            : 128 << ((bg_control >> 14) & 3u);
+  const uint m = n - 2u;
+  return (bg_control & (1u << 13)) != 0u && across == kWidth && pa(m) == 0x100 && pc(m) == 0 && line_x(m) == 0;
+}
+
+// At a side: of side_backgrounds(), the one nearest the top with a pixel at
+// the screen's edge on this line, on this side; -1 for none. One fixed to
+// the screen (fixed_at_sides()) does not go on (draw_side_layer()), nor
+// does any under it: the backdrop shows
+// (nds::DisplayEngine::find_side_covers()).
 int side_base() {
   const uint candidates = side_backgrounds();
   const int keep = x;
@@ -607,7 +625,7 @@ int side_base() {
   for (uint n = 0u; n < 4u; ++n) {
     // Of equal priority, the smaller number is nearer the top.
     const uint priority = background_control(n) & 3u;
-    if ((candidates & (1u << n)) == 0u || priority >= found_priority || fixed_to_screen(n)) continue;
+    if ((candidates & (1u << n)) == 0u || priority >= found_priority) continue;
     top = Dot(0u, 4, 5u, false);
     below = top;
     x = keep < 0 ? 0 : kWidth - 1;
@@ -625,6 +643,15 @@ int side_base() {
   top = kept_top;
   below = kept_below;
   return found;
+}
+
+// At a side, background `n` (side_base()'s choice, or one the widescreen
+// HUD moved here).
+void draw_side_layer(uint n) {
+  // Fixed to the screen (past its edge it would start again): only where
+  // the HUD moved it here.
+  if (fixed_at_sides(n) && !hud_moved_here(n)) return;
+  draw_layer(n);
 }
 
 uint eight_bits(uint six) { return (six & 0x3Fu) << 2 | (six & 0x3Fu) >> 4; }
@@ -671,23 +698,32 @@ void main() {
     shown3 = shown3 && (base == 3 || hud_moved_here(3u));
   }
   if (mode == 6u) {
-    if (shown2) draw_large(2u);
+    if (shown2) {
+      if (side) draw_side_layer(2u);
+      else draw_large(2u);
+    }
   } else if (mode != 7u) {
     if (shown3) {
-      if (mode == 0u) draw_tiles(3u);
+      if (side) draw_side_layer(3u);
+      else if (mode == 0u) draw_tiles(3u);
       else if (mode <= 2u) draw_matrix_tiles(3u);
       else draw_extended(3u);
     }
     if (shown2) {
-      if (mode == 0u || mode == 1u || mode == 3u) draw_tiles(2u);
+      if (side) draw_side_layer(2u);
+      else if (mode == 0u || mode == 1u || mode == 3u) draw_tiles(2u);
       else if (mode == 2u || mode == 4u) draw_matrix_tiles(2u);
       else draw_extended(2u);
     }
-    if (shown1) draw_tiles(1u);
+    if (shown1) {
+      if (side) draw_side_layer(1u);
+      else draw_tiles(1u);
+    }
     if (shown0) {
       // The main engine's 3D layer: marked, for the graphics hardware's
       // scene (the processor's picture is not drawn here).
       if (!second_engine && (c & (1u << 3)) != 0u) mark = mark_3d();
+      else if (side) draw_side_layer(0u);
       else draw_tiles(0u);
     }
   }
@@ -738,6 +774,10 @@ void main() {
     const bool captured = display_mode == 1u && (((w[23] & 1u) != 0u && top.layer == 2u) ||
                                                  ((w[23] & 2u) != 0u && top.layer == 3u));
     bytes.r = (bytes.r & 0xFEu) | (captured ? 1u : 0u);
+  } else if (u_engine.y == 0u) {
+    // With the marks, red's lowest bit is the mark alone (as in
+    // DisplayEngine::for_hardware()): a light red's own is not taken for it.
+    bytes.r &= 0xFEu;
   }
   o_colour = vec4(bytes) / 255.0;
 }

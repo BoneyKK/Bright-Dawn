@@ -818,3 +818,53 @@ TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
     CHECK(v.x >= 128 && v.x <= 256);
   }
 }
+
+TEST(polygons_a_flat_picture_across_the_screen_goes_on_only_where_its_texture_does) {
+  // Flat quads from the left edge to the right one, in a wide frame. Each
+  // has a texture 256 across (format 4), its coordinates 0 to 4096 across
+  // the screen: a picture as large as the screen. Not repeated, it stays
+  // as on the DS (its edge texels are not drawn out); repeated across, it
+  // goes on. One stretched across (8 texels over the screen, its
+  // coordinates 0 to 128) goes on: its edge's texels are a band's shading.
+  // A see-through one (alpha 15: a glow over a picture) stays as on the DS.
+  Fixture f;
+  f.g.set_wide(true);
+  f.send(GeometryEngine::kViewport, {kWholeScreen});
+  const auto quad = [&f](std::uint32_t texture, std::uint32_t attributes, int across) {
+    f.send(GeometryEngine::kTextureParameters, {texture});
+    f.begin(GeometryEngine::kQuads, attributes);
+    f.texture_coordinates(0, 0);
+    f.v(-W, 0);
+    f.texture_coordinates(across, 0);
+    f.v(W, 0);
+    f.texture_coordinates(across, 512);
+    f.v(W, -H);
+    f.texture_coordinates(0, 512);
+    f.v(-W, -H);
+  };
+  const std::uint32_t picture = 4u << 26 | 5u << 20 | 5u << 23;
+  quad(picture, kBoth, 4096);
+  quad(picture | 1u << 16, kBoth, 4096);
+  quad(4u << 26 | 0u << 20 | 5u << 23, kBoth, 128);
+  quad(picture | 1u << 16, kBoth | 15u << 16, 4096);
+  f.send(GeometryEngine::kTextureParameters, {0});
+  f.swap();
+  const GeometryEngine::Frame& wide = f.g.wide_finished();
+  REQUIRE(wide.polygons.size() == 4);
+  const auto span = [&wide](std::size_t p, int& least, int& most) {
+    least = 1000, most = -1000;
+    for (unsigned i = 0; i < wide.polygons[p].size; ++i) {
+      least = std::min(least, wide.vertices[wide.polygons[p].first + i].x);
+      most = std::max(most, wide.vertices[wide.polygons[p].first + i].x);
+    }
+  };
+  int least = 0, most = 0;
+  span(0, least, most);
+  CHECK(least == 0 && most == 256);
+  span(1, least, most);
+  CHECK(least <= -42 && most >= 298);
+  span(2, least, most);
+  CHECK(least <= -42 && most >= 298);
+  span(3, least, most);
+  CHECK(least == 0 && most == 256);
+}

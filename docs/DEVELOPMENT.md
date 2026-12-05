@@ -386,17 +386,26 @@ touches the middle (and the HUD's moved icons, below). Where the processor draws
 video memory as it scrolls; `DisplayEngine::streamed_source` finds it there),
 another background goes on through its matrix or its map (a map 256 across
 starts again), a bitmap that shows a display capture goes on with the
-capture's own sides, a fixed one (a text box: tiled, 256 across, not
-scrolled across) has nothing there, and a flat 3D band across the whole
-screen (the battle log) is made longer, its texture not stretched. No layer
-is mirrored or stretched at the sides, and no edge pixel is repeated.
+capture's own sides, a fixed one has nothing there, and a flat 3D band
+across the whole screen (the battle log) is made longer, its texture not
+stretched. A background is fixed to the screen (`DisplayEngine::fixed_at_sides`)
+if it is tiled, 256 across and not scrolled across (a text box), or 256
+across through a matrix that neither turns it nor makes it larger across,
+repeated, with its left edge at the screen's (a menu's picture, as the save
+screen's parchment): past its edge it would only start again. Where, of
+the backgrounds that can go on at the sides, the one nearest the top with a
+pixel at the screen's edge is fixed, it covers those under it on the DS, so
+none of them goes on at that side either, and the backdrop shows
+(`DisplayEngine::find_side_covers`; the status screen's gradient over a
+background the DS never shows). No layer is mirrored or stretched at the
+sides, and no edge pixel is repeated.
 Where the graphics hardware draws the 2D (the field, the menus), a second
 pass of `engine2d.frag` draws the main engine's sides: on each line and
 side, the lowest background under the 3D (without 3D, under the top
 priority in use) that has a pixel at the screen's edge goes on past the 256
 columns. A tiled one goes on at the same scroll (a map 256 across starts
-again), an affine one through its matrix, repeated or not; a fixed one (a
-text box) is left out, and the next one under it goes on. With *Widescreen HUD: Wide* (Settings, Graphics,
+again), an affine one through its matrix, repeated or not; a fixed one (as
+above) has nothing there, and none under it goes on: the backdrop shows. With *Widescreen HUD: Wide* (Settings, Graphics,
 shown with widescreen; the default) the HUD goes to the wide screen's edges
 (see the list below); with *Centred* (`centred`) it stays in the middle, as
 the DS has it. Under a
@@ -710,6 +719,14 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   steps of a DS pixel or of five bits. At 4x in widescreen a battle's frame
   costs as much as before (llvmpipe, waiting for the graphics hardware:
   39.7 ms against 40.4 ms, frames 1000 to 1600 of the cave save).
+- *The capture's mark alone in red's lowest bit*
+  (`DisplayEngine::for_hardware`, `engine2d.frag`): a 2D picture handed to
+  the graphics hardware with the marks carries, in red's lowest bit, whether
+  a kept capture is under the pixel (`compose.frag`'s `composed_from`).
+  That bit is now set or cleared, never left as the colour's own: a light
+  red's own lowest bit is 1, and was taken for the mark, so a kept capture
+  was put in where the pixel was (text over a story picture black or too
+  pale, the sun's middle hollow), above 1x and in widescreen.
 - *Capture sides on a bitmap* (`DisplayEngine::CaptureSides`,
   `Display::plan_capture_sides`, `Display::sides_as_shown`): a bitmap
   background shows 256 columns of its bank. For widescreen: where it shows a
@@ -738,6 +755,16 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   widescreen HUD. A shape wholly on or past one edge of the DS's view (a
   menu's dark box left of the screen) is out of sight on the DS and is left
   out of the wide frame (`out_of_view`).
+- *Pictures across the screen not drawn out at the sides*
+  (`widen_across`, `GeometryEngine::add_wide_polygon`): a flat polygon from
+  one edge of the screen to the other is made longer in the wide frame, its
+  texture going on. A texture that does not repeat and has detail across
+  (half a texel a pixel or more) goes on only to its own edge: a picture as
+  large as the screen (the story's parchment) stays as on the DS, and its
+  edge texels are not drawn out into streaks. One stretched further (a
+  band's shading) goes on. A see-through textured one (a glow or sparkle
+  over a picture, as in the story) stays as on the DS: alone on the dark
+  sides it showed as coloured blotches.
 - *Texels of flat polygons where the DS takes them* (`scene.frag`,
   `HardwareScene::kFlat`): the DS takes a pixel's texel at the pixel's top
   left corner; the graphics hardware above 1x at points inside it. For a

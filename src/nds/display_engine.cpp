@@ -177,33 +177,17 @@ void DisplayEngine::draw_layers(int line, bool side) {
   const auto shown = [&](unsigned background) { return (control_ & (kShowBackground0 << background)) != 0; };
   const unsigned mode = control_ & 7;
   if (mode == 6) {
-    if (shown(2)) draw_large(2, line);
+    if (shown(2)) draw_background(2, line);
   } else if (mode == 7) {
     if (!side) ++notes_["background mode 7, which is none"];
   } else {
-    if (shown(3)) {
-      if (mode == 0)
-        draw_tiles(3, line);
-      else if (mode <= 2)
-        draw_matrix_tiles(3, line);
-      else
-        draw_extended(3, line);
-    }
-    if (shown(2)) {
-      if (mode == 0 || mode == 1 || mode == 3)
-        draw_tiles(2, line);
-      else if (mode == 2 || mode == 4)
-        draw_matrix_tiles(2, line);
-      else
-        draw_extended(2, line);
-    }
-    if (shown(1)) draw_tiles(1, line);
-    if (shown(0)) {
-      if (which_ == kMain && (control_ & kBackground0Is3D) != 0) {
+    for (unsigned n = 4; n-- > 0;) {
+      if (!shown(n)) continue;
+      if (n == 0 && which_ == kMain && (control_ & kBackground0Is3D) != 0) {
         if (hardware_3d_) mark_3d();
         else if (!side) draw_3d(line);
       } else {
-        draw_tiles(0, line);
+        draw_background(n, line);
       }
     }
   }
@@ -221,6 +205,92 @@ void DisplayEngine::draw_layers(int line, bool side) {
   }
 }
 
+void DisplayEngine::draw_background(unsigned n, int line) {
+  if (origin_ != 0) {
+    // At a side: none fixed to the screen (past its edge it would start
+    // again); and where one is at the screen's edge (find_side_covers()),
+    // none under it either; but what the widescreen HUD moved there.
+    if (!(hud_ != nullptr && hud_->moves(n, line))) {
+      if (fixed_at_sides(n)) return;
+      const int cover = side_cover_[origin_ < 0 ? 0 : 1];
+      if (cover >= 0) {
+        const u32 priority = background_control_[n] & 3, cover_priority = background_control_[cover] & 3;
+        if (priority > cover_priority || (priority == cover_priority && static_cast<int>(n) > cover)) return;
+      }
+    }
+  }
+  const unsigned mode = control_ & 7;
+  if (mode == 6) {
+    if (n == 2) draw_large(2, line);
+  } else if (n == 3) {
+    if (mode == 0)
+      draw_tiles(3, line);
+    else if (mode <= 2)
+      draw_matrix_tiles(3, line);
+    else
+      draw_extended(3, line);
+  } else if (n == 2) {
+    if (mode == 0 || mode == 1 || mode == 3)
+      draw_tiles(2, line);
+    else if (mode == 2 || mode == 4)
+      draw_matrix_tiles(2, line);
+    else
+      draw_extended(2, line);
+  } else {
+    draw_tiles(n, line);
+  }
+}
+
+bool DisplayEngine::fixed_at_sides(unsigned n) {
+  const unsigned mode = control_ & 7;
+  const u32 bg_control = background_control_[n];
+  if (mode == 6 || mode == 7) return false;
+  // Tiles, 256 across and not scrolled across (draw_tiles()).
+  if (n < 2 || mode == 0 || (n == 2 && (mode == 1 || mode == 3)))
+    return (bg_control & (1u << 14)) == 0 && (scroll_x_[n] & 0x1FF) == 0;
+  // Through a matrix: 256 across, repeated, neither turned nor made larger
+  // across, and with its left edge at the screen's (a picture of the
+  // screen's size, which past its edge would start again); not one filled
+  // from a wider picture (streamed_source()).
+  const unsigned m = n - 2;
+  const bool extended = (n == 3 && mode >= 3) || (n == 2 && mode == 5);
+  const bool bitmap = extended && (bg_control & (1u << 7)) != 0;
+  const int across = bitmap ? kBitmapSizes[(bg_control >> 14) & 3][0] : 128 << ((bg_control >> 14) & 3);
+  if ((bg_control & (1u << 13)) == 0 || across != kWidth || pa_[m] != 0x100 || pc_[m] != 0 || line_x_[m] != 0)
+    return false;
+  return !(extended && !bitmap && streamed_source(m));
+}
+
+void DisplayEngine::find_side_covers(int line) {
+  side_cover_[0] = side_cover_[1] = -1;
+  const u32 words[3] = {control_, u32{background_control_[0]} | u32{background_control_[1]} << 16,
+                        u32{background_control_[2]} | u32{background_control_[3]} << 16};
+  const unsigned candidates = side_backgrounds(words);
+  if (candidates == 0) return;
+  // Each background that can go on at the sides, nearest the top first (of
+  // equal priority, the smaller number), drawn alone across the screen: at
+  // each edge, the first with a pixel there.
+  const int keep_origin = origin_, keep_columns = columns_;
+  origin_ = 0;
+  columns_ = kWidth;
+  bool found[2] = {false, false};
+  for (u32 priority = 0; priority < 4; ++priority)
+    for (unsigned n = 0; n < 4; ++n) {
+      if ((candidates & (1u << n)) == 0 || (background_control_[n] & 3) != priority || (found[0] && found[1])) continue;
+      top_.fill(Dot{});
+      below_.fill(Dot{});
+      draw_background(n, line);
+      for (int side = 0; side < 2; ++side) {
+        const int edge = side == 0 ? 0 : kWidth - 1;
+        if (found[side] || top_[static_cast<std::size_t>(edge)].layer != n) continue;
+        found[side] = true;
+        if (fixed_at_sides(n)) side_cover_[side] = static_cast<int>(n);
+      }
+    }
+  origin_ = keep_origin;
+  columns_ = keep_columns;
+}
+
 void DisplayEngine::draw_line(int line) {
   // The sides first: the matrix backgrounds step on to the next line with
   // the screen's.
@@ -233,6 +303,7 @@ void DisplayEngine::draw_line(int line) {
     }
     const unsigned direction = master_brightness_ >> 14;
     const u32 factor = std::min<u32>(master_brightness_ & 0x1F, 16);
+    find_side_covers(line);
     for (int side = 0; side < 2; ++side) {
       origin_ = side == 0 ? -kSideColumns : kWidth;
       columns_ = kSideColumns;
@@ -570,7 +641,9 @@ std::uint32_t DisplayEngine::for_hardware(std::uint32_t pixel, bool marks) {
   const auto eight = [](u32 six) { return (six & 0x3F) << 2 | (six & 0x3F) >> 4; };
   u32 r = eight(pixel), g = eight(pixel >> 6), b = eight(pixel >> 12);
   if (!marks) return r | g << 8 | b << 16;
-  if ((pixel & kCapturedBelow) != 0) r = (r & 0xFE) | 1;
+  // Red's lowest bit is the mark alone: set or cleared (a light red's own
+  // lowest bit is 1, which would put a kept capture in where the pixel is).
+  r = (r & 0xFE) | ((pixel & kCapturedBelow) != 0 ? 1 : 0);
   if (is_3d_below(pixel)) {
     const u32 weight = (pixel >> kMarkBelowWeightShift) & 0x1F;
     r = (r & 0xFD) | (weight >> 4) << 1;

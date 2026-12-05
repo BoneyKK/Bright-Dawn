@@ -280,6 +280,24 @@ class DisplayEngine {
   // battle's camera moves in), but not turned. Whether there is one
   // (checked against the screen once a frame; looked for when it fails).
   bool streamed_source(unsigned n);
+  // Background `n` drawn on this line, as the mode has it (not the 3D
+  // layer). At a side, under find_side_covers()'s rule.
+  void draw_background(unsigned n, int line);
+  // Whether background `n` is a picture fixed to the screen: tiles 256
+  // across not scrolled across, or 256 across through a matrix that neither
+  // turns it nor makes it larger across, repeated, with its left edge at
+  // the screen's. Past the screen's edge such a one starts again (a text box,
+  // a menu's picture), which the DS never shows.
+  bool fixed_at_sides(unsigned n);
+  // Widescreen, for each side of `line`: of side_backgrounds(), the one
+  // nearest the top with a pixel at the screen's edge (side_cover_, -1 if
+  // none or it is not fixed). Where it is fixed to the screen
+  // (fixed_at_sides()), it covers all under it on the DS: at the side
+  // neither it (not its edge pixels drawn out, not its picture again) nor
+  // any under it goes on, and the backdrop shows. Else the layers go on as
+  // they are.
+  void find_side_covers(int line);
+  int side_cover_[2] = {-1, -1};
   static constexpr int kStreamedWidth = 512, kStreamedHeight = 128;
   void place(unsigned background, int x, std::uint32_t colour, bool from_3d = false, std::uint8_t alpha = 0);
   void draw_sprites(int line, bool window_pass);

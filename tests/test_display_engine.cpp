@@ -339,6 +339,11 @@ TEST(display_marks_a_layer_blended_with_the_3d_below_it) {
   const u32 packed = DisplayEngine::for_hardware(f.at(0), true);
   CHECK((packed & 0x2) == 0 && ((packed >> 8) & 3) == 3 && ((packed >> 16) & 3) == 0);
   CHECK(((packed >> 8) & 0xFC) == (62u << 2 & 0xFC) && (packed >> 24) == (f.at(0) >> 24));
+  // Red's lowest bit is the kCapturedBelow mark alone: white's own lowest
+  // bit (1) is not taken for it; without the marks it is the colour's.
+  CHECK((DisplayEngine::for_hardware(0x3FFFFu, true) & 1) == 0);
+  CHECK((DisplayEngine::for_hardware(0x3FFFFu | DisplayEngine::kCapturedBelow, true) & 1) == 1);
+  CHECK((DisplayEngine::for_hardware(0x3FFFFu, false) & 0xFF) == 0xFF);
   // Not chosen as the second target: the 3D is not blended with.
   f.reg(DisplayEngine::kBlendControl, 2, 1u << 1 | 1u << 6);
   f.draw();
@@ -913,6 +918,65 @@ TEST(display_widescreen_sides_of_tiled_backgrounds) {
   f.engine.set_sides(false);
   f.draw();
   CHECK(f.at(0) == kRed);
+}
+
+TEST(display_widescreen_a_fixed_background_covers_those_under_it_at_the_sides) {
+  // Background 0 (priority 0, empty) is the text; under it background 1
+  // (priority 1), 256 across, all red, and background 2 (priority 2), 512
+  // across, all blue. Background 1 is fixed to the screen and covers
+  // background 2 on the DS: at the sides neither goes on (not its picture
+  // again, not the other's map), and the backdrop shows.
+  Fixture f;
+  f.background(0, 0 | 1u << 8 | 1u << 2);
+  f.background(1, 1 | 2u << 8 | 1u << 2);
+  f.background(2, 2 | 4u << 8 | 1u << 2 | 1u << 14);
+  for (unsigned row = 0; row < 32; ++row)
+    for (unsigned column = 0; column < 32; ++column) {
+      f.map(2, column, row, 0x3002);
+      f.map(4, column, row, 0x4003);
+      f.map(5, column, row, 0x4003);
+    }
+  for (unsigned row = 0; row < 8; ++row) {
+    f.tile_row(1, 2, row, 0x11111111);
+    f.tile_row(1, 3, row, 0x11111111);
+  }
+  f.colour(49, kRed15);
+  f.colour(65, kBlue15);
+  f.control(0 | show(0) | show(1) | show(2) | kPicture);
+  f.engine.set_sides(true);
+  constexpr int kSide = DisplayEngine::kSideColumns;
+  const auto left = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x)] & 0x3FFFF; };
+  const auto right = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x - 256)] & 0x3FFFF; };
+  f.draw();
+  CHECK(f.at(0) == kRed && f.at(255) == kRed);
+  CHECK(left(-1) == kGrey && left(-44) == kGrey && right(256) == kGrey && right(299) == kGrey);
+  // Scrolled across, it is not fixed: its map goes on.
+  f.reg(DisplayEngine::kScroll + 4, 2, 8);
+  f.draw();
+  CHECK(left(-1) == kRed && right(256) == kRed);
+  // Without it, background 2's map goes on.
+  f.reg(DisplayEngine::kScroll + 4, 2, 0);
+  f.control(0 | show(0) | show(2) | kPicture);
+  f.draw();
+  CHECK(left(-1) == kBlue && right(256) == kBlue);
+  // Through a matrix (mode 1, background 3, priority 1): 256 across,
+  // repeated, not turned, its left edge at the screen's, all green; it too
+  // covers background 2.
+  f.background(3, 1 | 6u << 8 | 2u << 2 | 1u << 13 | 1u << 14);
+  for (u32 i = 0; i < 32 * 32; ++i) f.write(0x3000 + i, 1, 1);
+  for (u32 i = 0; i < 64; ++i) f.write(0x8000 + 64 + i, 1, 6);
+  f.colour(6, kGreen15);
+  f.reg(DisplayEngine::kMatrix + 0x10, 4, 0x00000100);
+  f.reg(DisplayEngine::kMatrix + 0x14, 4, 0x01000000);
+  f.control(1 | show(0) | show(2) | show(3) | kPicture);
+  f.draw();
+  CHECK(f.at(0) == kGreen);
+  CHECK(left(-1) == kGrey && right(256) == kGrey);
+  // Moved across (a pattern that scrolls): it goes on, repeated.
+  f.reg(DisplayEngine::kMatrix + 0x18, 4, 8u << 8);
+  f.draw();
+  CHECK(left(-1) == kGreen && right(256) == kGreen);
+  f.engine.set_sides(false);
 }
 
 TEST(display_widescreen_a_bitmap_that_shows_a_capture_goes_on_with_its_sides) {

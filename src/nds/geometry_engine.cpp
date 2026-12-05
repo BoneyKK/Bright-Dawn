@@ -105,8 +105,13 @@ bool out_of_view(const Vertex* v, std::size_t size) {
 // the screen (x = -w and w): the corners on them moved on to the sides of a
 // picture a third wider (x = -4/3 w and 4/3 w), with their depth, colours
 // and texture coordinates carried on as they change across the polygon (a
-// texture goes on, not stretched).
-void widen_across(Vertex* v, std::size_t size) {
+// texture goes on, not stretched). A texture that does not repeat and has
+// detail across (half a texel a pixel or more) goes on only as far as it
+// has pixels: a corner moves no further than the texture's edge (a picture
+// as large as the screen, as the story's parchment, stays as on the DS;
+// its edge pixels are not drawn out). One stretched further across (a
+// band's shading) goes on, as its edge's texels are the band's.
+void widen_across(Vertex* v, std::size_t size, u32 texture) {
   const auto on_side = [&](const Vertex& p, int side) {
     const i64 tolerance = std::max<i64>(std::abs(static_cast<i64>(p.w)) / 512, 1);
     return std::abs(static_cast<i64>(p.x) - side * static_cast<i64>(p.w)) <= tolerance;
@@ -141,8 +146,28 @@ void widen_across(Vertex* v, std::size_t size) {
     Vertex& p = v[i];
     const int side = on_side(p, -1) ? -1 : on_side(p, 1) ? 1 : 0;
     if (side == 0) continue;
-    const i32 to = static_cast<i32>(side * 4 * static_cast<i64>(p.w) / 3);
-    const double dx = static_cast<double>(to) - p.x;
+    i32 to = static_cast<i32>(side * 4 * static_cast<i64>(p.w) / 3);
+    double dx = static_cast<double>(to) - p.x;
+    if (((texture >> 26) & 7) != 0) {
+      // The texture's size in sixteenths of a texel, across (s) and down
+      // (t), and whether it repeats that way.
+      const double end_s = static_cast<double>(8 << ((texture >> 20) & 7)) * 16;
+      const double end_t = static_cast<double>(8 << ((texture >> 23) & 7)) * 16;
+      // Sixteenths of a texel a pixel, from a change a unit of x (the
+      // screen's 256 pixels are 2 w).
+      const double per_pixel = std::abs(static_cast<double>(p.w)) / 128;
+      const auto keep_in = [&](double value, double change, double end, bool repeats) {
+        if (repeats || std::abs(change) * per_pixel < 8) return;
+        const double at = value + change * dx;
+        if (at >= 0 && at <= end) return;
+        const double room = ((at < 0 ? 0 : end) - value) / change;
+        dx = room * dx > 0 ? std::min(std::abs(room), std::abs(dx)) * (dx < 0 ? -1 : 1) : 0;
+      };
+      keep_in(p.s, per_x(old[0].s, old[1].s, old[2].s), end_s, (texture & (1u << 16)) != 0);
+      keep_in(p.t, per_x(old[0].t, old[1].t, old[2].t), end_t, (texture & (1u << 17)) != 0);
+      to = static_cast<i32>(std::lround(p.x + dx));
+      dx = static_cast<double>(to) - p.x;
+    }
     const auto moved = [&](double value, double change) { return value + change * dx; };
     p.z = static_cast<i32>(std::lround(moved(p.z, per_x(old[0].z, old[1].z, old[2].z))));
     p.s = static_cast<std::int16_t>(
@@ -1238,7 +1263,13 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   if (shape && out_of_view(corners, count)) return;
   const bool cut = polygon.flat && !shape ? cut_to_view(corner, size, false)
                                           : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
-  if (polygon.flat && size >= 3) widen_across(corner, size);
+  // A see-through textured layer across the screen (a glow or sparkle over
+  // a picture, as in the story) stays as on the DS: past its sides there is
+  // nothing for it to be seen over, and alone on the dark sides it shows
+  // as blotches.
+  const unsigned alpha = (polygon.attributes >> 16) & 31;
+  const bool see_through_texture = !shape && alpha != 0 && alpha != 31;
+  if (polygon.flat && size >= 3 && !see_through_texture) widen_across(corner, size, polygon.texture);
   // For the widescreen HUD: a flat polygon the DS's view cuts, as far as the
   // wide picture goes too, unless that is the same.
   Vertex beyond[10];
