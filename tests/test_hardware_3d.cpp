@@ -1794,6 +1794,54 @@ TEST(hardware_2d_sides_show_a_changed_capture_under_a_menu) {
   h.set_wide(false);
 }
 
+// Modern, a menu over the field the game blurred: the kept capture blurred
+// once (Hardware3D::blurred, shaders/blur.frag), in the DS's columns too,
+// as compose.frag's blurred_smooth() blurs it; drawn again from what was
+// kept, and made anew for a new capture.
+TEST(hardware_blurs_the_field_under_a_menu_once_for_each_capture) {
+  Hardware3D& h = hardware();
+  h.set_wide(true);
+  // Columns of two colours, one DS pixel each.
+  constexpr u32 kLight = 60 | 60 << 6 | 60 << 12, kDark = 4 | 4 << 6 | 4 << 12;
+  std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight);
+  for (std::size_t i = 0; i < screen.size(); ++i) screen[i] = (i % kWidth) % 2 == 0 ? kLight : kDark;
+  const std::vector<u32> sides(static_cast<std::size_t>(2 * bd::nds::DisplayEngine::kSideColumns) * kHeight, kLight);
+  Frame empty;
+  const bd::nds::HardwareScene& scene = empty.r.build_scene(empty.frame, empty.video, true);
+  bd::nds::CaptureRecipe recipe;
+  REQUIRE(h.capture(scene, recipe, screen, 92, 1, {92, 0, 0}, &sides));
+  Handmade2D m;
+  bd::nds::CaptureLines lines;
+  menu_over_a_capture(m, lines);
+  lines.middle = true;
+  lines.blur = 1;
+  lines.offset = {0, 0, 0};
+  for (int y = 0; y < kHeight; ++y) m.at(y, 23) |= bd::nds::Frame2D::kCaptureMiddle;
+  const std::vector<u32> first = m.draw(92, &lines);
+  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
+  const auto red = [&](const std::vector<u32>& p, int x, int y) {
+    return static_cast<int>(p[static_cast<std::size_t>(y) * width + left + x] & 0xFF);
+  };
+  // Five bits a part in the capture: 30 and 2, shown as 247 and 16; a box
+  // three DS pixels across is near their middle everywhere.
+  int far = 0;
+  for (int x = 8; x < kWidth - 8; ++x)
+    if (std::abs(red(first, x, 100) - (247 + 16) / 2) > 48 && far++ < 5)
+      std::printf("    (%d, 100): %d\n", x, red(first, x, 100));
+  CHECK(far == 0);
+  // The same again, from the blur kept.
+  CHECK(m.draw(92, &lines) == first);
+  // A new capture, of one colour: blurred anew.
+  std::fill(screen.begin(), screen.end(), kDark);
+  REQUIRE(h.capture(scene, recipe, screen, 93, 1, {93, 0, 0}, &sides));
+  const std::vector<u32> second = m.draw(93, &lines);
+  far = 0;
+  for (int x = 8; x < kWidth - 8; ++x)
+    if (std::abs(red(second, x, 100) - 16) > 2) ++far;
+  CHECK(far == 0);
+  h.set_wide(false);
+}
+
 // The side pass at native settings: the DS's 256 columns of a wide picture
 // are the 4:3 picture's, pixel for pixel, for a tiled background and for a
 // menu over a kept capture; and with widescreen off the sides are not drawn.

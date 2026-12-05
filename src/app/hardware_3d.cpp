@@ -151,7 +151,8 @@ Hardware3D::~Hardware3D() {
   for (SDL_GPUGraphicsPipeline* p : scene_pipelines_)
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
   if (compose_pipeline_ != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, compose_pipeline_);
-  for (SDL_GPUGraphicsPipeline* p : {engine2d_pipeline_, edges_pipeline_, nearby_pipeline_, outline_pipeline_, resolve_pipeline_})
+  for (SDL_GPUGraphicsPipeline* p :
+       {engine2d_pipeline_, edges_pipeline_, nearby_pipeline_, outline_pipeline_, resolve_pipeline_, blur_pipeline_})
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
   for (SDL_GPUComputePipeline* p : {raster_pipeline_, finish_pipeline_})
     if (p != nullptr) SDL_ReleaseGPUComputePipeline(device_, p);
@@ -201,8 +202,10 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1);
   SDL_GPUShader* resolve_fragment = make_shader(device, shaders::kResolveFrag, sizeof shaders::kResolveFrag,
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+  SDL_GPUShader* blur_fragment = make_shader(device, shaders::kBlurFrag, sizeof shaders::kBlurFrag,
+                                             SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
   const bool shaders_made = scene_vertex && scene_fragment && compose_vertex && compose_fragment && engine2d_fragment &&
-                            edges_fragment && nearby_fragment && outline_fragment && resolve_fragment;
+                            edges_fragment && nearby_fragment && outline_fragment && resolve_fragment && blur_fragment;
 
   // The depth buffer: the most exact format the device has, with a stencil
   // buffer if it can.
@@ -349,6 +352,8 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     engine2d_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
     info.fragment_shader = resolve_fragment;
     resolve_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
+    info.fragment_shader = blur_fragment;
+    blur_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8_UNORM;
     info.fragment_shader = edges_fragment;
     edges_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
@@ -363,7 +368,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   }
   for (SDL_GPUShader* s :
        {scene_vertex, scene_fragment, compose_vertex, compose_fragment, engine2d_fragment, edges_fragment,
-        nearby_fragment, outline_fragment, resolve_fragment})
+        nearby_fragment, outline_fragment, resolve_fragment, blur_fragment})
     if (s != nullptr) SDL_ReleaseGPUShader(device, s);
 
   bool made = shaders_made;
@@ -374,7 +379,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     made = false;
   } else if (std::count(std::begin(scene_pipelines_), std::end(scene_pipelines_), nullptr) != 0 || !compose_pipeline_ ||
              !raster_pipeline_ || !finish_pipeline_ || !engine2d_pipeline_ || !edges_pipeline_ || !nearby_pipeline_ ||
-             !outline_pipeline_ || !resolve_pipeline_) {
+             !outline_pipeline_ || !resolve_pipeline_ || !blur_pipeline_) {
     made = fail("3D pipelines");
   }
   if (made) {
@@ -426,9 +431,10 @@ void Hardware3D::release_targets() {
     if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
     k = Kept{};
   }
-  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_})
+  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_, blurred_, blurred_across_})
     if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
-  scene_target_ = fog_marks_ = numbers_ = depth_ = edges_ = nearby_ = outlines_ = nullptr;
+  scene_target_ = fog_marks_ = numbers_ = depth_ = edges_ = nearby_ = outlines_ = blurred_ = blurred_across_ = nullptr;
+  blurred_from_ = 0;
   outlined_ = false;
   for (SDL_GPUBuffer* b : {layers_, finished_})
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
@@ -699,12 +705,61 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   uniforms.brightness[0] = direction == 1 || direction == 2 ? static_cast<float>(direction) : 0.0f;
   uniforms.brightness[1] = amount >= 0 ? std::min(amount, 16.0f) / 16.0f
                                        : static_cast<float>(std::min(brightness & 0x1F, 16)) / 16.0f;
+  // Modern, the field under a menu blurred: once for each capture, not
+  // each frame for each pixel (shaders/blur.frag); compose.frag then reads
+  // it smoothly, as it reads one not blurred.
+  SDL_GPUTexture* put_texture = uniforms.put_info[0] != 0 ? put->texture : nullptr;
+  if (put_texture != nullptr && uniforms.put_sides[0] == 2 && uniforms.put_sides[1] != 0) {
+    if (SDL_GPUTexture* b = blurred(*put, uniforms.put_sides[1])) {
+      put_texture = b;
+      uniforms.put_sides[1] = 0;
+    }
+  }
   log_compose_column_ = (which & 1) == 0 ? frame_log::kComposeTop : frame_log::kComposeBottom;
-  if (!run(scene, picture, uniforms.put_info[0] != 0 ? put->texture : nullptr, nullptr, nullptr,
+  if (!run(scene, picture, put_texture, nullptr, nullptr,
            outputs_[static_cast<std::size_t>(which & 1)], uniforms, scene != nullptr || capture != 0))
     return nullptr;
   failed = false;
   return shown_[static_cast<std::size_t>(which & 1)];
+}
+
+SDL_GPUTexture* Hardware3D::blurred(const Kept& capture, std::uint32_t blur) {
+  if (blurred_ != nullptr && blurred_from_ == capture.number && blurred_by_ == blur) return blurred_;
+  // The kept captures are all of one size: width_ by 256 lines.
+  const int width = width_, height = 256 * scale_;
+  const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  if (blurred_ == nullptr) blurred_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, usage, width, height);
+  if (blurred_across_ == nullptr)
+    blurred_across_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, usage, width, height);
+  if (blurred_ == nullptr || blurred_across_ == nullptr) return nullptr;
+  blurred_from_ = 0;
+  // As blurred_smooth(): a box 2 * blur + 1 DS pixels across, of 2n + 1
+  // taps each way (at most 9), a DS pixel being scale_ of the capture's.
+  const float half_width = static_cast<float>(blur) + 0.5f;
+  const int n = std::min(static_cast<int>(std::ceil(2.0f * half_width)), 4);
+  const float step = (half_width - 0.25f) / static_cast<float>(n) * static_cast<float>(scale_);
+  SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+  if (commands == nullptr) return nullptr;
+  const auto pass_into = [&](SDL_GPUTexture* from, SDL_GPUTexture* into, float x, float y) {
+    SDL_GPUColorTargetInfo colour{};
+    colour.texture = into;
+    colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    colour.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+    SDL_BindGPUGraphicsPipeline(pass, blur_pipeline_);
+    const SDL_GPUTextureSamplerBinding picture{from, nearest_};
+    SDL_BindGPUFragmentSamplers(pass, 0, &picture, 1);
+    const float taps[4] = {x, y, static_cast<float>(n), 0};
+    SDL_PushGPUFragmentUniformData(commands, 0, taps, sizeof taps);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+  };
+  pass_into(capture.texture, blurred_across_, step, 0);
+  pass_into(blurred_across_, blurred_, 0, step);
+  if (!submit(commands)) return nullptr;
+  blurred_from_ = capture.number;
+  blurred_by_ = blur;
+  return blurred_;
 }
 
 SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int width, int height) {

@@ -651,7 +651,10 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   widescreen) the screen's 256 columns show it too (`DisplayEngine::layers`,
   `Frame2D::kCaptureMiddle`): the field at the picture's resolution, its blur
   taken smoothly between the texels (`blurred_smooth`), not the DS's 256 by
-  192 blurred bank. At the sides the capture stands for its bitmap: where the
+  192 blurred bank. The blur is made once for each capture and blur, at the
+  capture's resolution, across and then down (`Hardware3D::blurred`,
+  `shaders/blur.frag`); each frame compose reads it with four texels a
+  pixel, not up to 324. At the sides the capture stands for its bitmap: where the
   bitmap is above the 3D layer, the 3D is under it there too.
 - *Box test by a wider view* (`GeometryEngine::kWideBoxTimes`): the DS
   tests boxes against its 4:3 view. For widescreen: x within 3/2 of w (the
@@ -1050,6 +1053,35 @@ What it means:
 The CI machines are like this one (no graphics card, llvmpipe): their
 numbers measure the processor's share, not what a player with a graphics
 card sees.
+
+### Where the time goes now, and native code for the game's functions
+
+Measured again on the same machine (4 cores, llvmpipe), with all the work
+since, by the scripted runs above (unthrottled, sync mode, mean per DS
+frame in ms; 4x is 4x widescreen):
+
+| Run | Total | Emulation (game code, ARM7, DMA, geometry, 2D lines and captures, scene) | Largest GPU parts |
+| --- | --- | --- | --- |
+| Field 1x | 35.3 | 5.2 | 3D raster 16.2, 2D 7.3, scene 2.7 |
+| Battle 1x | 29.1 | 6.7 | 3D raster 12.8, 2D 4.1, scene 1.8 |
+| Menu 1x | 26.2 | 5.0 | 3D raster 8.8, 2D 7.4, scene 1.3 |
+| Field 4x | 62.4 | 6.5 | scene 18.4, compose (bottom) 17.1, present 11.9 |
+| Battle 4x | 51.3 | 7.3 | present 11.1, compose (bottom) 10.1, scene 9.7 |
+| Menu 4x | 132.7, now 57.7 | 5.6 | compose (bottom) 88.8, now 14.3; present 12.0 |
+
+The menu at 4x was the one large cost that could go: compose blurred the
+field under the menu for each pixel of each frame (up to 81 places of four
+texels each). It is now blurred once for each capture (above); the picture
+is within 2 of 255 of what it was.
+
+`perf` over the battle run at 1x (1,600 frames): llvmpipe's shaders have
+79 % of the samples, the program 10 %, the translated game code (the
+game's own functions, `bright-dawn-game.so`) 0.8 %; the hottest of the
+program's functions (video memory reads, the processor's 3D lines for the
+captures, the 2D lines, the bus) are each under 0.7 %. Native versions of
+the game's functions in place of the translated ones would therefore save
+less than 1 % of the time, and none was made: the time is in the graphics
+work, which a graphics card does in a small part of a frame.
 
 ### The thread model
 

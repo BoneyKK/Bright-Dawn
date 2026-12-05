@@ -253,6 +253,10 @@ class Hardware3D {
   bool modern_effects() const { return scale_ > 1 || wide_; }
   // The kept capture numbered `number`; null for none.
   const Kept* kept(std::uint64_t number) const;
+  // `capture` blurred by a box `blur` DS pixels each way, as compose.frag's
+  // blurred_smooth() would each frame (shaders/blur.frag): made once for each
+  // capture and blur, then kept; null if it cannot be made.
+  SDL_GPUTexture* blurred(const Kept& capture, std::uint32_t blur);
   // capture() into `into`, with `second` as its second source if given;
   // with `weights` (first, second, loss) in place of the recipe's.
   bool capture_into(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
@@ -311,6 +315,7 @@ class Hardware3D {
   SDL_GPUGraphicsPipeline* nearby_pipeline_ = nullptr;    // shaders/nearby.frag
   SDL_GPUGraphicsPipeline* outline_pipeline_ = nullptr;   // shaders/outline.frag
   SDL_GPUGraphicsPipeline* resolve_pipeline_ = nullptr;   // shaders/resolve.frag
+  SDL_GPUGraphicsPipeline* blur_pipeline_ = nullptr;      // shaders/blur.frag
   SDL_GPUSampler* nearest_ = nullptr;
   SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
   SDL_GPUTexture* atlas_ = nullptr;
@@ -383,6 +388,12 @@ class Hardware3D {
   std::array<SDL_GPUTexture*, 2> smaller_{};
   std::array<SDL_Texture*, 2> smaller_shown_{};
   std::array<std::array<int, 2>, 2> smaller_size_{};
+  // blurred()'s picture, of the capture numbered blurred_from_ (0 for none)
+  // by blurred_by_; and its picture blurred across only.
+  SDL_GPUTexture* blurred_ = nullptr;
+  SDL_GPUTexture* blurred_across_ = nullptr;
+  std::uint64_t blurred_from_ = 0;
+  std::uint32_t blurred_by_ = 0;
 
   // The atlas: textures by key, placed on shelves from the top down.
   std::unordered_map<std::uint64_t, Place> placed_;
