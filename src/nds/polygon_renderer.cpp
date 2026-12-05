@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "debug/frame_log.h"
+#include "nds/texture_filter.h"
 
 namespace bd::nds {
 
@@ -159,8 +160,22 @@ void PolygonRenderer::make_shapes(const GeometryEngine::Frame& frame) {
     // The palette's address is in units of 16 bytes, of 8 for palettes of
     // four colours.
     shape.palette_address = polygon.palette << (shape.format == 2 ? 3 : 4);
-    shape.smooth = texture_filter_ == TextureFilter::Bilinear && shape.format != 0 && !polygon.flat;
+    shape.smooth = texture_filter_ != TextureFilter::Nearest && shape.format != 0 && !polygon.flat;
+    shape.three_point = shape.smooth && texture_filter_ == TextureFilter::ThreePoint;
     shapes_.push_back(shape);
+  }
+
+  // The sides of smoothed polygons that no other polygon goes on from.
+  seams_.clear();
+  if (texture_filter_ == TextureFilter::Nearest) return;
+  std::vector<bool> filtered(frame.polygons.size(), false);
+  for (const Shape& shape : shapes_)
+    if (shape.smooth) filtered[static_cast<std::size_t>(shape.polygon - frame.polygons.data())] = true;
+  const std::vector<texture_filter::Seams> seams = texture_filter::find_seams(frame, filtered, seams_);
+  for (Shape& shape : shapes_) {
+    const texture_filter::Seams& of = seams[static_cast<std::size_t>(shape.polygon - frame.polygons.data())];
+    shape.seam_first = of.first;
+    shape.seam_count = of.count;
   }
 }
 
@@ -337,6 +352,7 @@ const HardwareScene& PolygonRenderer::build_into(HardwareScene& scene, const Geo
   HardwareScene::Raster& raster = scene.raster;
   raster.corners.clear();
   raster.polygons.clear();
+  scene.seams = seams_;
   raster.control = control_;
   raster.alpha_reference = alpha_reference_ & 0x1F;
   raster.depth_is_w = frame.depth_is_w;
@@ -412,8 +428,13 @@ const HardwareScene& PolygonRenderer::build_into(HardwareScene& scene, const Geo
                    (shape.flip_t ? HardwareScene::kFlipT : 0);
         const bool own_alpha = shape.format == 1 || shape.format == 6;
         if (shape.smooth) {
-          info[2] |= HardwareScene::kSmooth | (own_alpha ? HardwareScene::kOwnAlpha : 0u);
-          drawn.flags |= HardwareScene::Raster::kSmooth | (own_alpha ? HardwareScene::Raster::kOwnAlpha : 0u);
+          info[2] |= HardwareScene::kSmooth | (own_alpha ? HardwareScene::kOwnAlpha : 0u) |
+                     (shape.three_point ? HardwareScene::kThreePoint : 0u);
+          drawn.flags |= HardwareScene::Raster::kSmooth | (own_alpha ? HardwareScene::Raster::kOwnAlpha : 0u) |
+                         (shape.three_point ? HardwareScene::Raster::kThreePoint : 0u) |
+                         shape.seam_count << HardwareScene::Raster::kSeamCountShift |
+                         shape.seam_first << HardwareScene::Raster::kSeamFirstShift;
+          info[3] |= shape.seam_count << HardwareScene::kSeamCountShift | shape.seam_first << HardwareScene::kSeamFirstShift;
         }
       }
       HardwareScene::Vertex corners[10];
@@ -1077,13 +1098,23 @@ void PolygonRenderer::finish_line(int line) {
 
 std::uint32_t PolygonRenderer::smoothed_texel(const Shape& shape, int s16, int t16) const {
   // A texel's middle is half a texel into it: the four texels whose middles
-  // are around the point, each weighted by how near it is, in 256ths.
+  // are around the point, each weighted by how near it is (or three of
+  // them), in 256ths; none from past a seam (nds/texture_filter.h).
   const int s = s16 - 8, t = t16 - 8;
   const int s0 = s >> 4, t0 = t >> 4;
   const u32 fs = static_cast<u32>(s & 15), ft = static_cast<u32>(t & 15);
-  const u32 texels[4] = {texel(shape, s0, t0), texel(shape, s0 + 1, t0), texel(shape, s0, t0 + 1),
-                         texel(shape, s0 + 1, t0 + 1)};
-  const u32 weights[4] = {(16 - fs) * (16 - ft), fs * (16 - ft), (16 - fs) * ft, fs * ft};
+  std::array<u32, 4> weights = texture_filter::weights(shape.three_point, fs, ft);
+  u32 whole = 0;  // The weight of the texels that are the polygon's.
+  u32 texels[4] = {};
+  for (int i = 0; i < 4; ++i) {
+    const int ts = s0 + (i & 1), tt = t0 + (i >> 1);
+    if (weights[i] != 0 && !texture_filter::polygons_texel(seams_, shape.seam_first, shape.seam_count, ts, tt))
+      weights[i] = 0;
+    if (weights[i] != 0) texels[i] = texel(shape, ts, tt);
+    whole += weights[i];
+  }
+  // None of them (a polygon too thin for a texel): the one it falls on.
+  if (whole == 0) return texel(shape, s16 >> 4, t16 >> 4);
 
   u32 parts[3] = {0, 0, 0};
   if (shape.format == 1 || shape.format == 6) {
@@ -1096,18 +1127,18 @@ std::uint32_t PolygonRenderer::smoothed_texel(const Shape& shape, int s16, int t
       for (unsigned p = 0; p < 3; ++p) parts[p] += a * part_of(texels[i], p * 6);
     }
     if (alpha_sum == 0) return 0;
-    u32 mixed = ((alpha_sum + 128) / 256) << 18;
+    u32 mixed = ((alpha_sum + whole / 2) / whole) << 18;
     for (unsigned p = 0; p < 3; ++p) mixed |= ((parts[p] + alpha_sum / 2) / alpha_sum) << (p * 6);
     return mixed;
   }
   // There or not: drawn where at least half the weight is there, from what is.
   u32 covered = 0;
   for (int i = 0; i < 4; ++i) {
-    if (alpha_of(texels[i]) == 0) continue;
+    if (weights[i] == 0 || alpha_of(texels[i]) == 0) continue;
     covered += weights[i];
     for (unsigned p = 0; p < 3; ++p) parts[p] += weights[i] * part_of(texels[i], p * 6);
   }
-  if (covered * 2 < 256) return 0;
+  if (covered * 2 < whole) return 0;
   u32 mixed = 0x3Fu << 18;
   for (unsigned p = 0; p < 3; ++p) mixed |= ((parts[p] + covered / 2) / covered) << (p * 6);
   return mixed;

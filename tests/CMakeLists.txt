@@ -27,6 +27,7 @@ add_executable(bd_tests
   test_frame_rate.cpp
   test_polygon_outline.cpp
   test_polygon_renderer.cpp
+  test_texture_filter.cpp
   test_console.cpp
   test_program.cpp
   test_save_keeper.cpp

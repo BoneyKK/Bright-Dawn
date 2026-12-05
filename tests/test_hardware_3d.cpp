@@ -1249,12 +1249,15 @@ namespace {
 // Smoothed textures (PolygonRenderer::TextureFilter::Bilinear) as the
 // triangles draw them above 1x: a quad over the whole screen, 16 pixels a
 // texel, of an 8 by 8 texture, and the colour each pixel should have, mixed
-// from the four texels around its middle in floating point.
+// from the four texels around its middle in floating point. No other
+// polygon goes on from the quad's sides: texels wholly past them are not
+// mixed in (nds/texture_filter.h).
 struct SmoothCase {
   u32 format;        // 7 (direct colours, top bit: there) or 6 (five bits of alpha).
   u32 repeat_flip;   // Bits 16 to 19 of the texture word.
   bool alpha_test;
   u32 reference;     // The alpha test's, five bits.
+  bool three_point = false;  // TextureFilter::ThreePoint, not Bilinear.
 };
 
 constexpr u32 kGrey15 = 16 | 16 << 5 | 16 << 10;
@@ -1294,7 +1297,8 @@ void smooth_case(const SmoothCase& c) {
   f.control(PolygonRenderer::kTextures | PolygonRenderer::kAlphaBlending | (c.alpha_test ? PolygonRenderer::kAlphaTest : 0u));
   f.io.write(PolygonRenderer::kAlphaTestReference, 2, c.reference);
   f.io.write(PolygonRenderer::kClearColour, 4, kGrey15 | 31u << 16);
-  f.r.set_texture_filter(PolygonRenderer::TextureFilter::Bilinear);
+  f.r.set_texture_filter(c.three_point ? PolygonRenderer::TextureFilter::ThreePoint
+                                        : PolygonRenderer::TextureFilter::Bilinear);
 
   // s from -4 texels at the left to 12 at the right, t from -2 at the top
   // to 10 at the bottom (sixteenths of a texel).
@@ -1328,18 +1332,27 @@ void smooth_case(const SmoothCase& c) {
       const double ss = s - 0.5, tt = t - 0.5;
       const int s0 = static_cast<int>(std::floor(ss)), t0 = static_cast<int>(std::floor(tt));
       const double fs = ss - s0, ft = tt - t0;
-      // Too near a texel's edge for floating point to agree on which side.
+      // Too near a texel's edge for floating point to agree on which side
+      // (or, three-point, the line between the halves of the square).
       if (std::abs(fs - 0.5) > 0.47 || std::abs(ft - 0.5) > 0.47) continue;
-      double parts[3] = {0, 0, 0}, sum = 0;
+      if (c.three_point && std::abs(fs + ft - 1.0) < 0.03) continue;
+      const bool upper = fs + ft >= 1.0;
+      const double three[4] = {upper ? 0.0 : 1 - fs - ft, upper ? 1 - ft : fs, upper ? 1 - fs : ft, upper ? fs + ft - 1 : 0.0};
+      double parts[3] = {0, 0, 0}, sum = 0, whole = 0;
       for (int i = 0; i < 4; ++i) {
-        const auto& texel = texels[static_cast<std::size_t>(wrap(t0 + i / 2, repeat_t, flip_t) * 8 + wrap(s0 + i % 2, repeat_s, flip_s))];
-        const double w = (i % 2 != 0 ? fs : 1 - fs) * (i / 2 != 0 ? ft : 1 - ft);
+        const int ts = s0 + i % 2, tv = t0 + i / 2;
+        // The quad's texels: s from -4 to 12, t from -2 to 10.
+        if (ts < -4 || ts >= 12 || tv < -2 || tv >= 10) continue;
+        const auto& texel = texels[static_cast<std::size_t>(wrap(tv, repeat_t, flip_t) * 8 + wrap(ts, repeat_s, flip_s))];
+        const double w = c.three_point ? three[i] : (i % 2 != 0 ? fs : 1 - fs) * (i / 2 != 0 ? ft : 1 - ft);
+        if (w <= 0) continue;
         const double weight = c.format == 6 ? w * texel[3] / 63.0 : (texel[3] > 0 ? w : 0.0);
         for (int p = 0; p < 3; ++p) parts[p] += weight * texel[static_cast<std::size_t>(p)];
         sum += weight;
+        whole += w;
       }
-      double alpha = c.format == 6 ? sum : (sum >= 0.5 ? 1.0 : 0.0);
-      if (c.format != 6 && std::abs(sum - 0.5) < 0.03) continue;
+      double alpha = c.format == 6 ? sum / whole : (sum >= 0.5 * whole ? 1.0 : 0.0);
+      if (c.format != 6 && std::abs(sum - 0.5 * whole) < 0.03) continue;
       bool drawn = alpha > 0;
       if (c.alpha_test) {
         const double threshold = (c.reference * 2 + 1.5) / 63.0;
@@ -1381,20 +1394,93 @@ TEST(hardware_smooths_cut_out_textures_without_dark_edges) {
   smooth_case({7, 1u << 17, true, 20});
 }
 
+// The N64's three-point filter, as the triangles draw it: the three
+// corners of the half of the texels' square a point is in, by its place in
+// that triangle; cut-out textures as the bilinear filter has them.
+TEST(hardware_mixes_three_texels_as_the_n64) {
+  smooth_case({7, 0xFu << 16, false, 0, true});
+  smooth_case({7, 1u << 16 | 1u << 17, false, 0, true});
+  smooth_case({6, 0xFu << 16, false, 0, true});
+  smooth_case({7, 1u << 17, true, 20, true});
+}
+
 // At 1x the rasterizer draws smoothed textures as the processor does,
-// pixel for pixel.
+// pixel for pixel: bilinear and three-point, each polygon with its seams.
 TEST(hardware_rasterizer_smooths_textures_as_the_processor_at_1x) {
-  std::mt19937 random(20261125);
-  int failed = 0;
-  constexpr int kScenes = 24;
-  for (int round = 0; round < kScenes; ++round) {
-    Frame f;
-    f.r.set_texture_filter(PolygonRenderer::TextureFilter::Bilinear);
-    random_scene(f, random, round % 2 == 0 ? PolygonRenderer::kEdgeMarking : PolygonRenderer::kAntiAliasing);
-    if (compare_raster(f, f.r.control(), "smooth") != 0) ++failed;
+  for (const auto filter : {PolygonRenderer::TextureFilter::Bilinear, PolygonRenderer::TextureFilter::ThreePoint}) {
+    std::mt19937 random(20261125);
+    int failed = 0;
+    constexpr int kScenes = 24;
+    for (int round = 0; round < kScenes; ++round) {
+      Frame f;
+      f.r.set_texture_filter(filter);
+      random_scene(f, random, round % 2 == 0 ? PolygonRenderer::kEdgeMarking : PolygonRenderer::kAntiAliasing);
+      if (compare_raster(f, f.r.control(), "smooth") != 0) ++failed;
+    }
+    std::printf("    %s: %d of %d scenes drawn the same\n",
+                filter == PolygonRenderer::TextureFilter::Bilinear ? "bilinear" : "three-point", kScenes - failed, kScenes);
+    CHECK(failed == 0);
   }
-  std::printf("    %d of %d scenes drawn the same\n", kScenes - failed, kScenes);
-  CHECK(failed == 0);
+}
+
+// Two pictures side by side in one 16 by 16 texture, picture A (s 0 to 7,
+// no red) and picture B (s 8 to 15, all red), each on a quad of its own:
+// A on the left half of the screen, s 0 to 8; B on the right, s 16 to 8.
+// The quads meet in the middle, where their texture coordinates do not go
+// on from each other. Smoothed, bilinear or three-point, by the processor
+// and the rasterizer at 1x and by the triangles at 4x, repeated, mirrored
+// or held at the edge: A's pixels have no red in them (none of B's texels,
+// nor, repeated, of the texture's far side), and B's nothing but red.
+TEST(smoothed_textures_never_mix_in_texels_past_a_seam) {
+  for (const u32 repeat_flip : {0u, 3u << 16, 0xFu << 16}) {
+    for (const auto filter : {PolygonRenderer::TextureFilter::Bilinear, PolygonRenderer::TextureFilter::ThreePoint}) {
+      Frame f;
+      std::mt19937 random(31 + repeat_flip);
+      f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+      for (u32 t = 0; t < 16; ++t)
+        for (u32 s = 0; s < 16; ++s) {
+          const u32 colour = s < 8 ? (8 + random() % 24) << 5 | (8 + random() % 24) << 10 : 31u;
+          f.video.write(0x06800000 + (t * 16 + s) * 2, 2, colour | 0x8000u);
+        }
+      f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+      f.control(PolygonRenderer::kTextures);
+      f.io.write(PolygonRenderer::kClearColour, 4, 31u << 16);
+      f.r.set_texture_filter(filter);
+      const auto corner = [](int x, int y, int s, int t) {
+        Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x400000);
+        v.s = static_cast<std::int16_t>(s * 16);
+        v.t = static_cast<std::int16_t>(t * 16);
+        return v;
+      };
+      const u32 texture = 7u << 26 | 1u << 20 | 1u << 23 | repeat_flip;
+      const Vertex a[4] = {corner(0, 0, 0, 0), corner(0, 192, 0, 16), corner(128, 192, 8, 16), corner(128, 0, 8, 0)};
+      const Vertex b[4] = {corner(128, 0, 16, 0), corner(128, 192, 16, 16), corner(256, 192, 8, 16), corner(256, 0, 8, 0)};
+      f.polygon(a, 4, kOpaque | number(1), texture);
+      f.polygon(b, 4, kOpaque | number(2), texture);
+      // Parts of eight bits; the processor's six are made eight.
+      const auto look = [&](const std::vector<u32>& pixels, int scale, bool six, const char* what) {
+        int foreign = 0;
+        for (int y = 0; y < 192 * scale; ++y)
+          for (int x = 0; x < 256 * scale; ++x) {
+            const u32 p = pixels[static_cast<std::size_t>(y * 256 * scale + x)];
+            const int red = six ? shown(p, 0) : static_cast<int>(p & 255);
+            const int green = six ? shown(p, 6) : static_cast<int>((p >> 8) & 255);
+            const int blue = six ? shown(p, 12) : static_cast<int>((p >> 16) & 255);
+            const bool left = x < 128 * scale;
+            if (left ? red > 0 : green > 0 || blue > 0) {
+              if (foreign++ < 3)
+                std::printf("    %s, %s, wrap %x: at %d,%d red %d green %d blue %d\n", what,
+                            filter == PolygonRenderer::TextureFilter::Bilinear ? "bilinear" : "three-point",
+                            repeat_flip >> 16, x, y, red, green, blue);
+            }
+          }
+        CHECK(foreign == 0);
+      };
+      look(f.processor(), 1, true, "processor");
+      look(f.graphics_hardware(1), 1, false, "rasterizer");
+      look(f.graphics_hardware(4), 4, false, "triangles at 4x");
+    }
+  }
 }
 
 namespace {

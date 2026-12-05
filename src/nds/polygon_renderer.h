@@ -42,7 +42,10 @@
 //
 // One choice that is not the hardware's: textures may be smoothed
 // (TextureFilter::Bilinear), each pixel then mixed from the four texels
-// nearest to it, where the DS takes the one it falls on. That is for the
+// nearest to it, where the DS takes the one it falls on, or from three of
+// them, as the N64 does (TextureFilter::ThreePoint); never from texels past
+// a side of the polygon that no other polygon goes on from (a seam,
+// nds/texture_filter.h). That is for the
 // 3D scenes only: polygons drawn without perspective (a game's HUD and
 // menus, see GeometryEngine::Polygon::flat) are always drawn texel for
 // texel. Textures whose texels are either there or not (all but the two
@@ -108,6 +111,7 @@ class PolygonRenderer {
   enum class TextureFilter {
     Nearest,   // The texel a pixel falls on, as on the DS. The default.
     Bilinear,  // Mixed from the four nearest texels, in 3D scenes.
+    ThreePoint,  // Mixed from three of them, as the N64 does, in 3D scenes.
   };
   using EdgeMarking = nds::EdgeMarking;
 
@@ -285,7 +289,9 @@ class PolygonRenderer {
     std::uint32_t texture_address = 0, palette_address = 0;
     int size_s = 0, size_t_ = 0;
     bool repeat_s = false, repeat_t = false, flip_s = false, flip_t = false, transparent_0 = false;
-    bool smooth = false;           // Its texels mixed (TextureFilter::Bilinear).
+    bool smooth = false;           // Its texels mixed (TextureFilter::Bilinear or ThreePoint).
+    bool three_point = false;      // Three of them (ThreePoint).
+    std::uint32_t seam_first = 0, seam_count = 0;  // Its seams in seams_ (texture_filter::find_seams).
   };
 
   void make_shapes(const GeometryEngine::Frame& frame);
@@ -295,7 +301,8 @@ class PolygonRenderer {
   void draw_polygon(int line, const Shape& shape);
   void finish_line(int line);
   std::uint32_t texel(const Shape& shape, int s, int t) const;
-  // The four texels around a point given in sixteenths of a texel, mixed.
+  // The four texels around a point given in sixteenths of a texel, mixed
+  // (or three of them), leaving out those past the shape's seams.
   std::uint32_t smoothed_texel(const Shape& shape, int s16, int t16) const;
   Pixel& at(int layer, int line, int x) { return layers_[layer][static_cast<std::size_t>(line * kWidth + x)]; }
 
@@ -315,6 +322,7 @@ class PolygonRenderer {
   const VideoMemory* video_ = nullptr;
   bool w_buffer_ = false;
   std::vector<Shape> shapes_;
+  std::vector<HardwareScene::Seam> seams_;  // Of the smoothed shapes.
   // Two layers: what is in front, and at the edges of polygons what is
   // behind, for anti-aliasing.
   std::array<std::vector<Pixel>, 2> layers_;

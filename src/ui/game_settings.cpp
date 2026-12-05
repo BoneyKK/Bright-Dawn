@@ -132,8 +132,10 @@ std::vector<SettingDef> game_setting_definitions() {
                         "more, from the next start of the game.",
                         {{"auto", "Auto"}, {"off", "Off"}, {"2", "2"}, {"4", "4"}, {"8", "8"}}, "auto"));
   defs.push_back(choice(key::kTextures, "Graphics", "Textures in 3D scenes",
-                        "Sets whether 3D textures are drawn sharp, as on the DS, or smoothed.",
-                        {{"sharp", "Sharp (nearest)"}, {"smooth", "Smooth (bilinear)"}}, "sharp"));
+                        "Sets whether 3D textures are drawn sharp, as on the DS, or smoothed: from the four "
+                        "nearest texels, or from three of them, as the N64 does.",
+                        {{"sharp", "Sharp (nearest)"}, {"smooth", "Smooth (bilinear)"}, {"n64", "N64 (3-point)"}},
+                        "sharp"));
   defs.push_back(toggle(key::kSound, "Sound", "Sound", "Plays the game's sound and music.", true));
   defs.push_back(number(key::kVolume, "Sound", "Volume", "Sets how loud the game's sound is, in percent.", 0, 100, 100));
   defs.push_back(choice(key::kSoundQuality, "Sound", "Sound quality",
@@ -393,7 +395,12 @@ gfx::ScreenFilter screen_filter(const platform::Settings& settings) {
   return gfx::ScreenFilter::SharpSmoothEdges;
 }
 
-bool smooth_textures(const platform::Settings& settings) { return settings.choice(key::kTextures) == "smooth"; }
+TextureFilter texture_filter(const platform::Settings& settings) {
+  const std::string& v = settings.choice(key::kTextures);
+  if (v == "smooth") return TextureFilter::Smooth;
+  if (v == "n64") return TextureFilter::ThreePoint;
+  return TextureFilter::Sharp;
+}
 
 bool hardware_3d(const platform::Settings& settings) { return settings.choice(key::k3DDrawing) == "hardware"; }
 

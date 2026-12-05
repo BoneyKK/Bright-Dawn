@@ -123,9 +123,10 @@ void reset_controls(platform::Settings& settings);
 gfx::LayoutOptions layout_options(const platform::Settings& settings);
 // How the screens are scaled to the window.
 gfx::ScreenFilter screen_filter(const platform::Settings& settings);
-// Whether the 3D scenes' textures are to be smoothed (bilinear) rather than
-// sharp (nearest, as on the DS).
-bool smooth_textures(const platform::Settings& settings);
+// How the 3D scenes' textures are drawn: sharp (nearest, as on the DS),
+// smoothed (bilinear), or as the N64 smooths them (three-point).
+enum class TextureFilter { Sharp, Smooth, ThreePoint };
+TextureFilter texture_filter(const platform::Settings& settings);
 // Whether the graphics hardware is to draw the 3D scenes.
 bool hardware_3d(const platform::Settings& settings);
 // How many times the DS's resolution the graphics hardware draws 3D scenes

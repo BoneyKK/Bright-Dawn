@@ -389,9 +389,11 @@ void GameScreen::apply_settings(bool first) {
   }
   console_->polygon_renderer().set_edge_marking(ui::edge_marking(s));
   console_->polygon_renderer().keep_inputs(!app_.options.dump_3d.empty());
-  const bool smooth = ui::smooth_textures(s);
-  console_->polygon_renderer().set_texture_filter(smooth ? nds::PolygonRenderer::TextureFilter::Bilinear
-                                                        : nds::PolygonRenderer::TextureFilter::Nearest);
+  using Filter = nds::PolygonRenderer::TextureFilter;
+  const ui::TextureFilter textures = ui::texture_filter(s);
+  console_->polygon_renderer().set_texture_filter(textures == ui::TextureFilter::Smooth       ? Filter::Bilinear
+                                                  : textures == ui::TextureFilter::ThreePoint ? Filter::ThreePoint
+                                                                                              : Filter::Nearest);
   // Vsync: adaptive where the system has it (a late picture is shown at
   // once rather than a whole refresh later), else plain. Without it the
   // window waits for the next step itself.
@@ -435,7 +437,10 @@ void GameScreen::apply_settings(bool first) {
                 filter_ == gfx::ScreenFilter::SharpSmoothEdges ? "sharp pixels, smooth edges"
                 : filter_ == gfx::ScreenFilter::Smooth         ? "smooth"
                                                                : "sharp",
-                layout_.gap, smooth ? "smooth" : "sharp");
+                layout_.gap,
+                textures == ui::TextureFilter::Smooth       ? "smooth"
+                : textures == ui::TextureFilter::ThreePoint ? "three-point"
+                                                            : "sharp");
   }
 }
 
@@ -2087,7 +2092,7 @@ void GameScreen::write_perf_report() {
                   "textures %s, window %d x %d%s, vsync %s",
                   st.number(key::kScale), hardware ? scale_3d() : 1, st.choice(key::k3DResolution).c_str(),
                   wide_ ? "on" : "off", st.choice(key::kWidescreenHud).c_str(), hardware ? "gpu" : "processor", path_2d(0),
-                  path_2d(1), filter, ui::smooth_textures(st) ? "smooth" : "sharp", w, h,
+                  path_2d(1), filter, st.choice(key::kTextures).c_str(), w, h,
                   fullscreen_applied_ ? " full screen" : "", vsync_mode_.c_str());
     t.text("summary", summary);
     t.number("scale", static_cast<double>(st.number(key::kScale)));
@@ -2099,7 +2104,7 @@ void GameScreen::write_perf_report() {
     t.text("renderer_2d_top", path_2d(0));
     t.text("renderer_2d_bottom", path_2d(1));
     t.text("filter", filter);
-    t.text("textures", ui::smooth_textures(st) ? "smooth" : "sharp");
+    t.text("textures", st.choice(key::kTextures));
     t.text("arrangement", st.choice(key::kArrangement));
     t.number("window_width", w);
     t.number("window_height", h);

@@ -289,8 +289,9 @@ class Hardware3D {
   bool ensure_transfer(std::uint32_t bytes);
   bool ensure_vertex_buffer(std::uint32_t bytes);
   // A storage buffer of at least `bytes`: for the rasterizer, or (`graphics`)
-  // for a fragment shader.
-  bool ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics = false);
+  // for a fragment shader, or (`both`) for either.
+  bool ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics = false,
+                      bool both = false);
   // Copies `bytes` from `texture` (its whole, `width` by `height`) or from
   // `buffer` into `out`, waiting for the graphics hardware.
   bool download(SDL_GPUTexture* texture, int width, int height, SDL_GPUBuffer* buffer, std::uint32_t bytes, void* out);
@@ -325,6 +326,10 @@ class Hardware3D {
   std::uint32_t corners_size_ = 0;
   SDL_GPUBuffer* polygons_ = nullptr;
   std::uint32_t polygons_size_ = 0;
+  // The seams of smoothed polygons (nds::HardwareScene::Seam), for the
+  // rasterizer and the triangles.
+  SDL_GPUBuffer* seams_ = nullptr;
+  std::uint32_t seams_size_ = 0;
   // For the 2D pictures: video memory, where the engines' pages are in it,
   // and an engine's lines, palette copies and sprite attribute copies.
   SDL_GPUBuffer* video_ = nullptr;

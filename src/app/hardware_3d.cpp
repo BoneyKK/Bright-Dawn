@@ -161,7 +161,7 @@ Hardware3D::~Hardware3D() {
   if (bank_ != nullptr) SDL_ReleaseGPUTexture(device_, bank_);
   if (sides_ != nullptr) SDL_ReleaseGPUTexture(device_, sides_);
   if (transfer_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, transfer_);
-  for (SDL_GPUBuffer* b : {vertices_, corners_, polygons_, video_, layout_, lines_, palettes_, sprite_copies_, changes_,
+  for (SDL_GPUBuffer* b : {vertices_, corners_, polygons_, seams_, video_, layout_, lines_, palettes_, sprite_copies_, changes_,
                            put_map_buffer_})
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
 }
@@ -186,7 +186,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   SDL_GPUShader* scene_vertex = make_shader(device, shaders::kSceneVert, sizeof shaders::kSceneVert,
                                             SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
   SDL_GPUShader* scene_fragment = make_shader(device, shaders::kSceneFrag, sizeof shaders::kSceneFrag,
-                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1, 1);
   SDL_GPUShader* compose_vertex = make_shader(device, shaders::kComposeVert, sizeof shaders::kComposeVert,
                                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
   SDL_GPUShader* compose_fragment = make_shader(device, shaders::kComposeFrag, sizeof shaders::kComposeFrag,
@@ -358,7 +358,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     info.fragment_shader = outline_fragment;
     outline_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
-    raster_pipeline_ = make_compute(device, shaders::kRasterComp, sizeof shaders::kRasterComp, 1, 2, 1);
+    raster_pipeline_ = make_compute(device, shaders::kRasterComp, sizeof shaders::kRasterComp, 1, 3, 1);
     finish_pipeline_ = make_compute(device, shaders::kFinishComp, sizeof shaders::kFinishComp, 0, 1, 1);
   }
   for (SDL_GPUShader* s :
@@ -535,11 +535,14 @@ bool Hardware3D::ensure_vertex_buffer(std::uint32_t bytes) {
   return vertices_ != nullptr;
 }
 
-bool Hardware3D::ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics) {
+bool Hardware3D::ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics,
+                                bool both) {
   if (buffer != nullptr && size >= bytes) return true;
   if (buffer != nullptr) SDL_ReleaseGPUBuffer(device_, buffer);
   SDL_GPUBufferCreateInfo info{};
-  info.usage = graphics ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ : SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+  info.usage = both       ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ
+               : graphics ? SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ
+                          : SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
   info.size = std::max({bytes, size * 2, std::uint32_t{1} << 12});
   buffer = SDL_CreateGPUBuffer(device_, &info);
   size = buffer != nullptr ? info.size : 0;
@@ -914,6 +917,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       rasterize ? static_cast<std::uint32_t>(raster.corners.size() * sizeof(Scene::Raster::Corner)) : 0;
   const std::uint32_t polygon_bytes =
       rasterize ? static_cast<std::uint32_t>(raster.polygons.size() * sizeof(Scene::Raster::Polygon)) : 0;
+  // The seams of smoothed polygons, for either way of drawing.
+  const std::uint32_t seam_bytes = new_scene ? static_cast<std::uint32_t>(scene.seams.size() * sizeof(Scene::Seam)) : 0;
   const std::uint32_t bank_bytes = bank != nullptr ? kBankBytes : 0;
   // The map of the kept capture put in, if any.
   const bool put_in = given_uniforms.put_info[0] != 0;
@@ -958,12 +963,13 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   const std::uint32_t picture_bytes = video_bytes + aligned(layout_bytes) + aligned(lines_bytes) +
                                       aligned(palette_bytes) + aligned(sprite_bytes) + aligned(changes_bytes);
   std::uint32_t bytes = screen_bytes + picture_bytes + aligned(vertex_bytes) + bank_bytes + aligned(corner_bytes) +
-                        aligned(polygon_bytes) + aligned(put_bytes) + aligned(side_bytes);
+                        aligned(polygon_bytes) + aligned(seam_bytes) + aligned(put_bytes) + aligned(side_bytes);
   for (std::uint32_t i : pending_)
     bytes += aligned(static_cast<std::uint32_t>(scene.textures[i].width * scene.textures[i].height * 4));
   if (!ensure_transfer(bytes) || (vertex_bytes != 0 && !ensure_vertex_buffer(vertex_bytes)) ||
       (rasterize && (!ensure_storage(corners_, corners_size_, corner_bytes) ||
-                     !ensure_storage(polygons_, polygons_size_, polygon_bytes)))) {
+                     !ensure_storage(polygons_, polygons_size_, polygon_bytes))) ||
+      (new_scene && !ensure_storage(seams_, seams_size_, seam_bytes, true, true))) {
     log::warning("3d", std::string("cannot make the buffers for a 3D scene: ") + SDL_GetError());
     return false;
   }
@@ -973,7 +979,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     c.video_bytes += video_bytes + changes_bytes;
     c.vertex_bytes += vertex_bytes;
     c.bank_bytes += bank_bytes;
-    c.raster_bytes += std::uint64_t{corner_bytes} + polygon_bytes;
+    c.raster_bytes += std::uint64_t{corner_bytes} + polygon_bytes + seam_bytes;
     c.textures_uploaded += pending_.size();
     for (std::uint32_t i : pending_) c.texture_bytes += scene.textures[i].pixels->size() * 4;
   }
@@ -1075,6 +1081,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     }
     at += aligned(polygon_bytes);
   }
+  const std::uint32_t seams_at = at;
+  if (seam_bytes != 0) {
+    std::memcpy(mapped + at, scene.seams.data(), seam_bytes);
+    at += aligned(seam_bytes);
+  }
   std::vector<std::uint32_t> texture_at;
   for (std::uint32_t i : pending_) {
     const Scene::Texture& t = scene.textures[i];
@@ -1167,6 +1178,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     const SDL_GPUBufferRegion region{polygons_, 0, polygon_bytes};
     SDL_UploadToGPUBuffer(copy, &upload, &region, true);
   }
+  if (seam_bytes != 0) {
+    const SDL_GPUTransferBufferLocation upload{transfer_, seams_at};
+    const SDL_GPUBufferRegion region{seams_, 0, seam_bytes};
+    SDL_UploadToGPUBuffer(copy, &upload, &region, true);
+  }
   for (std::size_t n = 0; n < pending_.size(); ++n) {
     const Scene::Texture& t = scene.textures[pending_[n]];
     from.offset = texture_at[n];
@@ -1251,6 +1267,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
       const SDL_GPUTextureSamplerBinding atlas{atlas_, nearest_};
       SDL_BindGPUFragmentSamplers(pass, 0, &atlas, 1);
+      SDL_BindGPUFragmentStorageBuffers(pass, 0, &seams_, 1);
       SceneUniforms uniforms{};
       for (std::size_t i = 0; i < scene.toon.size(); ++i) std::memcpy(uniforms.toon[i], scene.toon[i].data(), sizeof uniforms.toon[i]);
       uniforms.options[0] = scene.alpha_threshold;
@@ -1535,8 +1552,8 @@ void Hardware3D::rasterize_scene(SDL_GPUCommandBuffer* commands, const nds::Hard
   SDL_BindGPUComputePipeline(pass, raster_pipeline_);
   const SDL_GPUTextureSamplerBinding atlas{atlas_, nearest_};
   SDL_BindGPUComputeSamplers(pass, 0, &atlas, 1);
-  SDL_GPUBuffer* const read[2] = {corners_, polygons_};
-  SDL_BindGPUComputeStorageBuffers(pass, 0, read, 2);
+  SDL_GPUBuffer* const read[3] = {corners_, polygons_, seams_};
+  SDL_BindGPUComputeStorageBuffers(pass, 0, read, 3);
   SDL_PushGPUComputeUniformData(commands, 0, &drawing, sizeof drawing);
   SDL_DispatchGPUCompute(pass, width / kRasterGroup, height, 1);
   SDL_EndGPUComputePass(pass);

@@ -242,6 +242,7 @@ add_library(bd_nds STATIC
   src/nds/scene_blend.cpp
   src/nds/polygon_outline.cpp
   src/nds/polygon_renderer.cpp
+  src/nds/texture_filter.cpp
   src/nds/scene_dump.cpp
   src/nds/interrupts.cpp
   src/nds/ipc.cpp

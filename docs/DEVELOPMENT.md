@@ -96,10 +96,12 @@ the window has for it (8x in a 1080p window) is made smaller by averaging the
 pixels each window pixel covers, for smooth edges without stairs.
 *Smooth* is plain bilinear, *Sharp* plain nearest. The
 textures of 3D scenes are separate: sharp, as on the DS, unless *Textures in 3D
-scenes* (Settings, Graphics) is set to smooth (bilinear), with the processor
-or the graphics hardware (four texels mixed, each texture wrapped as it asks
-and never mixed with its neighbours in the atlas); polygons drawn without
-perspective, as a game draws its HUD in 3D, keep their texels either way.
+scenes* (Settings, Graphics) is set to Smooth (bilinear: four texels mixed)
+or N64 (3-point: the N64's filter, three texels mixed), with the processor or
+the graphics hardware, each texture wrapped as it asks and never mixed with
+its neighbours in the atlas, nor across a polygon's seam (below); polygons
+drawn without perspective, as a game draws its HUD in 3D, keep their texels
+either way.
 
 The settings are kept in `settings.txt` in the per-user data directory
 (`%LOCALAPPDATA%\BrightDawn` on Windows, `~/.local/share/bright-dawn` on
@@ -753,11 +755,31 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   lost where its depth differed a little from the ground's, as in a scene
   drawn between two of the game's (*Frame rate*): the cave's glow went dark
   for a picture.
-- *Smooth 3D textures* (`scene.frag`, `raster.comp`): the DS takes one texel.
-  For *Textures in 3D scenes: Smooth*: four texels mixed in each texture's
-  own place in the atlas, with its wrap, mirror and clamp. Polygons that use
-  different parts of a texture can show a seam between them, as with the
-  processor's smoothing.
+- *Smooth 3D textures* (`scene.frag`, `raster.comp`,
+  `PolygonRenderer::smoothed_texel`, `nds/texture_filter.h`): the DS takes
+  one texel. For *Textures in 3D scenes: Smooth*, four texels mixed (bilinear);
+  for *N64 (3-point)*, three: the corners of the half of the four texels'
+  square the point is in, each by the point's place in that triangle (the
+  N64's filter). All three ways of drawing (the processor, the compute
+  rasterizer at 1x, the triangles) take the same texels with the same weights
+  in 256ths, so at 1x the processor's picture and the graphics hardware's are
+  the same, pixel for pixel. Each texture is read in its own place in the
+  atlas, with its wrap, mirror and clamp, so no texel of a neighbour in the
+  atlas is mixed in. Seams: a model's faces use pictures that lie side by
+  side in one texture, and a texture set to repeat can be used once by a
+  model; a mix at a polygon's side then took texels of the next picture, or
+  of the far side of the texture, as a line of another colour (Karis's cape,
+  in the first cave's battle). So each smoothed polygon keeps the sides no
+  other polygon goes on from (`texture_filter::find_seams`: the same corners,
+  texture and palette, the same texture coordinates at both ends, or a whole
+  texture apart where it repeats, and on the other side on the screen), each
+  as a line in the texture (`HardwareScene::Seam`, in a storage buffer the
+  shaders read; a polygon's first seam and how many in its flags). A texel
+  wholly past one of them is left out of the mix, and the weights of the
+  others scaled up to the whole; where none is left (a polygon thinner than a
+  texel), the texel the pixel falls on. Where nothing is left out, the mix is
+  as before. Sharp is not changed. The cost, at 4x in a battle: see
+  *Performance*.
 - *Outlines above 1x* (`scene.frag`, `edges.frag`, `nearby.frag`,
   `outline.frag`; `Hardware3D::find_edges`): the DS marks outlines by its
   spans at 256 by 192 (at 1x the compute rasterizer does the same). For a
@@ -812,7 +834,7 @@ textures and are never to be committed (`*.scene` is ignored by git).
 scene that differs.
 
 `bright-dawn --help` lists the options. Some change a setting for one run
-(`--scale`, `--side-by-side`, `--textures smooth`, ...); `--no-settings` uses
+(`--scale`, `--side-by-side`, `--textures smooth` or `n64`, ...); `--no-settings` uses
 the defaults. `--hold` and `--touch` press a button or touch the screen over
 given frames (`--touch-wide` also at the sides of a wide touch screen, X from
 -64 to 319), and `--frames` with `--capture` write the window's last frame to

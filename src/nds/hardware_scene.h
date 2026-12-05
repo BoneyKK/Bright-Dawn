@@ -46,6 +46,12 @@ struct HardwareScene {
   static constexpr std::uint32_t kNumberMask = 63;
   static constexpr std::uint32_t kCornerShift = 8;
   static constexpr std::uint32_t kSidesShift = 10;
+  // info[3], for a smoothed or three-point polygon: how many of its sides
+  // are seams (from kSeamCountShift, four bits), and the first of them in
+  // `seams` (from kSeamFirstShift, up to kMostSeams).
+  static constexpr std::uint32_t kSeamCountShift = 13;
+  static constexpr std::uint32_t kSeamFirstShift = 17;
+  static constexpr std::uint32_t kMostSeams = 1u << 15;
   // Flags (info[2]).
   static constexpr std::uint32_t kModeMask = 3;       // 0 modulated, 1 decal, 2 toon or highlight.
   static constexpr std::uint32_t kTextured = 1u << 2;
@@ -66,6 +72,25 @@ struct HardwareScene {
   // it (the last column of a picture that runs right to left in its
   // texture is then the DS's, not the texel past it).
   static constexpr std::uint32_t kFlat = 1u << 10;
+  // With kSmooth: three texels mixed, not four (PolygonRenderer::
+  // TextureFilter::ThreePoint).
+  static constexpr std::uint32_t kThreePoint = 1u << 11;
+
+  // A side of a smoothed polygon that no other polygon goes on from (a seam,
+  // PolygonRenderer::find_seams), in its texture: the texels wholly on its
+  // outer side are not the polygon's, and are left out of its mixed texels.
+  // A texel (s, t) is the polygon's where
+  //   nx * (16 s + 8 - s0) + ny * (16 t + 8 - t0) + 8 (|nx| + |ny|) > 0
+  // for each of its seams: (s0, t0) is a corner of the side, in sixteenths
+  // of a texel, and (nx, ny) points into the polygon, small enough that the
+  // sum fits in 32 bits (each part of the difference is taken within
+  // +-kSeamReach).
+  struct Seam {
+    std::int32_t nx = 0, ny = 0, s0 = 0, t0 = 0;
+  };
+  static constexpr std::int32_t kSeamReach = 1 << 16;
+  static constexpr std::int32_t kSeamLargest = (1 << 13) - 1;
+  std::vector<Seam> seams;
 
   // How a run of triangles is drawn.
   enum class Kind : std::uint8_t {
@@ -190,6 +215,10 @@ struct HardwareScene {
     static constexpr std::uint32_t kTextured = 2;
     static constexpr std::uint32_t kSmooth = 4;    // As HardwareScene::kSmooth.
     static constexpr std::uint32_t kOwnAlpha = 8;  // As HardwareScene::kOwnAlpha.
+    static constexpr std::uint32_t kThreePoint = 16;  // As HardwareScene::kThreePoint.
+    // Its seams in `seams`: how many (four bits), and the first.
+    static constexpr std::uint32_t kSeamCountShift = 8;
+    static constexpr std::uint32_t kSeamFirstShift = 12;
 
     // In the order drawn: the opaque polygons, then the translucent ones.
     std::vector<Corner> corners;

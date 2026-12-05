@@ -2,6 +2,7 @@
 // drawn by the processor and by the graphics hardware, compared, at 1x.
 //
 //   bd_scene_check DUMP [--out DIR] [--scale N] [--time N] [--outlines off|one|original]
+//                       [--textures sharp|smooth|n64]
 //
 // Says how many pixels of the rasterizer's picture (shaders/raster.comp,
 // finish.comp) differ from the processor's and, if any do, the first
@@ -16,7 +17,9 @@
 // the mean time of the scene pass and of putting the scene in (the frame
 // log's compose columns, outlines included), and of putting the same scene
 // in again (as in a frame without a new scene). With --outlines, draws the
-// outlines so (the setting) and not as the dump says. Needs a Vulkan device.
+// outlines so (the setting) and not as the dump says. With --textures,
+// draws the 3D textures so (the setting; sharp, as on the DS, unless
+// asked). Needs a Vulkan device.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -105,15 +108,18 @@ void describe(const bd::nds::SceneDump& dump, std::size_t index) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: bd_scene_check DUMP [--out DIR] [--scale N] [--time N] [--outlines off|one|original]\n");
+    std::fprintf(stderr,
+                 "usage: bd_scene_check DUMP [--out DIR] [--scale N] [--time N] [--outlines off|one|original] "
+                 "[--textures sharp|smooth|n64]\n");
     return 2;
   }
   std::filesystem::path out;
   int scale = 1, times = 0;
-  std::string outlines;
+  std::string outlines, textures;
   for (int i = 2; i + 1 < argc; i += 2) {
     const std::string arg = argv[i];
     if (arg == "--out") out = argv[i + 1];
+    else if (arg == "--textures") textures = argv[i + 1];
     else if (arg == "--time") times = std::max(std::atoi(argv[i + 1]), 0);
     else if (arg == "--outlines") outlines = argv[i + 1];
     else if (arg == "--scale") scale = std::clamp(std::atoi(argv[i + 1]), 1, bd::app::Hardware3D::kLargestScale);
@@ -129,6 +135,9 @@ int main(int argc, char** argv) {
   else if (outlines == "one") replay.dump.edge_marking = PolygonRenderer::EdgeMarking::OnePixel;
   else if (outlines == "original") replay.dump.edge_marking = PolygonRenderer::EdgeMarking::OriginalThickness;
   replay.prepare();
+  replay.r.set_texture_filter(textures == "smooth" ? PolygonRenderer::TextureFilter::Bilinear
+                              : textures == "n64"  ? PolygonRenderer::TextureFilter::ThreePoint
+                                                   : PolygonRenderer::TextureFilter::Nearest);
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
   SDL_Renderer* renderer = SDL_Init(SDL_INIT_VIDEO) ? SDL_CreateGPURenderer(nullptr, nullptr) : nullptr;
   if (renderer == nullptr || !replay.hardware.open(renderer, error)) {

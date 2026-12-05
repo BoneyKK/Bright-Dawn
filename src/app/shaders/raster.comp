@@ -38,7 +38,10 @@ struct Corner {
 struct Polygon {
   uint first, size, attributes, texture;
   uint place;  // In the atlas: x, and y times 65536.
-  uint flags;  // 1: clockwise; 2: textured.
+  // 1: clockwise; 2: textured; 4: smoothed; 8: with an alpha of its own;
+  // 16: three texels mixed, not four; its seams: how many (from bit 8,
+  // four bits), and the first (from bit 12).
+  uint flags;
   int w_shift;
   uint lines;
 };
@@ -46,6 +49,10 @@ struct Polygon {
 layout(set = 0, binding = 0) uniform sampler2D u_atlas;
 layout(std430, set = 0, binding = 1) readonly buffer Corners { Corner corners[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Polygons { Polygon polygons[]; };
+// The sides of smoothed polygons that no other polygon goes on from
+// (nds::HardwareScene::Seam): x, y the way into the polygon; z, w a corner
+// of the side, in sixteenths of a texel.
+layout(std430, set = 0, binding = 3) readonly buffer Seams { ivec4 seams[]; };
 // For each pixel: x, the front layer's colour (six bits each of red, green,
 // blue and alpha), plus 1 << 24 if it takes fog, 1 << 25 if it is an edge,
 // and its polygon number times 1 << 26; y, its depth; z, the back layer's
@@ -477,14 +484,43 @@ uint texel(Polygon p, int s, int t) {
   return c.r | c.g << 6 | c.b << 12 | c.a << 18;
 }
 
+// Whether texel (s, t), before it is repeated or held, is the polygon's:
+// not wholly past one of its seams (nds::texture_filter::polygons_texel).
+bool polygons_texel(uint flags, int s, int t) {
+  const uint first = flags >> 12, count = (flags >> 8) & 15u;
+  for (uint i = first; i < first + count; ++i) {
+    const ivec4 seam = seams[i];
+    const int ds = clamp(16 * s + 8 - seam.z, -65536, 65536), dt = clamp(16 * t + 8 - seam.w, -65536, 65536);
+    if (seam.x * ds + seam.y * dt + 8 * (abs(seam.x) + abs(seam.y)) <= 0) return false;
+  }
+  return true;
+}
+
 // Mixed from the four texels whose middles are around the point (in
-// sixteenths of a texel), as PolygonRenderer::smoothed_texel() mixes them.
+// sixteenths of a texel), or three of them, leaving out those past a seam,
+// as PolygonRenderer::smoothed_texel() mixes them
+// (nds::texture_filter::weights).
 uint smoothed_texel(Polygon p, int s16, int t16) {
   const int s = s16 - 8, t = t16 - 8;
   const int s0 = s >> 4, t0 = t >> 4;
   const uint fs = uint(s & 15), ft = uint(t & 15);
-  const uint texels[4] = uint[4](texel(p, s0, t0), texel(p, s0 + 1, t0), texel(p, s0, t0 + 1), texel(p, s0 + 1, t0 + 1));
-  const uint weights[4] = uint[4]((16u - fs) * (16u - ft), fs * (16u - ft), (16u - fs) * ft, fs * ft);
+  uint weights[4];
+  if ((p.flags & 16u) == 0u) {
+    weights = uint[4]((16u - fs) * (16u - ft), fs * (16u - ft), (16u - fs) * ft, fs * ft);
+  } else if (fs + ft < 16u) {
+    weights = uint[4]((16u - fs - ft) * 16u, fs * 16u, ft * 16u, 0u);
+  } else {
+    weights = uint[4](0u, (16u - ft) * 16u, (16u - fs) * 16u, (fs + ft - 16u) * 16u);
+  }
+  uint whole = 0u;
+  uint texels[4] = uint[4](0u, 0u, 0u, 0u);
+  for (int i = 0; i < 4; ++i) {
+    const int ts = s0 + (i & 1), tt = t0 + (i >> 1);
+    if (weights[i] != 0u && !polygons_texel(p.flags, ts, tt)) weights[i] = 0u;
+    if (weights[i] != 0u) texels[i] = texel(p, ts, tt);
+    whole += weights[i];
+  }
+  if (whole == 0u) return texel(p, s16 >> 4, t16 >> 4);
   uint parts[3] = uint[3](0u, 0u, 0u);
   if ((p.flags & 8u) != 0u) {
     uint alpha_sum = 0u;
@@ -494,17 +530,17 @@ uint smoothed_texel(Polygon p, int s16, int t16) {
       for (uint q = 0u; q < 3u; ++q) parts[q] += a * part_of(texels[i], q * 6u);
     }
     if (alpha_sum == 0u) return 0u;
-    uint mixed = ((alpha_sum + 128u) / 256u) << 18;
+    uint mixed = ((alpha_sum + whole / 2u) / whole) << 18;
     for (uint q = 0u; q < 3u; ++q) mixed |= ((parts[q] + alpha_sum / 2u) / alpha_sum) << (q * 6u);
     return mixed;
   }
   uint covered = 0u;
   for (int i = 0; i < 4; ++i) {
-    if (alpha_of(texels[i]) == 0u) continue;
+    if (weights[i] == 0u || alpha_of(texels[i]) == 0u) continue;
     covered += weights[i];
     for (uint q = 0u; q < 3u; ++q) parts[q] += weights[i] * part_of(texels[i], q * 6u);
   }
-  if (covered * 2u < 256u) return 0u;
+  if (covered * 2u < whole) return 0u;
   uint mixed = 0x3Fu << 18;
   for (uint q = 0u; q < 3u; ++q) mixed |= ((parts[q] + covered / 2u) / covered) << (q * 6u);
   return mixed;

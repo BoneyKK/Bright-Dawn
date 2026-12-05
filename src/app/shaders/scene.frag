@@ -1,5 +1,5 @@
 // A pixel of the 3D scene: the vertex colour, mixed with a texel of the
-// texture atlas (or four, mixed, with flag 256) as the polygon asks (modulated, as a decal, or with the toon
+// texture atlas (or four, mixed, with flag 256; three with 2048 too) as the polygon asks (modulated, as a decal, or with the toon
 // table), written with its colour times its alpha; and, for fog, its depth
 // (24 bits) and whether it takes fog (the pipelines keep the depth where the polygon keeps its depth, and
 // the mark where every polygon drawn on the pixel takes fog); and the number
@@ -27,6 +27,11 @@ layout(location = 1) out vec4 o_fog;
 layout(location = 2) out vec4 o_number;  // r: the polygon number / 63; g: 1 on its edge; a: 1.
 
 layout(set = 2, binding = 0) uniform sampler2D u_atlas;
+// The sides of smoothed polygons that no other polygon goes on from
+// (nds::HardwareScene::Seam): x, y the way into the polygon; z, w a corner
+// of the side, in sixteenths of a texel. A polygon's are in v_info.w: how
+// many from bit 13 (four bits), the first from bit 17.
+layout(std430, set = 2, binding = 1) readonly buffer Seams { ivec4 seams[]; };
 layout(set = 3, binding = 0) uniform Scene {
   vec4 u_toon[32];
   // x: the alpha under which nothing is drawn; y: 1 for highlight; z: which
@@ -56,19 +61,47 @@ vec4 atlas_texel(ivec2 st, ivec2 place, ivec2 size, uint flags) {
   return texelFetch(u_atlas, place + st, 0);
 }
 
-// Mixed from the four texels whose middles are around the point, as
-// nds::PolygonRenderer::smoothed_texel() mixes them: with an alpha of their
-// own (flag 512), by weight and alpha, so that what is not there does not
-// darken what is; else drawn where at least half the weight is there, from
-// what is.
+// Whether texel `st`, before it is repeated or held, is the polygon's: not
+// wholly past one of its seams (nds::texture_filter::polygons_texel).
+bool polygons_texel(ivec2 st) {
+  const uint first = v_info.w >> 17, count = (v_info.w >> 13) & 15u;
+  for (uint i = first; i < first + count; ++i) {
+    const ivec4 seam = seams[i];
+    const ivec2 d = clamp(16 * st + 8 - seam.zw, ivec2(-65536), ivec2(65536));
+    if (seam.x * d.x + seam.y * d.y + 8 * (abs(seam.x) + abs(seam.y)) <= 0) return false;
+  }
+  return true;
+}
+
+// Mixed from the four texels whose middles are around the point, or three
+// of them (flag 2048, the N64's: the corners of the half of their square
+// the point is in, by its place in that triangle), leaving out those past a
+// seam, as nds::PolygonRenderer::smoothed_texel() mixes them: with an alpha
+// of their own (flag 512), by weight and alpha, so that what is not there
+// does not darken what is; else drawn where at least half the weight is
+// there, from what is.
 vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags) {
   vec2 st = at - 0.5;
   ivec2 first = ivec2(floor(st));
   vec2 f = st - vec2(first);
-  vec4 texels[4] = vec4[4](atlas_texel(first, place, size, flags), atlas_texel(first + ivec2(1, 0), place, size, flags),
-                           atlas_texel(first + ivec2(0, 1), place, size, flags),
-                           atlas_texel(first + ivec2(1, 1), place, size, flags));
-  float weights[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+  float weights[4];
+  if ((flags & 2048u) == 0u) {
+    weights = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+  } else if (f.x + f.y < 1.0) {
+    weights = float[4](1.0 - f.x - f.y, f.x, f.y, 0.0);
+  } else {
+    weights = float[4](0.0, 1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
+  }
+  vec4 texels[4];
+  float whole = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    const ivec2 texel = first + ivec2(i & 1, i >> 1);
+    if (weights[i] > 0.0 && !polygons_texel(texel)) weights[i] = 0.0;
+    texels[i] = weights[i] > 0.0 ? atlas_texel(texel, place, size, flags) : vec4(0.0);
+    whole += weights[i];
+  }
+  // None of them (a polygon too thin for a texel): the one it falls on.
+  if (whole <= 0.0) return atlas_texel(ivec2(floor(at)), place, size, flags);
   vec3 parts = vec3(0.0);
   float sum = 0.0;
   bool own_alpha = (flags & 512u) != 0u;
@@ -77,8 +110,8 @@ vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags) {
     parts += w * texels[i].rgb;
     sum += w;
   }
-  if (own_alpha) return sum > 0.0 ? vec4(parts / sum, sum) : vec4(0.0);
-  return sum >= 0.5 ? vec4(parts / sum, 1.0) : vec4(0.0);
+  if (own_alpha) return sum > 0.0 ? vec4(parts / sum, sum / whole) : vec4(0.0);
+  return sum >= 0.5 * whole ? vec4(parts / sum, 1.0) : vec4(0.0);
 }
 
 // 1 where a side of the polygon (v_info.w from bit 10, a bit for each side

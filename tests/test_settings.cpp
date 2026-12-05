@@ -160,10 +160,12 @@ TEST(game_settings_are_valid_and_shown_in_chapters) {
          std::vector<std::string>{"Display", "Graphics", "Sound", "Game", "Controls", "Quality of life", "Builder", "Log"}));
   // Sharp pixels with smooth edges, the look of melonDS's display, by
   // default; 3D textures as on the DS.
-  CHECK(bd::ui::screen_filter(s) == bd::gfx::ScreenFilter::SharpSmoothEdges && !bd::ui::smooth_textures(s));
+  CHECK(bd::ui::screen_filter(s) == bd::gfx::ScreenFilter::SharpSmoothEdges &&
+        bd::ui::texture_filter(s) == bd::ui::TextureFilter::Sharp);
   CHECK(s.set(bd::ui::key::kScreenFilter, "sharp").ok() && bd::ui::screen_filter(s) == bd::gfx::ScreenFilter::Sharp);
   CHECK(s.set(bd::ui::key::kScreenFilter, "smooth").ok() && bd::ui::screen_filter(s) == bd::gfx::ScreenFilter::Smooth);
-  CHECK(s.set(bd::ui::key::kTextures, "smooth").ok() && bd::ui::smooth_textures(s));
+  CHECK(s.set(bd::ui::key::kTextures, "smooth").ok() && bd::ui::texture_filter(s) == bd::ui::TextureFilter::Smooth);
+  CHECK(s.set(bd::ui::key::kTextures, "n64").ok() && bd::ui::texture_filter(s) == bd::ui::TextureFilter::ThreePoint);
   // 3D scenes by the graphics hardware, by default at the least resolution
   // that fills the screen as shown; or by the processor.
   CHECK(bd::ui::hardware_3d(s) && bd::ui::resolution_3d(s, 383) == 1 && bd::ui::resolution_3d(s, 384) == 2);
