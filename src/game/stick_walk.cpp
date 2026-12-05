@@ -120,9 +120,12 @@ std::uint32_t StickWalk::frame(GuestMemory& memory, const Input& input) {
 
   const StickPush push = stick_push(input.stick_x, input.stick_y);
   const bool own_input = (input.held & kDirections) != 0 || input.touching;
-  if (!on_field || !push.pushed || own_input) {
+  // On a ladder the climb reads the d-pad, and a walk written takes the
+  // character back down; nothing is written (the pace neither).
+  const bool climbing = on_field && read16(memory, kState + kModeOffset) == kClimbMode;
+  if (!on_field || climbing || !push.pushed || own_input) {
     stop(memory, here);
-    if (!on_field && push.pushed) {
+    if ((!on_field || climbing) && push.pushed) {
       if (mode_ != Mode::Pad) go_to(Mode::Pad);
     } else if (mode_ != Mode::Idle) {
       go_to(Mode::Idle);

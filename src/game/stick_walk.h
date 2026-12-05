@@ -25,6 +25,11 @@
 // character's place on the screen, which the game works out each frame and
 // keeps only while it does.
 //
+// Ladders: while the character climbs, the game's control mode (kModeOffset)
+// is kClimbMode and the climb reads the d-pad; a walk to a point written
+// then takes the character back down. The stick there is the d-pad, and
+// nothing is written.
+//
 // Field control: only the game's control function changes the pace. Each
 // frame the stick is used on the field, the pace written is compared with
 // the pace found the next frame; a change means the function ran, so the
@@ -90,13 +95,13 @@ class StickWalk {
   static constexpr int kWalkPace = 6, kRunPace = 20, kPaceDecay = 4;
 
   // The character the player moves: the game's state (kState) holds the
-  // control mode (16-bit, at kModeOffset; kOtherMode is a control of another
-  // kind) and the character's number (16-bit, at kCharacterOffset), unless
+  // control mode (16-bit, at kModeOffset; kClimbMode is on a ladder,
+  // kOtherMode is a control of another kind) and the character's number (16-bit, at kCharacterOffset), unless
   // flag kSixthCharacterFlag (of the flags at kFlags) is set, which makes it
   // kSixthCharacter. Characters 0 to 7 are pointed to from kCharacters; a
   // character's place (x, y, z, 32-bit) is at kPositionOffset.
   static constexpr std::uint32_t kState = 0x0207B204, kModeOffset = 0x2C42, kCharacterOffset = 0x2BEC;
-  static constexpr std::uint32_t kOtherMode = 4;
+  static constexpr std::uint32_t kClimbMode = 1, kOtherMode = 4;
   static constexpr std::uint32_t kFlags = 0x0207BD0C, kSixthCharacterFlag = 47, kSixthCharacter = 5;
   static constexpr std::uint32_t kCharacters = 0x021ED664, kCharacterCount = 8;
   static constexpr std::uint32_t kPositionOffset = 0x5C;

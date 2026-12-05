@@ -71,7 +71,9 @@ field, the left stick walks in any direction, from the game's walk to its
 run by how far it is pushed (a dead zone of 20%, the run at 90%). It uses the
 game's own walk to a point, the walk a touch leaves behind
 (`src/game/stick_walk.h`). Where the game's field control does not run (menus,
-text boxes, events, battles) the stick is the d-pad. The d-pad, keys and the
+text boxes, events, battles) and on a ladder (the climb reads the d-pad;
+a walk to a point would take the character back down) the stick is the
+d-pad. The d-pad, keys and the
 stylus win over it; B with it runs. Its limits: the slowest pace is the
 game's walk; another button held (A, for example) stops the walk while it is held,
 as in the game; the European release (BO5P, version 0) only, with

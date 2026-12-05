@@ -222,6 +222,32 @@ TEST(stick_is_the_d_pad_off_the_field_and_in_other_releases) {
   CHECK(StickWalk().frame(nobody, stick(100, 0)) == kRight && pace(nobody) == 0);
 }
 
+TEST(stick_is_the_d_pad_on_a_ladder) {
+  // Walking up to a ladder: the game starts the climb (mode 1).
+  Memory m = field();
+  StickWalk walk;
+  walk.frame(m, stick(0, -100));
+  control_runs(m);
+  walk.frame(m, stick(0, -100));
+  CHECK(walk.mode() == StickWalk::Mode::Walking && walk_frames(m) == StickWalk::kWalkFrames);
+  const std::uint32_t mode = (StickWalk::kState + StickWalk::kModeOffset) & ~3u;
+  m.words[mode] = StickWalk::kClimbMode << 16;
+  control_runs(m);
+  const std::int32_t climb_pace = pace(m);
+  // The climb reads the d-pad: the stick gives it, the walk ends, and
+  // nothing more is written.
+  CHECK(walk.frame(m, stick(0, -100)) == kUp);
+  CHECK(walk.mode() == StickWalk::Mode::Pad && walk_frames(m) == 0u);
+  CHECK(walk.frame(m, stick(0, 100)) == bd::input::directions_from_stick(0, 32767));
+  CHECK(walk_frames(m) == 0u && pace(m) == climb_pace);
+  // At the top the walk goes on: the control runs again.
+  m.words[mode] = 0;
+  CHECK(walk.frame(m, stick(0, -100)) == kUp);
+  control_runs(m);
+  CHECK(walk.frame(m, stick(0, -100)) == 0u);
+  CHECK(walk.mode() == StickWalk::Mode::Walking && walk_frames(m) == StickWalk::kWalkFrames);
+}
+
 TEST(stick_walk_ends_only_in_the_object_it_was_written_to) {
   Memory m = field();
   StickWalk walk;
