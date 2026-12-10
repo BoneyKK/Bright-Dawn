@@ -524,6 +524,64 @@ TEST(display_hardware_captures_the_3d_picture_alone) {
   CHECK(f.display.statistics().frames_3d_processor == 0 && f.display.statistics().frames_3d_hardware == 1);
 }
 
+// Background 0's scroll across moves the 3D layer, on the screen and in a
+// capture of the 3D alone (the DS's capture takes the moved line); past
+// the picture's edge the layer is empty. The graphics hardware is given
+// the scroll of each line with the screen and the capture.
+TEST(display_the_3d_layer_moved_by_background_0_s_scroll) {
+  Fixture f;
+  f.send_triangle();
+  f.backdrop(false, kGreen15);
+  f.io.write(0x04000000, 4, kPicture | DisplayEngine::kBackground0Is3D | 1u << 8);
+  f.frame();
+  f.frame();
+  const std::vector<u32> still = f.display.bottom_screen();
+  f.io.write(Display::kCaptureControl, 4, Display::kCaptureOn | 3u << 20 | Display::kCapture3DOnly);
+  f.frame();
+  std::vector<u32> captured(256 * 192);
+  for (u32 y = 0; y < 192; ++y)
+    for (u32 x = 0; x < 256; ++x) captured[y * 256 + x] = f.bank_a(x, y);
+  // 10 across (and 7 down, which does nothing): the screen's x shows the
+  // picture's x + 10.
+  f.io.write(0x04000010, 4, 10u | 7u << 16);
+  f.io.write(Display::kCaptureControl, 4, Display::kCaptureOn | 3u << 20 | Display::kCapture3DOnly);
+  f.frame();
+  int differ = 0, red = 0;
+  for (int y = 0; y < 192; ++y)
+    for (int x = 0; x < 256; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y * 256 + x);
+      const u32 want = x + 10 < 256 ? still[i + 10] : kGreen;
+      const u32 want_captured = x + 10 < 256 ? captured[i + 10] : 0x8000u;
+      differ += f.display.bottom_screen()[i] != want ? 1 : 0;
+      differ += f.bank_a(static_cast<u32>(x), static_cast<u32>(y)) != want_captured ? 1 : 0;
+      red += want == rgb(63, 0, 0) ? 1 : 0;
+    }
+  CHECK(differ == 0 && red > 1000);
+  // -10 (nine bits): the other way, the first 10 columns empty.
+  f.io.write(0x04000010, 2, 0x1F6);
+  f.frame();
+  differ = 0;
+  for (int y = 0; y < 192; ++y)
+    for (int x = 0; x < 256; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y * 256 + x);
+      differ += f.display.bottom_screen()[i] != (x >= 10 ? still[i - 10] : kGreen) ? 1 : 0;
+    }
+  CHECK(differ == 0);
+  // With the graphics hardware's scene: the scroll of each line, for it to
+  // move the scene by.
+  Fixture h;
+  h.display.set_hardware_3d(true);
+  h.send_triangle();
+  h.io.write(0x04000000, 4, kPicture | DisplayEngine::kBackground0Is3D | 1u << 8);
+  h.io.write(0x04000010, 2, 0x1F6);
+  h.frame();
+  h.io.write(Display::kCaptureControl, 4, Display::kCaptureOn | Display::kCapture3DOnly | 3u << 20);
+  h.frame();
+  CHECK(h.display.frame_fill(1).fill == Display::Fill::kScene);
+  CHECK(h.display.frame_fill(1).scroll_3d[0] == -10 && h.display.frame_fill(1).scroll_3d[191] == -10);
+  CHECK(h.display.frame_capture() != 0 && h.display.capture_recipe().scroll_3d[100] == -10);
+}
+
 // A trail behind what moves, as the game's battles do: each frame's picture
 // blended with the last capture, into the bank the main engine shows.
 TEST(display_hardware_blends_a_capture_with_the_last_one) {

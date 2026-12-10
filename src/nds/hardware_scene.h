@@ -293,6 +293,9 @@ struct CaptureRecipe {
   // nds::DisplayEngine::kCapturedBelow (its number, or 0), and where.
   std::uint64_t put_capture = 0;
   CaptureLines put_lines;
+  // The 3D layer's scroll across on each line (DisplayEngine::scroll_3d()):
+  // the scene is moved so in the first source, and alone.
+  std::array<std::int16_t, 192> scroll_3d{};
 };
 
 }  // namespace bd::nds

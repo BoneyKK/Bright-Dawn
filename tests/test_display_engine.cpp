@@ -310,6 +310,78 @@ TEST(display_the_3d_picture_is_background_0) {
   CHECK(second.at(0) == kGrey);
 }
 
+// The 3D layer is moved across by background 0's scroll (BG0HOFS, nine
+// bits with a sign), line by line; its scroll down does nothing. Pixel for
+// pixel as melonDS does it (GPU3D::GetLine): the 3D picture is 256 pixels
+// of a ring of 512, the rest empty, so what is moved off one side leaves
+// the layer empty at the other (here the backdrop shows), never repeated.
+TEST(display_the_3d_layer_is_moved_across_by_background_0_s_scroll) {
+  Fixture f;
+  std::vector<u32> picture(256 * 192, 0);
+  for (int y = 0; y < 192; ++y)
+    for (int x = 0; x < 256; ++x)
+      picture[static_cast<std::size_t>(y * 256 + x)] = rgb(static_cast<u32>(x & 63), static_cast<u32>(x >> 2), static_cast<u32>(y & 63)) |
+                                                       (x % 7 == 3 ? 0u : 63u << 18);  // Some pixels empty.
+  f.engine.set_3d_picture(&picture);
+  f.colour(0, kBlue15);
+  f.control(0 | DisplayEngine::kBackground0Is3D | show(0) | kPicture);
+  // melonDS's line: what a screen pixel shows for a scroll of `hofs`.
+  const auto melonds = [&](int x, int line, u32 hofs) {
+    const u32 at = (static_cast<u32>(x) + (hofs & 0x1FF)) & 0x1FF;
+    if (at >= 256) return kBlue;
+    const u32 p = picture[static_cast<std::size_t>(line * 256) + at];
+    return (p >> 18) != 0 ? p & 0x3FFFF : kBlue;
+  };
+  for (const u32 hofs : {0u, 1u, 3u, 100u, 255u, 256u, 0x1FFu, 0x1FDu, 0x180u, 0x1F00u | 5u, 0xFFFFu}) {
+    f.reg(DisplayEngine::kScroll, 2, hofs);
+    f.reg(DisplayEngine::kScroll + 2, 2, 37);  // The scroll down: none for the 3D.
+    f.draw(2);
+    int differ = 0;
+    for (int line = 0; line <= 2; ++line)
+      for (int x = 0; x < 256; ++x) differ += f.at(x, line) != melonds(x, line, hofs) ? 1 : 0;
+    CHECK(differ == 0);
+    CHECK(f.engine.scroll_3d()[1] == DisplayEngine::signed_scroll(static_cast<std::uint16_t>(hofs)));
+  }
+  // By hand: 3 across shows the picture's column 4 at column 1 (its
+  // column 3 is empty), and the backdrop at the last 3 columns; -3 the
+  // other way round.
+  f.reg(DisplayEngine::kScroll, 2, 3);
+  f.draw();
+  CHECK(f.at(0) == kBlue && f.at(1) == (picture[4] & 0x3FFFF) && f.at(251) == (picture[254] & 0x3FFFF));
+  CHECK(f.at(253) == kBlue && f.at(255) == kBlue);
+  f.reg(DisplayEngine::kScroll, 2, 0x1FD);
+  f.draw();
+  CHECK(f.at(0) == kBlue && f.at(2) == kBlue && f.at(4) == (picture[1] & 0x3FFFF) && f.at(255) == (picture[252] & 0x3FFFF));
+  CHECK(DisplayEngine::signed_scroll(0x1FD) == -3 && DisplayEngine::signed_scroll(0xFF) == 255 &&
+        DisplayEngine::signed_scroll(0x100) == -256 && DisplayEngine::signed_scroll(0xFE03) == 3);
+  // Line by line, as the game can change it between lines (a wave).
+  f.engine.start_frame();
+  for (int line = 0; line < 4; ++line) {
+    f.reg(DisplayEngine::kScroll, 2, static_cast<u32>(line * 2 - 3) & 0x1FF);
+    f.engine.start_line(line);
+    f.engine.draw_line(line);
+  }
+  for (int line = 0; line < 4; ++line) {
+    const u32 hofs = static_cast<u32>(line * 2 - 3) & 0x1FF;
+    int differ = 0;
+    for (int x = 0; x < 256; ++x) differ += f.at(x, line) != melonds(x, line, hofs) ? 1 : 0;
+    CHECK(differ == 0);
+    CHECK(f.engine.scroll_3d()[static_cast<std::size_t>(line)] == line * 2 - 3);
+  }
+  // Recorded for the graphics hardware, the same scroll is kept.
+  bd::nds::Frame2D frame;
+  f.engine.start_frame();
+  f.reg(DisplayEngine::kScroll, 2, 0x1F0);
+  f.engine.start_line(5);
+  f.engine.record_line(5, frame, 0, 0);
+  CHECK(f.engine.scroll_3d()[5] == -16);
+  // Where background 0 is not the 3D layer, its scroll is not the 3D's.
+  f.control(0 | show(0) | kPicture);
+  f.engine.start_line(6);
+  f.engine.draw_line(6);
+  CHECK(f.engine.scroll_3d()[6] == 0);
+}
+
 // With the 3D drawn by the graphics hardware: a layer on top that the game
 // blends with the 3D layer just below it (the 3D as the second target, as
 // a glow drawn over the field) keeps its own colour, with no master

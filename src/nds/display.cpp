@@ -359,8 +359,14 @@ void Display::capture_line(unsigned line) {
   const bool only_3d = (capture_control_ & kCapture3DOnly) != 0;
   const bool picture_3d = have_3d_ && line < static_cast<unsigned>(kHeight);
   const auto* marks = hardware_capture_ && !only_3d ? main_.line_marks() : nullptr;
+  // The 3D picture as the line shows it: moved across by the scroll (empty
+  // past its edge), as the DS's capture takes it too.
+  const int scroll = picture_3d ? main_.scroll_3d()[line] : 0;
   const auto first = [&](unsigned x) {
-    const u32 pixel_3d = picture_3d ? renderer_.image()[static_cast<std::size_t>(line) * kWidth + x] : 0;
+    const int x_3d = static_cast<int>(x) + scroll;
+    const u32 pixel_3d = picture_3d && x_3d >= 0 && x_3d < kWidth
+                             ? renderer_.image()[static_cast<std::size_t>(line) * kWidth + static_cast<unsigned>(x_3d)]
+                             : 0;
     if (!only_3d) {
       const u32 below = main_.mixed_line()[x];
       return five_bits_each(marks != nullptr && picture_3d ? put_in_3d(below, (*marks)[x], pixel_3d) : below);
@@ -504,13 +510,16 @@ void Display::vertical_blank() {
       if (!applied[n] && capture_sides_for_[n].by_screen && !capture_sides_.empty())
         sides_as_shown(*shown.kept, n + 2, capture_sides_);
     last_put_ = recipe_.put_capture;
+    recipe_.scroll_3d = main_.scroll_3d();
     std::swap(frame_recipe_, recipe_);
   }
   ScreenFill& main_fill = frame_fills_[main_on_top ? 0 : 1];
   ScreenFill& second_fill = frame_fills_[main_on_top ? 1 : 0];
   main_fill = second_fill = ScreenFill{};
-  if (scene_this_frame_ && have_scene_ && ((main_.control() >> 16) & 3) == 1)
+  if (scene_this_frame_ && have_scene_ && ((main_.control() >> 16) & 3) == 1) {
     main_fill = {Fill::kScene, 0, main_.master_brightness(), {}};
+    main_fill.scroll_3d = main_.scroll_3d();
+  }
   // A capture can be on a screen with the scene too, as behind a message
   // box the game draws in 3D.
   Shown main_shown;

@@ -292,6 +292,7 @@ void DisplayEngine::find_side_covers(int line) {
 }
 
 void DisplayEngine::draw_line(int line) {
+  keep_scroll_3d(line);
   // The sides first: the matrix backgrounds step on to the next line with
   // the screen's.
   if (sides_ && line >= 0 && line < kHeight) {
@@ -436,6 +437,7 @@ unsigned DisplayEngine::side_backgrounds(const u32* words) {
 
 void DisplayEngine::record_line(int line, Frame2D& frame, std::uint32_t palette_copy, std::uint32_t sprite_copy,
                                 bool move_on) {
+  keep_scroll_3d(line);
   u32* w = &frame.lines[static_cast<std::size_t>(line) * Frame2D::kWords];
   const auto pair = [](u32 low, u32 high) { return (low & 0xFFFF) | (high & 0xFFFF) << 16; };
   w[0] = control_;
@@ -598,12 +600,22 @@ void DisplayEngine::draw_sprites(int line, bool window_pass) {
   }
 }
 
+void DisplayEngine::keep_scroll_3d(int line) {
+  if (line < 0 || line >= kHeight) return;
+  const bool is_3d = which_ == kMain && (control_ & kBackground0Is3D) != 0;
+  scroll_3d_[static_cast<std::size_t>(line)] = static_cast<std::int16_t>(is_3d ? signed_scroll(scroll_x_[0]) : 0);
+}
+
 void DisplayEngine::draw_3d(int line) {
   if (picture_3d_ == nullptr || picture_3d_->size() < static_cast<std::size_t>(kWidth) * kHeight) return;
   const u32* pixels = &(*picture_3d_)[static_cast<std::size_t>(line) * kWidth];
-  for (int x = 0; x < kWidth; ++x) {
-    const std::uint8_t alpha = static_cast<std::uint8_t>(part_of(pixels[x], 18));
-    if (alpha != 0) place(0, x, pixels[x] & 0x3FFFF, true, alpha);
+  // Moved across by the scroll (scroll_3d()): empty past the picture's edge.
+  const int scroll = scroll_3d_[static_cast<std::size_t>(line)];
+  const int first = std::max(0, -scroll), end = std::min(kWidth, kWidth - scroll);
+  for (int x = first; x < end; ++x) {
+    const u32 pixel = pixels[x + scroll];
+    const std::uint8_t alpha = static_cast<std::uint8_t>(part_of(pixel, 18));
+    if (alpha != 0) place(0, x, pixel & 0x3FFFF, true, alpha);
   }
 }
 

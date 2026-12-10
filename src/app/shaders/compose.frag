@@ -23,6 +23,14 @@
 // edges of the scene's opaque polygons (edges.frag): its colour mixed over
 // the scene's pixel as far as it covers it, then fog.
 //
+// The scene is moved across by the 3D layer's scroll (background 0's,
+// BG0HOFS) on each line (u_scroll_3d), as the DS moves its 3D picture:
+// pixel for pixel at its resolution, scale times as many pixels above it.
+// The DS's 3D picture is 256 pixels of a ring of 512: what moves past its
+// edge leaves the 3D layer empty there, never repeated. A wide scene is
+// moved as a whole: its sides come in over the screen's 256 columns, and
+// the layer is empty only past the wide scene's own edges.
+//
 // Widescreen (u_wide.x is 1): the scene is wider than the screen's 256
 // columns, which are in its middle; a screen is drawn as wide as the scene,
 // and at its sides it is the scene alone on the lines that show it (u_wide_rows),
@@ -111,6 +119,9 @@ layout(set = 3, binding = 0) uniform Compose {
   // sixty-fourths plus 128, a byte each from red. w: 1 where u_put is
   // turned or made larger on some line (sampled smoothly when modern).
   uvec4 u_put_sides;
+  // The 3D layer's scroll across on each line, in DS pixels (-256 to 255):
+  // two a word, the even line's in the low 16 bits, with its sign.
+  uvec4 u_scroll_3d[24];
 };
 
 uint fog_density(uint i) { return u_fog_table[i / 4u][i % 4u]; }
@@ -157,6 +168,26 @@ float eight_bits(uint six) { return float(six << 2 | six >> 4) / 255.0; }
 // A colour as video memory keeps it: five bits a part (of the six, the top
 // five).
 uvec3 five_bits(vec3 c) { return uvec3(c * 255.0 + 0.5) >> 3u; }
+
+// The 3D layer's scroll across on the line at `y` (0 to 1 down the
+// screen), in DS pixels.
+float scroll_3d(float y) {
+  const int line = clamp(int(y * 192.0), 0, 191);
+  const uint pair = u_scroll_3d[line / 8][(line / 2) % 4];
+  return float(int(pair << (16u - 16u * uint(line & 1))) >> 16);
+}
+
+// `inside`, the scene's place for the screen's line at `y`, moved by that
+// line's scroll; false where the 3D layer is empty there: past the scene's
+// edge (the DS's 256 columns, or a wide scene's).
+bool scrolled(inout vec2 inside, float y) {
+  const float scroll = scroll_3d(y);
+  if (scroll == 0.0) return true;
+  // A DS pixel is a 256th of the screen's columns, which are all of the
+  // scene or (wide) u_wide.z of it.
+  inside.x += scroll / 256.0 * (u_wide.x > 0.5 ? u_wide.z : 1.0);
+  return inside.x >= 0.0 && inside.x < 1.0;
+}
 
 // The scene's pixel at `inside`: finish.comp's where it is to be taken.
 vec4 scene_at(vec2 inside) {
@@ -331,12 +362,13 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
   }
   uint mark = bytes.a;
   if (u_put_info.z != 0u) return below;
+  const bool has_3d = scrolled(inside, at.y);
   if ((mark & 128u) == 0u && (mark & 3u) == 1u) {
     // A layer on top blended with the 3D just below it (nds::DisplayEngine::
     // kMark3DBelow): its weight in the mark, the 3D's in the low bits, as
     // DisplayEngine::blend() does, then the master brightness. Where the
     // scene has no pixel, the layer as it is.
-    vec4 scene = scene_at(inside);
+    vec4 scene = has_3d ? scene_at(inside) : vec4(0.0);
     vec3 c = below;
     if (scene.a >= 0.5 / 63.0) {
       const uint weight_top = (mark >> 2) & 31u;
@@ -354,7 +386,7 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
     return lit ? brightened(c, uint(u_brightness.x + 0.5) + 1u, u_brightness.y) : c;
   }
   if ((mark & 128u) == 0u) return below;
-  vec4 scene = scene_at(inside);
+  vec4 scene = has_3d ? scene_at(inside) : vec4(0.0);
   if (scene.a < 0.5 / 63.0) return below;
   vec3 c = scene.rgb / scene.a;
   uint effect = mark & 3u;
@@ -379,8 +411,10 @@ vec3 side(vec2 at, vec2 inside, bool lit) {
   // Where the capture stands for a bitmap over the 3D at the line's end
   // (no 3D mark there), the 3D is under that bitmap, not over it.
   const bool covered = kept && uint(texture(u_screen, end).a * 255.0 + 0.5) == 0u;
-  if (!covered && u_wide.w > 0.5 && ((u_wide_rows[word / 4u][word % 4u] >> (line % 32u)) & 1u) != 0u) {
-    const vec4 scene = scene_at(inside);
+  vec2 moved = inside;
+  if (!covered && u_wide.w > 0.5 && ((u_wide_rows[word / 4u][word % 4u] >> (line % 32u)) & 1u) != 0u &&
+      scrolled(moved, at.y)) {
+    const vec4 scene = scene_at(moved);
     if (scene.a >= 0.5 / 63.0) {
       vec3 s = scene.rgb / scene.a;
       // The effect of the screen's pixel at that end of the line, where it
@@ -430,7 +464,9 @@ void main() {
   const vec2 inside = u_wide.x > 0.5 ? vec2(u_wide.y + at.x * u_wide.z, at.y) : at;
   vec3 first;
   if ((u_capture.x & 4u) != 0u) {
-    vec4 scene = scene_at(inside);
+    // The 3D alone, as the DS's capture takes it: moved by the scroll too.
+    vec2 moved = inside;
+    vec4 scene = scrolled(moved, at.y) ? scene_at(moved) : vec4(0.0);
     first = scene.a < 0.5 / 63.0 ? vec3(0.0) : scene.rgb / scene.a;
   } else if (!in_bank) {
     vec4 pixel;

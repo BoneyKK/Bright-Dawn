@@ -111,6 +111,17 @@ struct Frame {
     frame.polygons.push_back(p);
   }
 
+  // The scene, built with a serial not drawn before: the graphics hardware
+  // draws a scene again only when its serial is new, and each frame here
+  // has a renderer of its own.
+  const bd::nds::HardwareScene& fresh_scene(bool wide = false) {
+    static std::uint64_t last_serial = 0;
+    const bd::nds::HardwareScene* scene = nullptr;
+    do scene = &r.build_scene(frame, video, wide);
+    while (scene->serial <= last_serial);
+    last_serial = scene->serial;
+    return *scene;
+  }
   // The processor's picture, as it is drawn: six bits a part.
   std::vector<u32> processor() { return r.draw(frame, video); }
   // The graphics hardware's, at the DS's resolution, as the screen shows
@@ -119,13 +130,7 @@ struct Frame {
     Hardware3D& h = hardware();
     const std::vector<u32> all_3d(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
     const std::vector<u32>& screen = given != nullptr ? *given : all_3d;
-    // The graphics hardware draws a scene again only when its serial is
-    // new, and each frame here has a renderer of its own.
-    static std::uint64_t last_serial = 0;
-    const bd::nds::HardwareScene* scene = nullptr;
-    do scene = &r.build_scene(frame, video);
-    while (scene->serial <= last_serial);
-    last_serial = scene->serial;
+    const bd::nds::HardwareScene* scene = &fresh_scene();
     bool failed = false;
     REQUIRE(h.draw(0, screen, scene, 0, nullptr, 0, scale, failed) != nullptr || !failed);
     REQUIRE(!failed);
@@ -1226,6 +1231,175 @@ TEST(hardware_draws_a_wide_scene_with_the_screen_in_the_middle) {
           area[3] <= 98);
   }
   h.set_wide(bd::nds::kNotWide);
+}
+
+namespace {
+
+using Scroll3D = std::array<std::int16_t, 192>;
+
+// A scroll of the 3D layer for each line: small and large, both ways, the
+// largest each way, and none.
+Scroll3D some_scrolls() {
+  const std::int16_t kinds[] = {0, 1, -1, 3, -7, 12, -40, 100, -255, 255, -256, 17, 0, -2};
+  Scroll3D scroll{};
+  for (std::size_t y = 0; y < scroll.size(); ++y) scroll[y] = kinds[(y * 5 + y / 7) % std::size(kinds)];
+  return scroll;
+}
+
+// `scene` put into `screen` as the screen shows it at `scale` (in the
+// aspect set), moved by `scroll` (null: not moved).
+std::vector<u32> shown_scrolled(const bd::nds::HardwareScene& scene, const std::vector<u32>& screen, int scale,
+                                const Scroll3D* scroll) {
+  Hardware3D& h = hardware();
+  Hardware3D::Picture picture;
+  picture.pixels = &screen;
+  picture.scroll_3d = scroll;
+  bool failed = false;
+  REQUIRE(h.draw(0, picture, &scene, 0, nullptr, 0, scale, failed) != nullptr && !failed);
+  std::vector<u32> pixels;
+  REQUIRE(h.read_screen(0, pixels));
+  return pixels;
+}
+
+}  // namespace
+
+// The 3D layer moved across by background 0's scroll (BG0HOFS), line by
+// line (nds::DisplayEngine::scroll_3d()): at 1x, pixel for pixel as the
+// processor's picture moved as the DS moves it, under 2D pixels that stay
+// where they are; past the picture's edge the 3D layer is empty (what is
+// under it shows), never repeated.
+TEST(hardware_moves_the_scene_by_the_3d_layer_s_scroll_as_the_processor_at_1x) {
+  std::mt19937 random(4417);
+  const Scroll3D scroll = some_scrolls();
+  const u32 controls[] = {0, PolygonRenderer::kAntiAliasing, PolygonRenderer::kEdgeMarking};
+  // A 2D column of blue every fifth column, over the 3D; the rest shows the
+  // 3D over black.
+  const u32 blue = 63u << 12;
+  std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  for (std::size_t i = 0; i < screen.size(); ++i)
+    if (i % kWidth % 5 == 0) screen[i] = blue;
+  int failed = 0;
+  for (int round = 0; round < 3; ++round) {
+    Frame f;
+    random_scene(f, random, controls[round]);
+    const std::vector<u32> wanted = f.processor();
+    const std::vector<u32> pixels = shown_scrolled(f.fresh_scene(), screen, 1, &scroll);
+    int differ = 0;
+    for (int y = 0; y < kHeight; ++y)
+      for (int x = 0; x < kWidth; ++x) {
+        const std::size_t i = static_cast<std::size_t>(y * kWidth + x);
+        const int from = x + scroll[static_cast<std::size_t>(y)];
+        u32 want = 0;
+        if (x % 5 == 0) {
+          want = blue;
+        } else if (from >= 0 && from < kWidth) {
+          const u32 p = wanted[static_cast<std::size_t>(y * kWidth + from)];
+          want = ((p >> 18) & 63) != 0 ? p & 0x3FFFF : 0;
+        }
+        for (unsigned part = 0; part < 3; ++part) {
+          const u32 six = (want >> (part * 6)) & 63;
+          if (((pixels[i] >> (part * 8)) & 255) != (six << 2 | six >> 4)) {
+            ++differ;
+            break;
+          }
+        }
+      }
+    if (differ != 0) {
+      ++failed;
+      std::printf("    scene %d: %d pixels differ\n", round, differ);
+    }
+  }
+  CHECK(failed == 0);
+}
+
+// Above 1x and in widescreen: moved by scale times the scroll in the
+// picture's pixels, its outlines and all. A wide scene is moved as a whole:
+// its side comes in over the DS's 256 columns, and the 3D layer is empty
+// only past the wide picture's edge.
+TEST(hardware_moves_the_scene_by_scale_times_the_scroll_and_a_wide_scene_whole) {
+  Hardware3D& h = hardware();
+  const Scroll3D scroll = some_scrolls();
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  const bd::nds::WideAspect aspects[] = {bd::nds::kNotWide, bd::nds::kWide16x9, bd::nds::kWide16x10};
+  for (const bd::nds::WideAspect aspect : aspects) {
+    h.set_wide(aspect);
+    for (const int scale : {1, 4}) {
+      if (!aspect.wide() && scale == 1) continue;  // As the processor (above).
+      std::mt19937 random(733);
+      Frame f;
+      random_scene(f, random, PolygonRenderer::kEdgeMarking);
+      // Behind it, from past the wide picture's left edge to past its
+      // right, red to green across.
+      f.polygon({Frame::vertex(-90, 0, 63, 0xFFF000, 2 * kOne), Frame::vertex(-90, 192, 63, 0xFFF000, 2 * kOne),
+                 Frame::vertex(346, 192, 63u << 6, 0xFFF000, 2 * kOne), Frame::vertex(346, 0, 63u << 6, 0xFFF000, 2 * kOne)},
+                kOpaque | number(1));
+      const bd::nds::HardwareScene& scene = f.fresh_scene(aspect.wide());
+      const std::vector<u32> still = shown_scrolled(scene, screen, scale, nullptr);
+      const std::vector<u32> moved = shown_scrolled(scene, screen, scale, &scroll);
+      const int width = Hardware3D::picture_width(scale, aspect), left = (width - kWidth * scale) / 2;
+      REQUIRE(moved.size() == static_cast<std::size_t>(width) * kHeight * scale);
+      int differ = 0, side_in = 0;
+      for (int y = 0; y < kHeight * scale; ++y) {
+        const int by = scroll[static_cast<std::size_t>(y / scale)] * scale;
+        for (int x = 0; x < width; ++x) {
+          const int from = x + by;
+          const u32 want = from >= 0 && from < width ? still[static_cast<std::size_t>(y * width + from)] & 0xFFFFFF : 0;
+          const u32 got = moved[static_cast<std::size_t>(y * width + x)] & 0xFFFFFF;
+          differ += got != want ? 1 : 0;
+          // The DS's last columns showing the wide scene's right side.
+          if (aspect.wide() && by > 0 && x >= left + (kWidth * scale) - by && x < left + kWidth * scale && got != 0)
+            ++side_in;
+        }
+      }
+      std::printf("    %s at %dx: %d of %zu pixels differ; %d of the side's come in\n",
+                  std::string(aspect.name()).c_str(), scale, differ, moved.size(), side_in);
+      CHECK(differ == 0);
+      CHECK(!aspect.wide() || side_in > 0);
+    }
+  }
+  h.set_wide(bd::nds::kNotWide);
+}
+
+// A display capture of the 3D alone takes the scene moved as the screen
+// shows it, as the DS's does (melonDS's GetLine serves both).
+TEST(hardware_captures_the_scene_moved_by_the_3d_layer_s_scroll_at_1x) {
+  std::mt19937 random(611);
+  Frame f;
+  random_scene(f, random, PolygonRenderer::kAntiAliasing);
+  const std::vector<u32> wanted = f.processor();
+  f.graphics_hardware();
+  bd::nds::CaptureRecipe recipe;
+  recipe.source = 0;
+  recipe.only_3d = true;
+  recipe.scroll_3d = some_scrolls();
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  Hardware3D& h = hardware();
+  REQUIRE(h.capture(f.r.scene(), recipe, screen, 79, 1));
+  bd::nds::CaptureLines lines;
+  for (int y = 0; y < kHeight; ++y) {
+    lines.lines[static_cast<std::size_t>(y)].on = true;
+    lines.lines[static_cast<std::size_t>(y)].y0 = y * 256;
+  }
+  const std::vector<u32> shown(screen.size(), bd::nds::DisplayEngine::kCapturedBelow);
+  bool failed = false;
+  REQUIRE(h.draw(0, shown, nullptr, 79, &lines, 0, 1, failed) != nullptr);
+  std::vector<u32> pixels;
+  REQUIRE(h.read_screen(0, pixels));
+  int differ = 0;
+  for (int y = 0; y < kHeight; ++y)
+    for (int x = 0; x < kWidth; ++x) {
+      const int from = x + recipe.scroll_3d[static_cast<std::size_t>(y)];
+      const u32 p = from >= 0 && from < kWidth ? wanted[static_cast<std::size_t>(y * kWidth + from)] : 0;
+      for (unsigned part = 0; part < 3; ++part) {
+        const u32 six = ((p >> (part * 6) & 63) >> 1) << 1;
+        if (((pixels[static_cast<std::size_t>(y * kWidth + x)] >> (part * 8)) & 255) != (six << 2 | six >> 4)) {
+          ++differ;
+          break;
+        }
+      }
+    }
+  std::printf("    %d of %zu pixels differ\n", differ, wanted.size());
+  CHECK(differ == 0);
 }
 
 // A picture made larger than the window shows it is made smaller by

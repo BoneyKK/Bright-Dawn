@@ -636,6 +636,14 @@ std::uint64_t Hardware3D::capture_between(const nds::HardwareScene& scene, const
   return into.number;
 }
 
+void Hardware3D::ComposeUniforms::set_scroll_3d(const std::array<std::int16_t, 192>& scroll) {
+  for (std::size_t line = 0; line < scroll.size(); line += 2) {
+    const std::uint32_t pair = static_cast<std::uint16_t>(scroll[line]) |
+                               static_cast<std::uint32_t>(static_cast<std::uint16_t>(scroll[line + 1])) << 16;
+    scroll_3d[line / 8][(line / 2) % 4] = pair;
+  }
+}
+
 bool Hardware3D::capture_into(const nds::HardwareScene& scene, const nds::CaptureRecipe& recipe,
                               const std::vector<std::uint32_t>& source, Kept& into, const Kept* read,
                               const std::array<float, 3>* weights, const std::vector<std::uint32_t>* sides) {
@@ -671,6 +679,7 @@ bool Hardware3D::capture_into(const nds::HardwareScene& scene, const nds::Captur
   Picture picture;
   picture.pixels = &source;
   picture.sides = sides;
+  picture.scroll_3d = &recipe.scroll_3d;
   return run(&scene, picture, put != nullptr ? put->texture : nullptr, second, bank, into.texture, uniforms);
 }
 
@@ -1385,6 +1394,17 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
           shown = {std::min(shown[0], x), std::min(shown[1], y), std::max(shown[2], x + 1), std::max(shown[3], y + 1)};
         }
     }
+    // The scene is moved across by the scroll: the columns it shows are as
+    // far over.
+    if (picture.scroll_3d != nullptr && shown[0] < shown[2]) {
+      const auto [low, high] = std::minmax_element(picture.scroll_3d->begin(), picture.scroll_3d->end());
+      const auto moved = [](std::uint32_t x, int by) {
+        return static_cast<std::uint32_t>(std::clamp(static_cast<int>(x) + by, 0, static_cast<int>(kScreenWidth)));
+      };
+      shown[0] = moved(shown[0], *low);
+      shown[2] = moved(shown[2], *high);
+      if (shown[0] >= shown[2]) shown = {0, 0, 0, 0};
+    }
     const std::array<std::uint32_t, 4> needed = outline_area(scene, shown, scale_, aspect_);
     const auto holds = [](const std::array<std::uint32_t, 4>& a, const std::array<std::uint32_t, 4>& b) {
       return b[2] == 0 || (a[2] != 0 && a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]);
@@ -1419,6 +1439,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   // Outlines and anti-aliased edges where the scene is put in.
   ComposeUniforms uniforms = given_uniforms;
   uniforms.put_info[3] = side_bytes != 0 || engine_sides ? 1u : 0u;
+  // The scene moved across by the 3D layer's scroll, line by line.
+  if (given != nullptr && picture.scroll_3d != nullptr) uniforms.set_scroll_3d(*picture.scroll_3d);
   if (given != nullptr && rasterized_) {
     uniforms.edge[0] = static_cast<std::uint32_t>(kScreenWidth * scale_);
     uniforms.edge[1] = static_cast<std::uint32_t>(kScreenHeight * scale_);

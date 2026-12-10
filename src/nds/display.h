@@ -187,6 +187,9 @@ class Display {
     std::uint64_t capture = 0;
     std::uint16_t brightness = 0;   // The master brightness of the engine shown.
     CaptureLines lines;             // Where the capture is shown, line by line.
+    // For kScene: the 3D layer's scroll across on each line
+    // (DisplayEngine::scroll_3d()), by which the scene is moved.
+    DisplayEngine::Scroll3D scroll_3d{};
   };
   // Of the frame last completed: 0 the top screen, 1 the bottom screen.
   const ScreenFill& frame_fill(int screen) const { return frame_fills_[screen & 1]; }

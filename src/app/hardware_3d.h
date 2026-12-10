@@ -138,6 +138,9 @@ class Hardware3D {
     // Widescreen, with `pixels`: the 2D picture at its sides (nds::Display::
     // screen_sides()), or null.
     const std::vector<std::uint32_t>* sides = nullptr;
+    // The 3D layer's scroll across on each line (nds::DisplayEngine::
+    // scroll_3d()), by which the scene is moved; null for none.
+    const std::array<std::int16_t, 192>* scroll_3d = nullptr;
   };
   // A screen (`which`: 0 the top, 1 the bottom) with `scene` (if any) and
   // the kept capture numbered `capture` (if not 0) put in, `scale` times as
@@ -229,6 +232,10 @@ class Hardware3D {
     // (CaptureLines::offset, plus 128, a byte each from red); 1 where the
     // kept capture is turned or made larger on some line (turned()).
     std::uint32_t put_sides[4];
+    // The 3D layer's scroll across on each line, two a word (the even
+    // line's in the low 16 bits), with its sign (set_scroll_3d()).
+    std::uint32_t scroll_3d[24][4];
+    void set_scroll_3d(const std::array<std::int16_t, 192>& scroll);
   };
 
  private:

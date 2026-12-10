@@ -123,6 +123,21 @@ class DisplayEngine {
   // the two lowest of green and blue.
   static std::uint32_t for_hardware(std::uint32_t pixel, bool marks);
   std::uint16_t master_brightness() const { return master_brightness_; }
+  // The 3D layer is moved across by background 0's scroll (BG0HOFS), line
+  // by line; its scroll down does nothing. As on the DS (GBATEK; melonDS's
+  // GPU3D::GetLine), the 3D picture is 256 pixels of a ring of 512: a
+  // pixel x of the screen shows the picture's x + scroll where that is 0
+  // to 255, else the layer is empty there (never repeated). For each line
+  // drawn or recorded: the scroll, -256 to 255, where background 0 is the
+  // 3D layer (main engine), else 0. The graphics hardware moves its scene
+  // so (shaders/compose.frag), scale times as many of its pixels.
+  using Scroll3D = std::array<std::int16_t, 192>;
+  const Scroll3D& scroll_3d() const { return scroll_3d_; }
+  // A scroll register's nine bits as a number with a sign.
+  static int signed_scroll(std::uint16_t scroll) {
+    const int nine = scroll & 0x1FF;
+    return nine >= 256 ? nine - 512 : nine;
+  }
 
   // A frame begins: the reference points of the matrix backgrounds start
   // over.
@@ -320,6 +335,9 @@ class DisplayEngine {
   const std::uint8_t* const sprites_;
   const std::vector<std::uint32_t>* picture_3d_ = nullptr;
   bool hardware_3d_ = false;
+  Scroll3D scroll_3d_{};
+  // scroll_3d_ for `line` (0 to 191), from the registers as they are now.
+  void keep_scroll_3d(int line);
   bool marked_ = false;                       // The line has marks.
   std::array<std::uint32_t, 256> marks_{};
   const std::uint32_t vram_;  // Where this engine's backgrounds are in video memory.

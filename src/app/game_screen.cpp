@@ -1301,6 +1301,7 @@ void GameScreen::draw_screen(int i, const Between* between) {
       if (!view.sides[n]->empty()) picture.sides = view.sides[n];
     }
     const nds::HardwareScene* scene = fill.fill == nds::Display::Fill::kScene ? view.scene : nullptr;
+    if (scene != nullptr) picture.scroll_3d = &fill.scroll_3d;
     std::uint64_t capture = fill.capture;
     std::uint16_t brightness = fill.brightness;
     float amount = -1;

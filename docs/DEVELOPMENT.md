@@ -374,7 +374,25 @@ hardware then draws the two 2D engines' pictures too, as the processor would,
 except in frames where a display capture needs the processor's; *2D by the
 processor* (the launcher's Debug page) or `--processor-2d` leaves them to the
 processor, and `--check-2d` has the processor draw them as well and logs the
-frames whose pictures differ. Above 1x,
+frames whose pictures differ. Either way the 3D layer is moved across by
+background 0's scroll (BG0HOFS, nine bits with a sign; its scroll down does
+nothing), line by line, as the DS moves it (GBATEK; melonDS's
+`GPU3D::GetLine`): the 3D picture is 256 pixels of a ring of 512, so a
+screen pixel x shows the picture's x + scroll where that is 0 to 255, and
+the 3D layer is empty elsewhere (the layers under it show), never repeated.
+The processor moves its picture so (`DisplayEngine::draw_3d`, and in a
+capture of the 3D, `Display::capture_line`); the graphics hardware moves its
+scene so in `compose.frag` (`scrolled()`), the scroll of each line kept by
+the main engine as its lines are drawn or recorded
+(`DisplayEngine::scroll_3d`, `Display::ScreenFill::scroll_3d`,
+`CaptureRecipe::scroll_3d`), scale times as many of its pixels above 1x. In
+widescreen the wide scene moves whole (see *The 3D layer's scroll in
+widescreen*, below). In the scenes looked at (the opening, the field and a
+battle on the cave save; Saha Town, the world map and a battle with
+Psynergy on the Saha Town save) the game never moves the 3D layer (the
+register was logged on each line); the one function of its code that
+writes the register by its address (0204FD7C) is called only by the event
+scenes of overlays 80, 82 and 84, to set it to 0. Above 1x,
 *High-resolution coordinates* (Settings, Graphics; on by default) places
 vertices between the DS's pixels, as the geometry engine computes them, so
 that slowly moving models do not jump from pixel to pixel; polygons drawn
@@ -516,7 +534,7 @@ none). Frames are those of one run, to show the order and the length:
 | Critical hits, Growth, an enemy's Psynergy | sparks, rays and a plant | 3D polygons with the trail and the flash above; no other register changes | right | right |
 | Victory (frame 2399 on) | a cut of the camera and a cross-fade | as the menu cross-fade | the first two frames after the cut had wrong sides | right |
 | Fleeing | the party fades out in the trail; then black, and the field again | the trail; a cut and a fade | right | right |
-| Not used | | mosaic, windows, blur of a background, waves, a shake of a background's scroll: none in these battles | | |
+| Not used | | mosaic, windows, blur of a background, waves, a shake of a background's scroll or of the 3D layer's (BG0HOFS): none in these battles | | |
 
 The rectangles of solid colour at the bottom of the battle screen at about
 frame 2010 are the game's own picture: 1x shows them too.
@@ -679,6 +697,15 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   `shaders/blur.frag`); each frame compose reads it with four texels a
   pixel, not up to 324. At the sides the capture stands for its bitmap: where the
   bitmap is above the 3D layer, the 3D is under it there too.
+- *The 3D layer's scroll in widescreen* (`compose.frag`'s `scrolled()`):
+  on the DS the 3D picture is 256 columns, and moved across by background
+  0's scroll it leaves the 3D layer empty past them. For widescreen: the
+  wide scene is moved as a whole, scale times the scroll in its pixels, so
+  its side comes in over the DS's 256 columns, which on the DS would be
+  empty there, and the layer is empty only past the wide picture's own
+  edge (by as many columns as the scroll, at that side of the window,
+  where the 2D under the 3D or black shows, as at the DS's edge). The
+  scene is not drawn wider for it, and no edge column is repeated.
 - *Box test by a wider view* (`WideAspect::box_times`,
   `GeometryEngine::set_wide`): the DS tests boxes against its 4:3 view. For
   widescreen: x within an eighth more than the wide picture shows, 3/2 of w
