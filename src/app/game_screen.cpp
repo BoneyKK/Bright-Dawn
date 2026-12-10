@@ -359,14 +359,16 @@ void GameScreen::apply_settings(bool first) {
   if (dump_) dump_->set_kinds(dump_textures, dump_sounds);
   connect_dump();
   if (!hardware) shown_3d_ = {};
-  // Widescreen: the main engine's screen a third wider, where the graphics
-  // hardware draws.
-  const bool was_wide = wide_;
-  wide_ = hardware && s.toggle(key::kWidescreen);
-  hardware_.set_wide(wide_);
-  console_->geometry().set_wide(wide_);
+  // Widescreen: the main engine's screen wider (16:9 or 16:10), where the
+  // graphics hardware draws.
+  const nds::WideAspect was_aspect = aspect_;
+  aspect_ = hardware ? ui::widescreen(s) : nds::kNotWide;
+  wide_ = aspect_.wide();
+  hardware_.set_wide(aspect_);
+  console_->geometry().set_wide(aspect_);
   console_->display().set_sides(wide_);
   layout_.wide_screen = wide_ ? main_screen() : -1;
+  layout_.wide_width = aspect_.ds_width();
   // The widescreen HUD: at the wide screen's edges, or centred as the game
   // puts it (nds::WideHud).
   wide_hud_ = wide_ && s.choice(key::kWidescreenHud) == "wide";
@@ -420,7 +422,7 @@ void GameScreen::apply_settings(bool first) {
     }
   }
   const long long scale = s.number(key::kScale);
-  if (first || scale != scale_applied_ || wide_ != was_wide) {
+  if (first || scale != scale_applied_ || aspect_ != was_aspect) {
     scale_applied_ = scale;
     if ((SDL_GetWindowFlags(app_.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) == 0) {
       const gfx::Point size = gfx::window_size(static_cast<int>(scale), layout_);
@@ -1134,7 +1136,7 @@ GameScreen::EmulationConfig GameScreen::emulation_config() const {
   // The scene is made during the frame, for the resolution it is drawn at.
   c.fine_positions = app_.settings.toggle(key::kFineCoordinates) && scale_3d() > 1;
   // The HUD moves by a side's width, in whole DS pixels.
-  c.hud_shift = wide_hud_ ? Hardware3D::side_shift(scale_3d()) : 0;
+  c.hud_shift = wide_hud_ ? Hardware3D::side_shift(scale_3d(), aspect_) : 0;
   // The modern versions of the effects, as Hardware3D::modern_effects().
   c.modern_effects = scale_3d() > 1 || wide_;
   c.between = frame_rate_ != 0;
@@ -1453,8 +1455,9 @@ void GameScreen::give_up_hardware(const char* why) {
   console_->geometry().set_recording(false);
   console_->display().set_blending(false);
   wide_ = false;
-  hardware_.set_wide(false);
-  console_->geometry().set_wide(false);
+  aspect_ = nds::kNotWide;
+  hardware_.set_wide(nds::kNotWide);
+  console_->geometry().set_wide(nds::kNotWide);
   console_->display().set_sides(false);
   wide_hud_ = false;
   console_->geometry().set_wide_hud(false);
@@ -1592,9 +1595,18 @@ void GameScreen::draw() {
     SDL_FRect to{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
     SDL_FRect from{0, 0, w, h};
     if (wide_screen && !wide_picture) {
-      const float across = to.w * static_cast<float>(gfx::kScreenWidth / gfx::kWideWidth);
+      const float across = to.w * static_cast<float>(gfx::kScreenWidth / screens_.wide_width);
       to.x += (to.w - across) / 2;
       to.w = across;
+    } else if (wide_screen && wide_picture) {
+      // A whole number of pixels, up to a little wider than the screen's
+      // exact width (nds::WideAspect::picture_width): the part as wide as
+      // the screen, so that the DS's columns in the middle fill its middle.
+      const float exact = static_cast<float>(h * screens_.wide_width / gfx::kScreenHeight);
+      if (exact < w) {
+        from.x = (w - exact) / 2;
+        from.w = exact;
+      }
     } else if (!wide_screen && wide_picture) {
       from.x = (w - middle) / 2;
       from.w = middle;
@@ -1694,7 +1706,7 @@ void GameScreen::draw_title_logo() {
   // The DS's 256 columns: the middle of a wide screen.
   double left = r.x, across = r.w;
   if (screens_.bottom_wide) {
-    across = r.w * gfx::kScreenWidth / gfx::kWideWidth;
+    across = r.w * gfx::kScreenWidth / screens_.wide_width;
     left = r.x + (r.w - across) / 2;
   }
   const double px = across / gfx::kScreenWidth, py = r.h / gfx::kScreenHeight;
@@ -2091,7 +2103,7 @@ void GameScreen::write_perf_report() {
                   "scale %lld, 3D %dx (%s), widescreen %s (HUD %s), 3D by %s, 2D top %s / bottom %s, filter %s, "
                   "textures %s, window %d x %d%s, vsync %s",
                   st.number(key::kScale), hardware ? scale_3d() : 1, st.choice(key::k3DResolution).c_str(),
-                  wide_ ? "on" : "off", st.choice(key::kWidescreenHud).c_str(), hardware ? "gpu" : "processor", path_2d(0),
+                  std::string(aspect_.name()).c_str(), st.choice(key::kWidescreenHud).c_str(), hardware ? "gpu" : "processor", path_2d(0),
                   path_2d(1), filter, st.choice(key::kTextures).c_str(), w, h,
                   fullscreen_applied_ ? " full screen" : "", vsync_mode_.c_str());
     t.text("summary", summary);
@@ -2099,6 +2111,7 @@ void GameScreen::write_perf_report() {
     t.text("resolution_3d_setting", st.choice(key::k3DResolution));
     t.number("resolution_3d", hardware ? scale_3d() : 1);
     t.flag("widescreen", wide_);
+    t.text("widescreen_aspect", std::string(aspect_.name()));
     t.text("widescreen_hud", st.choice(key::kWidescreenHud));
     t.text("renderer_3d", hardware ? "gpu" : "processor");
     t.text("renderer_2d_top", path_2d(0));

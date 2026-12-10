@@ -40,6 +40,8 @@ constexpr u32 alpha(u32 a) { return a << 16; }
 constexpr u32 number(u32 n) { return n << 24; }
 constexpr u32 kOpaque = alpha(31);
 constexpr int kOne = 0x1000;  // A w.
+// The widescreen aspects, each test of the sides run at each.
+constexpr bd::nds::WideAspect kAspects[] = {bd::nds::kWide16x9, bd::nds::kWide16x10};
 
 // The graphics hardware, opened once for all the tests: an offscreen
 // renderer on a device of SDL's choosing.
@@ -1172,14 +1174,17 @@ TEST(hardware_2d_pictures_as_the_processor_draws_them) {
   CHECK(full >= 30 && with_marks >= 3 && with_changes >= 30);
 }
 
-// Widescreen: the scene from the wide frame, drawn a third wider, with the
-// DS's 256 columns in the middle (43 columns on each side at 1x): there the
-// 2D picture with the scene put in where marked; at the sides the scene on
-// the lines that show it, black on the others.
+// Widescreen: the scene from the wide frame, drawn wider, with the DS's
+// 256 columns in the middle (at 1x 43 columns on each side at 16:9, 26 at
+// 16:10): there the 2D picture with the scene put in where marked; at the
+// sides the scene on the lines that show it, black on the others.
 TEST(hardware_draws_a_wide_scene_with_the_screen_in_the_middle) {
   Hardware3D& h = hardware();
-  CHECK(Hardware3D::picture_width(1, true) == 342 && Hardware3D::picture_width(3, true) == 1024 &&
-        Hardware3D::picture_width(4, false) == 1024);
+  CHECK(Hardware3D::picture_width(1, bd::nds::kWide16x9) == 342 &&
+        Hardware3D::picture_width(3, bd::nds::kWide16x9) == 1024 &&
+        Hardware3D::picture_width(4, bd::nds::kNotWide) == 1024);
+  CHECK(Hardware3D::picture_width(1, bd::nds::kWide16x10) == 308 &&
+        Hardware3D::picture_width(4, bd::nds::kWide16x10) == 1230);
   Frame f;
   // Red with perspective from past the left edge to the middle of the DS's
   // screen, at w = 2 (so not flat).
@@ -1190,33 +1195,37 @@ TEST(hardware_draws_a_wide_scene_with_the_screen_in_the_middle) {
   // The top half shows the 3D; the bottom half is a blue 2D layer.
   std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
   for (std::size_t i = screen.size() / 2; i < screen.size(); ++i) screen[i] = 63u << 12;
-  h.set_wide(true);
-  for (const int scale : {1, 3}) {
-    static std::uint64_t last_serial = 0;
-    const bd::nds::HardwareScene* scene = nullptr;
-    do scene = &f.r.build_scene(f.frame, f.video, true);
-    while (scene->serial <= last_serial);
-    last_serial = scene->serial;
-    CHECK(scene->wide);
-    bool failed = false;
-    REQUIRE(h.draw(0, screen, scene, 0, nullptr, 0, scale, failed) != nullptr && !failed);
-    std::vector<u32> pixels;
-    REQUIRE(h.read_screen(0, pixels));
-    const int width = Hardware3D::picture_width(scale, true), left = (width - kWidth * scale) / 2;
-    REQUIRE(pixels.size() == static_cast<std::size_t>(width) * kHeight * scale);
-    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y * scale) * width + x] & 0xFFFFFF; };
-    // The DS's column 127 is red, 128 not: the screen is exactly the middle.
-    CHECK(at(left + 127 * scale, 10) == 0x0000FF && at(left + 128 * scale, 10) == 0);
-    // The left side shows the scene on the lines with 3D, black elsewhere.
-    CHECK(at(0, 10) == 0x0000FF && at(left - 1, 10) == 0x0000FF);
-    CHECK(at(0, 150) == 0 && at(left - 1, 150) == 0 && at(left, 150) == 0xFF0000);
-    // The right side: past the red polygon, nothing.
-    CHECK(at(width - 1, 10) == 0 && at(width - 1, 150) == 0);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    for (const int scale : {1, 3, 4}) {
+      static std::uint64_t last_serial = 0;
+      const bd::nds::HardwareScene* scene = nullptr;
+      do scene = &f.r.build_scene(f.frame, f.video, true);
+      while (scene->serial <= last_serial);
+      last_serial = scene->serial;
+      CHECK(scene->wide);
+      bool failed = false;
+      REQUIRE(h.draw(0, screen, scene, 0, nullptr, 0, scale, failed) != nullptr && !failed);
+      std::vector<u32> pixels;
+      REQUIRE(h.read_screen(0, pixels));
+      const int width = Hardware3D::picture_width(scale, aspect), left = (width - kWidth * scale) / 2;
+      REQUIRE(pixels.size() == static_cast<std::size_t>(width) * kHeight * scale);
+      const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y * scale) * width + x] & 0xFFFFFF; };
+      // The DS's column 127 is red, 128 not: the screen is exactly the middle.
+      CHECK(at(left + 127 * scale, 10) == 0x0000FF && at(left + 128 * scale, 10) == 0);
+      // The left side shows the scene on the lines with 3D, black elsewhere.
+      CHECK(at(0, 10) == 0x0000FF && at(left - 1, 10) == 0x0000FF);
+      CHECK(at(0, 150) == 0 && at(left - 1, 150) == 0 && at(left, 150) == 0xFF0000);
+      // The right side: past the red polygon, nothing.
+      CHECK(at(width - 1, 10) == 0 && at(width - 1, 150) == 0);
+    }
+    // Where outlines are looked for: across all of a wide picture.
+    const int left = (Hardware3D::picture_width(1, aspect) - kWidth) / 2;
+    const std::array<u32, 4> area = Hardware3D::outline_area(f.r.scene(), {0, 0, 256, 96}, 1, aspect);
+    CHECK(area[0] == 0 && static_cast<int>(area[2]) >= left + 127 && static_cast<int>(area[2]) <= left + 130 &&
+          area[3] <= 98);
   }
-  // Where outlines are looked for: across all of a wide picture.
-  const std::array<u32, 4> area = Hardware3D::outline_area(f.r.scene(), {0, 0, 256, 96}, 1, true);
-  CHECK(area[0] == 0 && area[2] >= 170 && area[2] <= 173 && area[3] <= 98);
-  h.set_wide(false);
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // A picture made larger than the window shows it is made smaller by
@@ -1531,7 +1540,7 @@ struct Handmade2D {
     REQUIRE(h.draw(0, picture, nullptr, capture, lines, 0, 1, failed) != nullptr && !failed);
     std::vector<u32> pixels;
     REQUIRE(h.read_screen(0, pixels));
-    REQUIRE(pixels.size() == static_cast<std::size_t>(Hardware3D::picture_width(1, h.wide())) * kHeight);
+    REQUIRE(pixels.size() == static_cast<std::size_t>(Hardware3D::picture_width(1, h.aspect())) * kHeight);
     return pixels;
   }
 };
@@ -1576,25 +1585,27 @@ void tiles_under_a_bar(Handmade2D& m) {
 
 TEST(hardware_2d_sides_go_on_with_the_background_s_tiles) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  Handmade2D m;
-  tiles_under_a_bar(m);
-  const std::vector<u32> pixels = m.draw();
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
-  const auto wanted = [&](int x) {
-    const unsigned n = static_cast<unsigned>(((x + 4) & 255) >> 3) % 32 + 1;
-    return shown_colour((n & 31) | ((31 - (n & 31)) << 10));
-  };
-  int differ = 0;
-  for (const int y : {0, 50, 82, 191})
-    for (int x = -left; x < kWidth + left; ++x) {
-      // On line 82 the bar covers the DS's columns, not the sides.
-      const u32 want = y == 82 && x >= 0 && x < kWidth ? shown_colour(8 | 0x3E0u | 23u << 10) : wanted(x);
-      if (at(x, y) != want && differ++ < 5) std::printf("    (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
-    }
-  CHECK(differ == 0);
-  h.set_wide(false);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    Handmade2D m;
+    tiles_under_a_bar(m);
+    const std::vector<u32> pixels = m.draw();
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+    const auto wanted = [&](int x) {
+      const unsigned n = static_cast<unsigned>(((x + 4) & 255) >> 3) % 32 + 1;
+      return shown_colour((n & 31) | ((31 - (n & 31)) << 10));
+    };
+    int differ = 0;
+    for (const int y : {0, 50, 82, 191})
+      for (int x = -left; x < kWidth + left; ++x) {
+        // On line 82 the bar covers the DS's columns, not the sides.
+        const u32 want = y == 82 && x >= 0 && x < kWidth ? shown_colour(8 | 0x3E0u | 23u << 10) : wanted(x);
+        if (at(x, y) != want && differ++ < 5) std::printf("    (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
+      }
+    CHECK(differ == 0);
+  }
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Widescreen, the graphics hardware's 2D, as the processor's
@@ -1604,32 +1615,34 @@ TEST(hardware_2d_sides_go_on_with_the_background_s_tiles) {
 // of its map, not mirrored.
 TEST(hardware_2d_sides_are_never_mirrored_nor_the_edge_repeated) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  Handmade2D m;
-  tiles_under_a_bar(m);
-  m.all(6, 0);  // Background 3 not scrolled across.
-  std::vector<u32> pixels = m.draw();
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
-  const u32 backdrop = shown_colour(0);
-  int differ = 0;
-  for (const int y : {0, 50, 191})
-    for (int x = -left; x < kWidth + left; ++x)
-      if ((x < 0 || x >= kWidth) && at(x, y) != backdrop && differ++ < 5)
-        std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), backdrop);
-  CHECK(differ == 0);
-  // 512 across: the map's second half (at 0x8800) all tile 39.
-  for (u32 row = 0; row < 32; ++row)
-    for (u32 column = 0; column < 32; ++column) m.video.write(0x06008800 + (row * 32 + column) * 2, 2, 39);
-  m.all(2, (0x1083u | 1u << 14) << 16);
-  pixels = m.draw();
-  const u32 second_half = shown_colour(7 | 24u << 10);
-  for (const int y : {0, 50, 191})
-    for (int x = -left; x < kWidth + left; ++x)
-      if ((x < 0 || x >= kWidth) && at(x, y) != second_half && differ++ < 5)
-        std::printf("    512 (%d, %d): %06x, not %06x\n", x, y, at(x, y), second_half);
-  CHECK(differ == 0);
-  h.set_wide(false);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    Handmade2D m;
+    tiles_under_a_bar(m);
+    m.all(6, 0);  // Background 3 not scrolled across.
+    std::vector<u32> pixels = m.draw();
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+    const u32 backdrop = shown_colour(0);
+    int differ = 0;
+    for (const int y : {0, 50, 191})
+      for (int x = -left; x < kWidth + left; ++x)
+        if ((x < 0 || x >= kWidth) && at(x, y) != backdrop && differ++ < 5)
+          std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), backdrop);
+    CHECK(differ == 0);
+    // 512 across: the map's second half (at 0x8800) all tile 39.
+    for (u32 row = 0; row < 32; ++row)
+      for (u32 column = 0; column < 32; ++column) m.video.write(0x06008800 + (row * 32 + column) * 2, 2, 39);
+    m.all(2, (0x1083u | 1u << 14) << 16);
+    pixels = m.draw();
+    const u32 second_half = shown_colour(7 | 24u << 10);
+    for (const int y : {0, 50, 191})
+      for (int x = -left; x < kWidth + left; ++x)
+        if ((x < 0 || x >= kWidth) && at(x, y) != second_half && differ++ < 5)
+          std::printf("    512 (%d, %d): %06x, not %06x\n", x, y, at(x, y), second_half);
+    CHECK(differ == 0);
+  }
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Widescreen, the graphics hardware's 2D, as the processor's
@@ -1639,36 +1652,38 @@ TEST(hardware_2d_sides_are_never_mirrored_nor_the_edge_repeated) {
 // and the backdrop shows. Scrolled across, it goes on.
 TEST(hardware_2d_a_fixed_background_covers_those_under_it_at_the_sides) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  Handmade2D m;
-  tiles_under_a_bar(m);
-  // Background 2: tiles of 256 colours, map at 0xB000 (block 22), all tile
-  // 41, priority 2.
-  for (u32 i = 0; i < 64; i += 4) m.video.write(0x06000000 + 41 * 64 + i, 4, 41 * 0x01010101u);
-  m.colour(41, 0x3E0u);
-  for (u32 row = 0; row < 32; ++row)
-    for (u32 column = 0; column < 32; ++column) m.video.write(0x0600B000 + (row * 32 + column) * 2, 2, 41);
-  m.all(0, 1u << 16 | 1u << 9 | 1u << 10 | 1u << 11);  // Mode 0, backgrounds 1, 2 and 3, the picture.
-  m.all(2, 0x1083u << 16 | (0x1682u));                 // 2: 256 colours, map 0xB000, priority 2; 3 as before.
-  std::vector<u32> pixels = m.draw();
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
-  const u32 backdrop = shown_colour(0), green = shown_colour(0x3E0u);
-  int differ = 0;
-  for (const int y : {0, 50, 191})
-    for (int x = -left; x < kWidth + left; ++x) {
-      const u32 want = x < 0 || x >= kWidth ? backdrop : green;
-      if (at(x, y) != want && differ++ < 5) std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
-    }
-  CHECK(differ == 0);
-  // Scrolled 8 across: not fixed, its map goes on.
-  m.all(5, 8);
-  pixels = m.draw();
-  for (const int y : {0, 50, 191})
-    for (int x = -left; x < kWidth + left; ++x)
-      if (at(x, y) != green && differ++ < 5) std::printf("    scrolled (%d, %d): %06x, not %06x\n", x, y, at(x, y), green);
-  CHECK(differ == 0);
-  h.set_wide(false);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    Handmade2D m;
+    tiles_under_a_bar(m);
+    // Background 2: tiles of 256 colours, map at 0xB000 (block 22), all tile
+    // 41, priority 2.
+    for (u32 i = 0; i < 64; i += 4) m.video.write(0x06000000 + 41 * 64 + i, 4, 41 * 0x01010101u);
+    m.colour(41, 0x3E0u);
+    for (u32 row = 0; row < 32; ++row)
+      for (u32 column = 0; column < 32; ++column) m.video.write(0x0600B000 + (row * 32 + column) * 2, 2, 41);
+    m.all(0, 1u << 16 | 1u << 9 | 1u << 10 | 1u << 11);  // Mode 0, backgrounds 1, 2 and 3, the picture.
+    m.all(2, 0x1083u << 16 | (0x1682u));                 // 2: 256 colours, map 0xB000, priority 2; 3 as before.
+    std::vector<u32> pixels = m.draw();
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+    const u32 backdrop = shown_colour(0), green = shown_colour(0x3E0u);
+    int differ = 0;
+    for (const int y : {0, 50, 191})
+      for (int x = -left; x < kWidth + left; ++x) {
+        const u32 want = x < 0 || x >= kWidth ? backdrop : green;
+        if (at(x, y) != want && differ++ < 5) std::printf("    fixed (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
+      }
+    CHECK(differ == 0);
+    // Scrolled 8 across: not fixed, its map goes on.
+    m.all(5, 8);
+    pixels = m.draw();
+    for (const int y : {0, 50, 191})
+      for (int x = -left; x < kWidth + left; ++x)
+        if (at(x, y) != green && differ++ < 5) std::printf("    scrolled (%d, %d): %06x, not %06x\n", x, y, at(x, y), green);
+    CHECK(differ == 0);
+  }
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Widescreen HUD on the graphics hardware's 2D (engine2d.frag): a text
@@ -1677,37 +1692,39 @@ TEST(hardware_2d_a_fixed_background_covers_those_under_it_at_the_sides) {
 // background under it. With no plan, as before.
 TEST(hardware_2d_draws_a_moved_hud_text_area) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  Handmade2D m;
-  tiles_under_a_bar(m);
-  const std::vector<u32> before = m.draw();
-  constexpr int kShift = 43;
-  bd::nds::HudPlan plan;
-  plan.add_area(0, 80, 64, 88, -kShift, 1u << 1);
-  plan.on = true;
-  plan.to_words(m.frame.hud.data());
-  const std::vector<u32> pixels = m.draw();
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
-  const auto tiles = [&](int x) {
-    const unsigned n = static_cast<unsigned>(((x + 4) & 255) >> 3) % 32 + 1;
-    return shown_colour((n & 31) | ((31 - (n & 31)) << 10));
-  };
-  const u32 bar = shown_colour(8 | 0x3E0u | 23u << 10);
-  int differ = 0;
-  for (int x = -left; x < kWidth + left; ++x) {
-    const u32 want = x >= -kShift && x < 64 - kShift ? bar : x >= 64 && x < kWidth ? bar : tiles(x);
-    if (at(x, 82) != want && differ++ < 5) std::printf("    (%d, 82): %06x, not %06x\n", x, at(x, 82), want);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    Handmade2D m;
+    tiles_under_a_bar(m);
+    const std::vector<u32> before = m.draw();
+    const int kShift = aspect.side_columns(1);
+    bd::nds::HudPlan plan;
+    plan.add_area(0, 80, 64, 88, -kShift, 1u << 1);
+    plan.on = true;
+    plan.to_words(m.frame.hud.data());
+    const std::vector<u32> pixels = m.draw();
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+    const auto tiles = [&](int x) {
+      const unsigned n = static_cast<unsigned>(((x + 4) & 255) >> 3) % 32 + 1;
+      return shown_colour((n & 31) | ((31 - (n & 31)) << 10));
+    };
+    const u32 bar = shown_colour(8 | 0x3E0u | 23u << 10);
+    int differ = 0;
+    for (int x = -left; x < kWidth + left; ++x) {
+      const u32 want = x >= -kShift && x < 64 - kShift ? bar : x >= 64 && x < kWidth ? bar : tiles(x);
+      if (at(x, 82) != want && differ++ < 5) std::printf("    (%d, 82): %06x, not %06x\n", x, at(x, 82), want);
+    }
+    CHECK(differ == 0);
+    // Other lines as without the plan.
+    for (const int y : {0, 79, 88, 191})
+      for (int x = -left; x < kWidth + left; ++x)
+        if (pixels[static_cast<std::size_t>(y) * width + left + x] != before[static_cast<std::size_t>(y) * width + left + x]) ++differ;
+    CHECK(differ == 0);
+    m.frame.hud.fill(0);
+    CHECK(m.draw() == before);
   }
-  CHECK(differ == 0);
-  // Other lines as without the plan.
-  for (const int y : {0, 79, 88, 191})
-    for (int x = -left; x < kWidth + left; ++x)
-      if (pixels[static_cast<std::size_t>(y) * width + left + x] != before[static_cast<std::size_t>(y) * width + left + x]) ++differ;
-  CHECK(differ == 0);
-  m.frame.hud.fill(0);
-  CHECK(m.draw() == before);
-  h.set_wide(false);
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Widescreen, a menu over a display capture of the field that the game has
@@ -1764,34 +1781,36 @@ void menu_over_a_capture(Handmade2D& m, bd::nds::CaptureLines& lines) {
 
 TEST(hardware_2d_sides_show_a_changed_capture_under_a_menu) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  keep_a_capture_with_sides(h);
-  Handmade2D m;
-  bd::nds::CaptureLines lines;
-  menu_over_a_capture(m, lines);
-  const std::vector<u32> pixels = m.draw(91, &lines);
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
-  const auto near = [](u32 a, u32 b) {
-    for (int k = 0; k < 24; k += 8)
-      if (std::abs(static_cast<int>((a >> k) & 255) - static_cast<int>((b >> k) & 255)) > 2) return false;
-    return true;
-  };
-  // The capture keeps five bits a part; then the offset, in sixty-fourths.
-  const auto part = [](u32 six, int k, int offset) {
-    const int five = static_cast<int>((six >> (6 * k)) & 63) >> 1;
-    return static_cast<u32>(std::clamp(static_cast<int>((five << 3) | (five >> 3)) + offset * 255 / 63, 0, 255));
-  };
-  const u32 side_wanted = part(kCaptureSides, 0, 4) | part(kCaptureSides, 1, 0) << 8 | part(kCaptureSides, 2, -4) << 16;
-  int differ = 0;
-  for (const int y : {0, 44, 100, 191})
-    for (int x = -left; x < kWidth + left; ++x) {
-      const bool middle = x >= 0 && x < kWidth;
-      const u32 want = middle && y == 44 ? shown_colour(31) : middle ? shown_colour(kBankFive) : side_wanted;
-      if (!near(at(x, y), want) && differ++ < 5) std::printf("    (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
-    }
-  CHECK(differ == 0);
-  h.set_wide(false);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    keep_a_capture_with_sides(h);
+    Handmade2D m;
+    bd::nds::CaptureLines lines;
+    menu_over_a_capture(m, lines);
+    const std::vector<u32> pixels = m.draw(91, &lines);
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto at = [&](int x, int y) { return pixels[static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF; };
+    const auto near = [](u32 a, u32 b) {
+      for (int k = 0; k < 24; k += 8)
+        if (std::abs(static_cast<int>((a >> k) & 255) - static_cast<int>((b >> k) & 255)) > 2) return false;
+      return true;
+    };
+    // The capture keeps five bits a part; then the offset, in sixty-fourths.
+    const auto part = [](u32 six, int k, int offset) {
+      const int five = static_cast<int>((six >> (6 * k)) & 63) >> 1;
+      return static_cast<u32>(std::clamp(static_cast<int>((five << 3) | (five >> 3)) + offset * 255 / 63, 0, 255));
+    };
+    const u32 side_wanted = part(kCaptureSides, 0, 4) | part(kCaptureSides, 1, 0) << 8 | part(kCaptureSides, 2, -4) << 16;
+    int differ = 0;
+    for (const int y : {0, 44, 100, 191})
+      for (int x = -left; x < kWidth + left; ++x) {
+        const bool middle = x >= 0 && x < kWidth;
+        const u32 want = middle && y == 44 ? shown_colour(31) : middle ? shown_colour(kBankFive) : side_wanted;
+        if (!near(at(x, y), want) && differ++ < 5) std::printf("    (%d, %d): %06x, not %06x\n", x, y, at(x, y), want);
+      }
+    CHECK(differ == 0);
+  }
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Modern, a menu over the field the game blurred: the kept capture blurred
@@ -1800,7 +1819,7 @@ TEST(hardware_2d_sides_show_a_changed_capture_under_a_menu) {
 // kept, and made anew for a new capture.
 TEST(hardware_blurs_the_field_under_a_menu_once_for_each_capture) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
+  h.set_wide(bd::nds::kWide16x9);
   // Columns of two colours, one DS pixel each.
   constexpr u32 kLight = 60 | 60 << 6 | 60 << 12, kDark = 4 | 4 << 6 | 4 << 12;
   std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight);
@@ -1818,7 +1837,7 @@ TEST(hardware_blurs_the_field_under_a_menu_once_for_each_capture) {
   lines.offset = {0, 0, 0};
   for (int y = 0; y < kHeight; ++y) m.at(y, 23) |= bd::nds::Frame2D::kCaptureMiddle;
   const std::vector<u32> first = m.draw(92, &lines);
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
+  const int width = Hardware3D::picture_width(1, bd::nds::kWide16x9), left = (width - kWidth) / 2;
   const auto red = [&](const std::vector<u32>& p, int x, int y) {
     return static_cast<int>(p[static_cast<std::size_t>(y) * width + left + x] & 0xFF);
   };
@@ -1839,36 +1858,41 @@ TEST(hardware_blurs_the_field_under_a_menu_once_for_each_capture) {
   for (int x = 8; x < kWidth - 8; ++x)
     if (std::abs(red(second, x, 100) - 16) > 2) ++far;
   CHECK(far == 0);
-  h.set_wide(false);
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // The side pass at native settings: the DS's 256 columns of a wide picture
-// are the 4:3 picture's, pixel for pixel, for a tiled background and for a
-// menu over a kept capture; and with widescreen off the sides are not drawn.
+// (16:9 and 16:10) are the 4:3 picture's, pixel for pixel, for a tiled
+// background and for a menu over a kept capture; and with widescreen off
+// the sides are not drawn.
 TEST(hardware_2d_sides_leave_the_ds_s_columns_as_at_4_3) {
   Hardware3D& h = hardware();
-  h.set_wide(true);
-  keep_a_capture_with_sides(h);
-  h.set_wide(false);
-  Handmade2D narrow_tiles, wide_tiles, narrow_menu, wide_menu;
-  tiles_under_a_bar(narrow_tiles);
-  tiles_under_a_bar(wide_tiles);
-  bd::nds::CaptureLines narrow_lines, wide_lines;
-  menu_over_a_capture(narrow_menu, narrow_lines);
-  menu_over_a_capture(wide_menu, wide_lines);
-  const std::vector<u32> narrow[2] = {narrow_tiles.draw(), narrow_menu.draw(91, &narrow_lines)};
-  h.set_wide(true);
-  const std::vector<u32> wide[2] = {wide_tiles.draw(), wide_menu.draw(91, &wide_lines)};
-  h.set_wide(false);
-  const int width = Hardware3D::picture_width(1, true), left = (width - kWidth) / 2;
-  for (int k = 0; k < 2; ++k) {
-    int differ = 0;
-    for (int y = 0; y < kHeight; ++y)
-      for (int x = 0; x < kWidth; ++x) {
-        const u32 a = narrow[k][static_cast<std::size_t>(y) * kWidth + x] & 0xFFFFFF;
-        const u32 b = wide[k][static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF;
-        if (a != b && differ++ < 5) std::printf("    %d (%d, %d): %06x wide, %06x at 4:3\n", k, x, y, b, a);
-      }
-    CHECK(differ == 0);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    keep_a_capture_with_sides(h);
+    h.set_wide(bd::nds::kNotWide);
+    Handmade2D narrow_tiles, wide_tiles, narrow_menu, wide_menu;
+    tiles_under_a_bar(narrow_tiles);
+    tiles_under_a_bar(wide_tiles);
+    bd::nds::CaptureLines narrow_lines, wide_lines;
+    menu_over_a_capture(narrow_menu, narrow_lines);
+    menu_over_a_capture(wide_menu, wide_lines);
+    const std::vector<u32> narrow[2] = {narrow_tiles.draw(), narrow_menu.draw(91, &narrow_lines)};
+    h.set_wide(aspect);
+    const std::vector<u32> wide[2] = {wide_tiles.draw(), wide_menu.draw(91, &wide_lines)};
+    h.set_wide(bd::nds::kNotWide);
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    for (int k = 0; k < 2; ++k) {
+      int differ = 0;
+      for (int y = 0; y < kHeight; ++y)
+        for (int x = 0; x < kWidth; ++x) {
+          const u32 a = narrow[k][static_cast<std::size_t>(y) * kWidth + x] & 0xFFFFFF;
+          const u32 b = wide[k][static_cast<std::size_t>(y) * width + left + x] & 0xFFFFFF;
+          if (a != b && differ++ < 5)
+            std::printf("    %s %d (%d, %d): %06x wide, %06x at 4:3\n", std::string(aspect.name()).c_str(), k, x, y, b,
+                        a);
+        }
+      CHECK(differ == 0);
+    }
   }
 }

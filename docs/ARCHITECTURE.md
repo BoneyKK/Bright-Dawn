@@ -140,12 +140,14 @@ per-revision knowledge of the game's state, supplied as symbol data.
 
 **Resolution and widescreen.** 3D geometry reaches `gfx` as commands, not
 pixels, so it can be rasterised at any resolution. The first widescreen
-(Settings, Graphics, *Widescreen (3D)*; graphics hardware only) changes no
-game code: the geometry engine builds each frame a second time
-(`GeometryEngine::set_wide`), with polygons drawn with perspective cut at
-x = ±4/3 w instead of ±w, and the hardware scene is drawn from it a third
-wider, x times 256·scale / width in the vertex shader so that the DS's
-screen is the exact middle. Orthographic polygons (HUD, message boxes) are
+(Settings, Graphics, *Widescreen (3D)*: 16:9 or 16:10; graphics hardware
+only) changes no game code: the geometry engine builds each frame a second
+time (`GeometryEngine::set_wide`), with polygons drawn with perspective cut
+a little past the wide picture (x = ±3/2 w at 16:9, ±27/20 w at 16:10)
+instead of ±w, and the hardware scene is drawn from it wider (a third at
+16:9, a fifth at 16:10), x times 256·scale / width in the vertex shader so
+that the DS's screen is the exact middle. Every widened size comes from
+one value, the aspect (`nds::WideAspect`). Orthographic polygons (HUD, message boxes) are
 cut and placed as on the DS. The compose pass puts the 2D picture in the
 middle and the scene alone at the sides, on the lines whose 3D layer is on.
 The frame the game reads (counts, limits) is the DS's. What the game culls

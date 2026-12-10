@@ -11,8 +11,8 @@
 // - or to fill as much of the window as the screens' shape allows (Fit).
 //
 // With the graphics hardware's widescreen (app/hardware_3d.h), one screen,
-// the one with the 3D scene, is a third wider (16:9: kWideWidth DS pixels
-// across), its 256 columns in the middle; the other stays 4:3, and in a
+// the one with the 3D scene, is wider (LayoutOptions::wide_width DS pixels
+// across: 341 1/3 at 16:9, 307.2 at 16:10), its 256 columns in the middle; the other stays 4:3, and in a
 // stack it is centred over or under the wide one. Both are wide where the
 // 3D goes to each in turn and each shows it (the title).
 //
@@ -25,8 +25,6 @@
 namespace bd::gfx {
 
 inline constexpr int kScreenWidth = 256, kScreenHeight = 192;
-// A wide screen's width in DS pixels: 16:9 at the DS's 192 lines.
-inline constexpr double kWideWidth = kScreenWidth * 4.0 / 3.0;
 
 // BottomOnly: the touch screen alone; the top screen is not shown (its
 // rectangle has no area), and the gap and which is first do not matter.
@@ -39,6 +37,9 @@ struct LayoutOptions {
   int gap = 0;                // DS pixels between the screens; 0 or more.
   bool bottom_first = false;  // The touch screen above (or left of) the other.
   int wide_screen = -1;       // The screen shown wide: 0 the top, 1 the touch screen, 2 both, -1 neither.
+  // A wide screen's width in DS pixels, at the DS's 192 lines
+  // (nds::WideAspect::ds_width(): 341 1/3 at 16:9, 307.2 at 16:10).
+  double wide_width = kScreenWidth;
 };
 
 struct Rect {
@@ -48,8 +49,10 @@ struct Rect {
 struct ScreenLayout {
   Rect top, bottom;  // The console's top screen and its touch screen.
   double scale = 0;  // Window pixels per DS pixel.
-  // Whether each is wide (kWideWidth across, the DS's screen in the middle).
+  // Whether each is wide (wide_width across, the DS's screen in the middle).
   bool top_wide = false, bottom_wide = false;
+  double wide_width = kScreenWidth;  // LayoutOptions::wide_width.
+
 };
 
 struct Point {

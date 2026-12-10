@@ -11,13 +11,17 @@ struct Size {
   double x = 0, y = 0;
 };
 
-// A screen's width at `scale`: a wide one's as 256 * scale * 4 / 3, which
-// is exact where it is whole.
-double screen_width(bool wide, double scale) { return wide ? kScreenWidth * scale * 4 / 3 : kScreenWidth * scale; }
+// A screen's width at `scale`: a wide one's as wide_width * scale, which is
+// exact where it is whole.
+double screen_width(const LayoutOptions& options, bool wide, double scale) {
+  return wide ? std::max<double>(options.wide_width, kScreenWidth) * scale : kScreenWidth * scale;
+}
 bool top_is_wide(const LayoutOptions& options) { return options.wide_screen == 0 || options.wide_screen == 2; }
 bool bottom_is_wide(const LayoutOptions& options) { return options.wide_screen == 1 || options.wide_screen == 2; }
-double top_width(const LayoutOptions& options, double scale) { return screen_width(top_is_wide(options), scale); }
-double bottom_width(const LayoutOptions& options, double scale) { return screen_width(bottom_is_wide(options), scale); }
+double top_width(const LayoutOptions& options, double scale) { return screen_width(options, top_is_wide(options), scale); }
+double bottom_width(const LayoutOptions& options, double scale) {
+  return screen_width(options, bottom_is_wide(options), scale);
+}
 
 // The pair's size at `scale` (1: in DS pixels).
 Size unscaled_size(const LayoutOptions& options, double scale = 1) {
@@ -36,14 +40,17 @@ ScreenLayout lay_out(int width, int height, const LayoutOptions& options) {
   const Size size = unscaled_size(options);
   const double fit = std::min(static_cast<double>(width) / size.x, static_cast<double>(height) / size.y);
   double scale = fit;
-  if (options.scaling == Scaling::WholeNumbers && fit >= 1) {
-    // Up to half a pixel short of a whole number counts as it: a wide screen
-    // is a third of a pixel wider than the window window_size gives at 4x.
-    scale = std::floor(fit + 0.5 / std::max(size.x, size.y));
+  if (options.scaling == Scaling::WholeNumbers) {
+    // Up to half a pixel short of a whole number counts as it, each way: a
+    // wide screen is up to half a pixel wider than the window window_size
+    // gives (16:9 at 4x, 1365 1/3 in 1365; 16:10 at 1x, 307.2 in 307).
+    const double whole = std::floor(std::min((width + 0.5) / size.x, (height + 0.5) / size.y));
+    if (whole >= 1) scale = whole;
   }
   layout.scale = scale;
   layout.top_wide = top_is_wide(options) && options.arrangement != Arrangement::BottomOnly;
   layout.bottom_wide = bottom_is_wide(options);
+  layout.wide_width = std::max<double>(options.wide_width, kScreenWidth);
 
   const Size scaled = unscaled_size(options, scale);
   const double h = kScreenHeight * scale;
@@ -91,7 +98,7 @@ std::optional<Point> touch_point(const ScreenLayout& layout, double x, double y,
   if (layout.bottom_wide && !moves.empty() && r.w > 0 && r.h > 0 && x >= r.x && y >= r.y && x < r.x + r.w &&
       y < r.y + r.h) {
     // On a moved element: where it came from. Elsewhere as without it.
-    const double across = (x - r.x) * kWideWidth / r.w - (kWideWidth - kScreenWidth) / 2;
+    const double across = (x - r.x) * layout.wide_width / r.w - (layout.wide_width - kScreenWidth) / 2;
     const double down = (y - r.y) * kScreenHeight / r.h;
     const int a = static_cast<int>(std::floor(across)), d = static_cast<int>(std::floor(down));
     for (const TouchMove& m : moves)
@@ -99,7 +106,7 @@ std::optional<Point> touch_point(const ScreenLayout& layout, double x, double y,
   }
   if (layout.bottom_wide) {
     // The DS's screen: the columns in the middle.
-    const double w = r.w * kScreenWidth / kWideWidth;
+    const double w = r.w * kScreenWidth / layout.wide_width;
     r = Rect{r.x + (r.w - w) / 2, r.y, w, r.h};
   }
   if (r.w <= 0 || r.h <= 0) return std::nullopt;

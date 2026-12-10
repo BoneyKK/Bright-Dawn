@@ -553,27 +553,44 @@ TEST(geometry_registers) {
 
 TEST(geometry_box_test_in_a_wide_frame_finds_the_wide_view) {
   // With identity matrices the DS's view is x from -1 to 1; a wide frame's
-  // picture (set_wide) from -4/3 to 4/3, and its box test's a little more,
-  // from -3/2 to 3/2. A box from 1.0625 to 1.125 across is in the wide view
-  // only; one from 1.375 to 1.4375 just past the wide picture, in the box
-  // test's view still; one from 1.5625 to 1.625 in none.
-  CHECK(GeometryEngine::kWideBoxTimes * 3 > 4 * GeometryEngine::kWideBoxOver);
-  const auto box = [](bool wide, std::uint32_t x, std::uint32_t across) {
+  // picture (set_wide) at 16:9 from -4/3 to 4/3, and its box test's a
+  // little more (an eighth), from -3/2 to 3/2. A box from 1.0625 to 1.125
+  // across is in the wide view only; one from 1.375 to 1.4375 just past the
+  // wide picture, in the box test's view still; one from 1.5625 to 1.625 in
+  // none.
+  using bd::nds::kNotWide;
+  using bd::nds::kWide16x10;
+  using bd::nds::kWide16x9;
+  CHECK(kWide16x9.box_times() == 3 && kWide16x9.box_over() == 2);
+  CHECK(kWide16x9.view_times() == 4 && kWide16x9.view_over() == 3);
+  const auto box = [](bd::nds::WideAspect aspect, std::uint32_t x, std::uint32_t across) {
     Fixture f;
-    f.g.set_wide(wide);
+    f.g.set_wide(aspect);
     f.send(GeometryEngine::kBoxTest, {x | 0xF800u << 16, 0xF800u | across << 16, 0x1000u | 0x1000u << 16});
     return (f.g.status() & GeometryEngine::kBoxInView) != 0;
   };
-  CHECK(!box(false, 0x1100, 0x100));
-  CHECK(box(true, 0x1100, 0x100));
-  CHECK(!box(false, 0x1600, 0x100));
-  CHECK(box(true, 0x1600, 0x100));
-  CHECK(!box(true, 0x1900, 0x100));
+  CHECK(!box(kNotWide, 0x1100, 0x100));
+  CHECK(box(kWide16x9, 0x1100, 0x100));
+  CHECK(!box(kNotWide, 0x1600, 0x100));
+  CHECK(box(kWide16x9, 0x1600, 0x100));
+  CHECK(!box(kWide16x9, 0x1900, 0x100));
   // On the left as on the right.
-  CHECK(box(true, 0xEE00, 0x100));
-  CHECK(!box(false, 0xEE00, 0x100));
-  CHECK(box(true, 0xE900, 0x100));
-  CHECK(!box(true, 0xE600, 0x100));
+  CHECK(box(kWide16x9, 0xEE00, 0x100));
+  CHECK(!box(kNotWide, 0xEE00, 0x100));
+  CHECK(box(kWide16x9, 0xE900, 0x100));
+  CHECK(!box(kWide16x9, 0xE600, 0x100));
+  // At 16:10 the picture is from -6/5 to 6/5, the box test's view from
+  // -27/20 to 27/20: a box from 1.0625 to 1.125 is in it, one from 1.25 to
+  // 1.3125 (past the picture) too, one from 1.375 to 1.4375 not (it is at
+  // 16:9). No wider than needed past the view.
+  CHECK(kWide16x10.view_times() == 6 && kWide16x10.view_over() == 5);
+  CHECK(kWide16x10.box_times() == 27 && kWide16x10.box_over() == 20);
+  CHECK(box(kWide16x10, 0x1100, 0x100));
+  CHECK(box(kWide16x10, 0x1400, 0x100));
+  CHECK(!box(kWide16x10, 0x1600, 0x100));
+  CHECK(box(kWide16x10, 0xEE00, 0x100));
+  CHECK(box(kWide16x10, 0xEB00, 0x100));
+  CHECK(!box(kWide16x10, 0xE900, 0x100));
 }
 
 namespace {
@@ -592,7 +609,7 @@ Matrix view_planes() {
 }
 
 // The four distances POSTEST gives for the point (x, 0, -1), x in 1/4096.
-std::array<std::int32_t, 4> plane_distances(const Matrix& planes, bool wide, std::int32_t x) {
+std::array<std::int32_t, 4> plane_distances(const Matrix& planes, bd::nds::WideAspect wide, std::int32_t x) {
   Fixture f;
   bd::nds::Arm9Io io;
   f.g.attach(io);
@@ -610,10 +627,10 @@ std::array<std::int32_t, 4> plane_distances(const Matrix& planes, bool wide, std
 }  // namespace
 
 TEST(geometry_view_planes_are_found_and_widened) {
-  const std::optional<Matrix> wide = GeometryEngine::widened_view_planes(view_planes());
+  const std::optional<Matrix> wide = GeometryEngine::widened_view_planes(view_planes(), bd::nds::kWide16x9);
   CHECK(wide.has_value());
   if (!wide) return;
-  // The sides at x = ±3/2 z (kWideBoxTimes / kWideBoxOver), each as long as
+  // The sides at x = ±3/2 z (16:9's box_times() / box_over()), each as long as
   // before (4096·√2): (∓4096, 0, -6144) times 0.7845.
   CHECK((*wide)[0 * 4 + 0] == 3213 && (*wide)[2 * 4 + 0] == -4820 && (*wide)[1 * 4 + 0] == 0);
   CHECK((*wide)[0 * 4 + 1] == -3213 && (*wide)[2 * 4 + 1] == -4820 && (*wide)[3 * 4 + 1] == 0);
@@ -624,26 +641,63 @@ TEST(geometry_view_planes_are_found_and_widened) {
   // Not view planes: a projection, the identity, or planes not 4 by 3.
   Matrix projection{};
   projection[0] = 11515, projection[5] = 15352, projection[10] = -4102, projection[11] = -4096, projection[14] = -821;
-  CHECK(!GeometryEngine::widened_view_planes(projection));
-  CHECK(!GeometryEngine::widened_view_planes(GeometryEngine::kIdentity));
-  CHECK(!GeometryEngine::widened_view_planes(Matrix{}));
+  CHECK(!GeometryEngine::widened_view_planes(projection, bd::nds::kWide16x9));
+  CHECK(!GeometryEngine::widened_view_planes(GeometryEngine::kIdentity, bd::nds::kWide16x9));
+  CHECK(!GeometryEngine::widened_view_planes(Matrix{}, bd::nds::kWide16x9));
   Matrix square = view_planes();
   square[2 * 4 + 2] = square[2 * 4 + 3] = -4096;
-  CHECK(!GeometryEngine::widened_view_planes(square));
+  CHECK(!GeometryEngine::widened_view_planes(square, bd::nds::kWide16x9));
+
+  // At 16:10 the sides at x = ±27/20 z: (∓4096, 0, -5530) times 0.8418, as
+  // long as before; and without widescreen, nothing.
+  const std::optional<Matrix> narrower = GeometryEngine::widened_view_planes(view_planes(), bd::nds::kWide16x10);
+  CHECK(narrower.has_value());
+  if (narrower) {
+    CHECK((*narrower)[0 * 4 + 0] == 3448 && (*narrower)[2 * 4 + 0] == -4655);
+    CHECK((*narrower)[0 * 4 + 1] == -3448 && (*narrower)[2 * 4 + 1] == -4655);
+  }
+  CHECK(!GeometryEngine::widened_view_planes(view_planes(), bd::nds::kNotWide));
 }
 
 TEST(geometry_position_test_in_a_wide_frame_measures_from_the_wide_view) {
   // The point (1.2, 0, -1) is right of the DS's view and in the wide one.
   constexpr std::int32_t kInWideOnly = 4915, kPastWide = 6554;
   // Native: the distances through the matrix as it is, as on the DS.
-  const auto native = plane_distances(view_planes(), false, kInWideOnly);
+  const auto native = plane_distances(view_planes(), bd::nds::kNotWide, kInWideOnly);
   CHECK(native[0] == 4915 + 4096 && native[1] == -4915 + 4096 && native[2] == 3072 && native[3] == 3072);
-  // Wide: the right plane moved out; the point is in front of it.
-  const auto wide = plane_distances(view_planes(), true, kInWideOnly);
-  CHECK(wide[1] > 0 && wide[0] > 0 && wide[2] == native[2] && wide[3] == native[3]);
-  CHECK(plane_distances(view_planes(), true, kPastWide)[1] < 0);
+  // Wide: the right plane moved out; the point is in front of it, at 16:9
+  // and at 16:10 (its planes at 1.35).
+  for (const bd::nds::WideAspect aspect : {bd::nds::kWide16x9, bd::nds::kWide16x10}) {
+    const auto wide = plane_distances(view_planes(), aspect, kInWideOnly);
+    CHECK(wide[1] > 0 && wide[0] > 0 && wide[2] == native[2] && wide[3] == native[3]);
+    CHECK(plane_distances(view_planes(), aspect, kPastWide)[1] < 0);
+  }
+  // 1.4 is in 16:9's view, past 16:10's.
+  constexpr std::int32_t kIn16x9Only = 5734;
+  CHECK(plane_distances(view_planes(), bd::nds::kWide16x9, kIn16x9Only)[1] > 0);
+  CHECK(plane_distances(view_planes(), bd::nds::kWide16x10, kIn16x9Only)[1] < 0);
+  // One engine, the aspect changed between two tests with the same matrix:
+  // the planes are widened anew for the new aspect.
+  {
+    Fixture f;
+    bd::nds::Arm9Io io;
+    f.g.attach(io);
+    f.mode(0);
+    const auto right_distance = [&](bd::nds::WideAspect aspect) {
+      f.g.set_wide(aspect);
+      for (std::int32_t v : view_planes())
+        f.g.write_command(GeometryEngine::kMatrixLoad4x4, static_cast<std::uint32_t>(v));
+      f.send(GeometryEngine::kPositionTest,
+             {static_cast<std::uint32_t>(kIn16x9Only) & 0xFFFF, static_cast<std::uint32_t>(-kOne) & 0xFFFF});
+      return static_cast<std::int32_t>(io.read(GeometryEngine::kPositionResult + 4, 4));
+    };
+    CHECK(right_distance(bd::nds::kWide16x9) > 0);
+    CHECK(right_distance(bd::nds::kWide16x10) < 0);
+    CHECK(right_distance(bd::nds::kWide16x9) > 0);
+  }
   // Any other projection: the same in a wide frame as without.
   Matrix projection = GeometryEngine::kIdentity;
   projection[0] = 11515, projection[5] = 15352, projection[11] = -4096;
-  CHECK(plane_distances(projection, true, kInWideOnly) == plane_distances(projection, false, kInWideOnly));
+  CHECK(plane_distances(projection, bd::nds::kWide16x9, kInWideOnly) ==
+        plane_distances(projection, bd::nds::kNotWide, kInWideOnly));
 }

@@ -448,7 +448,7 @@ void Hardware3D::release_targets() {
 bool Hardware3D::make_targets(int scale) {
   ++frame_log::state().counts.targets_made;
   release_targets();
-  const int width = picture_width(scale, wide_), height = kScreenHeight * scale;
+  const int width = picture_width(scale, aspect_), height = kScreenHeight * scale;
   const SDL_GPUTextureUsageFlags colour = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
   bool made = true;
   const auto make = [&](SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int lines = kScreenHeight,
@@ -502,7 +502,7 @@ bool Hardware3D::make_targets(int scale) {
   scale_ = scale;
   width_ = width;
   log::writef(log::Level::Info, "3d", "3D scenes drawn at %d times the DS's resolution (%d by %d%s)", scale, width,
-              height, wide_ ? ", wide" : "");
+              height, wide_ ? (", wide " + std::string(aspect_.name())).c_str() : "");
   return true;
 }
 
@@ -1385,7 +1385,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
           shown = {std::min(shown[0], x), std::min(shown[1], y), std::max(shown[2], x + 1), std::max(shown[3], y + 1)};
         }
     }
-    const std::array<std::uint32_t, 4> needed = outline_area(scene, shown, scale_, wide_);
+    const std::array<std::uint32_t, 4> needed = outline_area(scene, shown, scale_, aspect_);
     const auto holds = [](const std::array<std::uint32_t, 4>& a, const std::array<std::uint32_t, 4>& b) {
       return b[2] == 0 || (a[2] != 0 && a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]);
     };
@@ -1515,9 +1515,11 @@ std::array<std::uint32_t, 4> Hardware3D::opaque_bounds(const nds::HardwareScene&
 }
 
 std::array<std::uint32_t, 4> Hardware3D::outline_area(const nds::HardwareScene& scene,
-                                                      const std::array<std::uint32_t, 4>& shown, int scale, bool wide) {
+                                                      const std::array<std::uint32_t, 4>& shown, int scale,
+                                                      nds::WideAspect aspect) {
   if (shown[0] >= shown[2] || shown[1] >= shown[3]) return {0, 0, 0, 0};
-  const auto width = static_cast<std::uint32_t>(picture_width(scale, wide)),
+  const bool wide = aspect.wide();
+  const auto width = static_cast<std::uint32_t>(picture_width(scale, aspect)),
              height = static_cast<std::uint32_t>(kScreenHeight * scale);
   const std::array<std::uint32_t, 4> opaque =
       opaque_bounds(scene, width, height, static_cast<float>(kScreenWidth * scale) / static_cast<float>(width));

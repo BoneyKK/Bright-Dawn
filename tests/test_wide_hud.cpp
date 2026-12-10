@@ -10,6 +10,7 @@
 
 #include "gfx/screen_layout.h"
 #include "nds/geometry_engine.h"
+#include "nds/wide_aspect.h"
 #include "nds/wide_hud.h"
 #include "test.h"
 
@@ -98,34 +99,38 @@ bool same_frames(const Frame& a, const Frame& b) {
 
 // The help bar is made longer: its left end goes to the wide screen's left
 // edge, its right end and the B button to the right side, and its middle
-// goes on between with its texture at the same rate (not stretched).
+// goes on between with its texture at the same rate (not stretched). At
+// 16:9 and at 16:10.
 TEST(wide_hud_extends_a_bar_with_its_ends_at_the_new_ends) {
-  const Frame in = help_bar();
-  WideHud hud;
-  hud.set_shift(kShift);
-  Frame out;
-  hud.apply_3d(in, out);
-  REQUIRE(out.polygons.size() == 4);
-  CHECK(left_of(out, 0) == -kShift && right_of(out, 0) == 8 - kShift);
-  CHECK(s_at(out, 0, false) == 0 && s_at(out, 0, true) == 128);
-  CHECK(left_of(out, 1) == 8 - kShift && right_of(out, 1) == 224 + kShift);
-  const double rate_in = 128.0 / 216.0;
-  const double rate_out = (s_at(out, 1, true) - s_at(out, 1, false)) / (right_of(out, 1) - left_of(out, 1));
-  CHECK(std::abs(rate_out - rate_in) < 0.01);
-  CHECK(left_of(out, 2) == 224 + kShift && right_of(out, 2) == 232 + kShift);
-  CHECK(s_at(out, 2, false) == 256 && s_at(out, 2, true) == 384);
-  CHECK(left_of(out, 3) == 232 + kShift && right_of(out, 3) == 256 + kShift);
-  // The help text with it: the area left of the right end to the left, the
-  // rest to the right.
-  WideHud::Screen2D screen;
-  screen.text_layer = 1;
-  const HudPlan& plan = hud.plan_2d(screen);
-  CHECK(plan.source_x(1, 180, 10 - kShift) == 10);
-  CHECK(plan.source_x(1, 180, 230 + kShift) == 230);
-  CHECK(plan.source_x(1, 180, 10) == 10 + kShift);
-  CHECK(plan.source_x(1, 100, 10) == 10);
-  // A touch on the B button goes to it.
-  CHECK(plan.touch_x(240 + kShift, 180) == 240);
+  // At 16:9 a side is 43 DS pixels at 1x, at 16:10 26.
+  for (const int shift : {bd::nds::kWide16x9.side_columns(1), bd::nds::kWide16x10.side_columns(1)}) {
+    const Frame in = help_bar();
+    WideHud hud;
+    hud.set_shift(shift);
+    Frame out;
+    hud.apply_3d(in, out);
+    REQUIRE(out.polygons.size() == 4);
+    CHECK(left_of(out, 0) == -shift && right_of(out, 0) == 8 - shift);
+    CHECK(s_at(out, 0, false) == 0 && s_at(out, 0, true) == 128);
+    CHECK(left_of(out, 1) == 8 - shift && right_of(out, 1) == 224 + shift);
+    const double rate_in = 128.0 / 216.0;
+    const double rate_out = (s_at(out, 1, true) - s_at(out, 1, false)) / (right_of(out, 1) - left_of(out, 1));
+    CHECK(std::abs(rate_out - rate_in) < 0.01);
+    CHECK(left_of(out, 2) == 224 + shift && right_of(out, 2) == 232 + shift);
+    CHECK(s_at(out, 2, false) == 256 && s_at(out, 2, true) == 384);
+    CHECK(left_of(out, 3) == 232 + shift && right_of(out, 3) == 256 + shift);
+    // The help text with it: the area left of the right end to the left, the
+    // rest to the right.
+    WideHud::Screen2D screen;
+    screen.text_layer = 1;
+    const HudPlan& plan = hud.plan_2d(screen);
+    CHECK(plan.source_x(1, 180, 10 - shift) == 10);
+    CHECK(plan.source_x(1, 180, 230 + shift) == 230);
+    CHECK(plan.source_x(1, 180, 10) == 10 + shift);
+    CHECK(plan.source_x(1, 100, 10) == 10);
+    // A touch on the B button goes to it.
+    CHECK(plan.touch_x(240 + shift, 180) == 240);
+  }
 }
 
 // A box that cannot be matched (another polygon partly over its place, as
@@ -184,31 +189,76 @@ TEST(wide_hud_centred_draws_as_without_it) {
 // from; in the DS's columns, as without the HUD; at a side, nothing.
 TEST(wide_hud_touch_on_a_moved_icon_maps_back) {
   using namespace bd::gfx;
-  LayoutOptions options;
-  options.arrangement = Arrangement::BottomOnly;
-  options.wide_screen = 1;
-  const ScreenLayout layout = lay_out(1366, 768, options);
-  REQUIRE(layout.bottom_wide);
-  const Rect r = layout.bottom;
-  // Window x of DS column `x` (from the DS screen's left edge).
-  const auto window_x = [&](double x) { return r.x + (x + (kWideWidth - kScreenWidth) / 2) * r.w / kWideWidth; };
-  const auto window_y = [&](double y) { return r.y + y * r.h / kScreenHeight; };
-  // The map icon moved from (0, 160) to (-43, 160).
-  const std::vector<TouchMove> moves = {{-kShift, 160, 32 - kShift, 192, -kShift}};
-  const auto on_icon = touch_point(layout, window_x(-kShift + 5.5), window_y(170.5), moves);
-  REQUIRE(on_icon.has_value());
-  CHECK(on_icon->x == 5 && on_icon->y == 170);
-  for (double x : {0.5, 100.5, 255.5}) {
-    const auto with = touch_point(layout, window_x(x), window_y(50.5), moves);
-    const auto without = touch_point(layout, window_x(x), window_y(50.5));
-    REQUIRE(with.has_value() && without.has_value());
-    CHECK(with->x == without->x && with->y == without->y);
+  for (const bd::nds::WideAspect aspect : {bd::nds::kWide16x9, bd::nds::kWide16x10}) {
+    LayoutOptions options;
+    options.arrangement = Arrangement::BottomOnly;
+    options.wide_screen = 1;
+    options.wide_width = aspect.ds_width();
+    const Point size = window_size(4, options);
+    const ScreenLayout layout = lay_out(size.x, size.y, options);
+    REQUIRE(layout.bottom_wide && layout.scale == 4);
+    const Rect r = layout.bottom;
+    const double wide = aspect.ds_width();
+    const int shift = aspect.side_columns(4);
+    // Window x of DS column `x` (from the DS screen's left edge).
+    const auto window_x = [&](double x) { return r.x + (x + (wide - kScreenWidth) / 2) * r.w / wide; };
+    const auto window_y = [&](double y) { return r.y + y * r.h / kScreenHeight; };
+    // The map icon moved from (0, 160) to (-shift, 160).
+    const std::vector<TouchMove> moves = {{-shift, 160, 32 - shift, 192, -shift}};
+    const auto on_icon = touch_point(layout, window_x(-shift + 5.5), window_y(170.5), moves);
+    REQUIRE(on_icon.has_value());
+    CHECK(on_icon->x == 5 && on_icon->y == 170);
+    for (double x : {0.5, 100.5, 255.5}) {
+      const auto with = touch_point(layout, window_x(x), window_y(50.5), moves);
+      const auto without = touch_point(layout, window_x(x), window_y(50.5));
+      REQUIRE(with.has_value() && without.has_value());
+      CHECK(with->x == without->x && with->y == without->y);
+    }
+    CHECK(!touch_point(layout, window_x(-20.5), window_y(50.5), moves).has_value());
+    // From a script, in DS pixels.
+    const auto scripted = wide_touch(-shift + 5.5, 170.5, moves);
+    REQUIRE(scripted.has_value());
+    CHECK(scripted->x == 5);
   }
-  CHECK(!touch_point(layout, window_x(-20.5), window_y(50.5), moves).has_value());
-  // From a script, in DS pixels.
-  const auto scripted = wide_touch(-kShift + 5.5, 170.5, moves);
-  REQUIRE(scripted.has_value());
-  CHECK(scripted->x == 5);
+}
+
+// Every widened size comes from the aspect: the picture's width (an even
+// number, the exact width rounded up, the DS's columns in the middle), a
+// side in DS pixels, the screen's width, and the views of the box test and
+// the cut (an eighth past the picture's).
+TEST(wide_aspect_sizes_come_from_one_value) {
+  using bd::nds::kNotWide;
+  using bd::nds::kWide16x10;
+  using bd::nds::kWide16x9;
+  CHECK(!kNotWide.wide() && kWide16x9.wide() && kWide16x10.wide());
+  // 16:9, as it was: 342 at 1x, 1366 at 4x.
+  const int widths_16x9[] = {342, 684, 1024, 1366, 1708, 2048, 2390, 2732};
+  // 16:10: 192 * 16 / 10 = 307.2 at 1x, rounded up to 308; 1230 at 4x.
+  const int widths_16x10[] = {308, 616, 922, 1230, 1536, 1844, 2152, 2458};
+  for (int scale = 1; scale <= 8; ++scale) {
+    CHECK(kNotWide.picture_width(scale) == 256 * scale);
+    CHECK(kWide16x9.picture_width(scale) == widths_16x9[scale - 1]);
+    CHECK(kWide16x10.picture_width(scale) == widths_16x10[scale - 1]);
+    for (const bd::nds::WideAspect a : {kWide16x9, kWide16x10}) {
+      const int w = a.picture_width(scale);
+      const double exact = 192.0 * scale * a.across / a.down;
+      CHECK(w % 2 == 0 && w >= exact && w < exact + 2);
+      CHECK((w - 256 * scale) % 2 == 0);
+    }
+  }
+  CHECK(kWide16x9.side_columns(1) == 43 && kWide16x9.side_columns(2) == 43 && kWide16x9.side_columns(3) == 42 &&
+        kWide16x9.side_columns(4) == 42);
+  CHECK(kWide16x10.side_columns(1) == 26 && kWide16x10.side_columns(2) == 26 &&
+        kWide16x10.side_columns(3) == 25 && kWide16x10.side_columns(4) == 25);
+  CHECK(kNotWide.side_columns(1) == 0);
+  CHECK(std::abs(kWide16x9.ds_width() - 1024.0 / 3) < 1e-9 && std::abs(kWide16x10.ds_width() - 307.2) < 1e-9);
+  // The box test's view: 9/8 of the picture's.
+  CHECK(kWide16x9.box_times() * 8 * kWide16x9.view_over() == kWide16x9.box_over() * 9 * kWide16x9.view_times());
+  CHECK(kWide16x10.box_times() * 8 * kWide16x10.view_over() == kWide16x10.box_over() * 9 * kWide16x10.view_times());
+  // Named as the settings write it.
+  CHECK(kNotWide.name() == "off" && kWide16x9.name() == "16:9" && kWide16x10.name() == "16:10");
+  CHECK(bd::nds::wide_aspect_named("16:10") == kWide16x10 && bd::nds::wide_aspect_named("16:9") == kWide16x9 &&
+        bd::nds::wide_aspect_named("off") == kNotWide && bd::nds::wide_aspect_named("on") == kNotWide);
 }
 
 namespace {

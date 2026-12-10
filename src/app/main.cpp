@@ -116,8 +116,9 @@ constexpr const char* kUsage =
     "  --edge-marking MODE   outlines the game draws around 3D models: original (as\n"
     "                        wide as a DS pixel; the default), pixel (one pixel of\n"
     "                        the 3D resolution) or off\n"
-    "  --widescreen          the 3D scene on the main screen a third wider (16:9),\n"
-    "                        with the graphics hardware\n"
+    "  --widescreen [ASPECT] the 3D scene on the main screen wider, with the graphics\n"
+    "                        hardware: 16:9 (a third wider; the default) or 16:10\n"
+    "                        (a fifth wider, as the Steam Deck's screen); off for none\n"
     "  --frame-rate RATE     the bottom screen's 3D drawn at 60, 90 or 120 pictures a\n"
     "                        second, blended between the game's (with the graphics\n"
     "                        hardware), or original (the default)\n"
@@ -882,7 +883,14 @@ int main(int argc, char** argv) {
     } else if (arg == "--frame-rate" && has_value) {
       cl.overrides.emplace_back(ui::key::kFrameRate, argv[++i]);
     } else if (arg == "--widescreen") {
-      cl.overrides.emplace_back(ui::key::kWidescreen, "on");
+      // An aspect after it is taken (it is never a ROM's path); else 16:9.
+      const std::string next = has_value ? argv[i + 1] : "";
+      if (next == "16:9" || next == "16:10" || next == "off") {
+        cl.overrides.emplace_back(ui::key::kWidescreen, next);
+        ++i;
+      } else {
+        cl.overrides.emplace_back(ui::key::kWidescreen, "16:9");
+      }
     } else if (arg == "--textures" && has_value) {
       cl.overrides.emplace_back(ui::key::kTextures, argv[++i]);
     } else if (arg == "--sound-quality" && has_value) {

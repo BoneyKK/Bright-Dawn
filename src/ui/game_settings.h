@@ -13,6 +13,7 @@
 #include "input/bindings.h"
 #include "nds/hardware_scene.h"
 #include "nds/user_settings.h"
+#include "nds/wide_aspect.h"
 #include "platform/settings.h"
 
 namespace bd::ui {
@@ -136,6 +137,9 @@ int resolution_3d(const platform::Settings& settings, int shown_height);
 // The outlines the game asks for (edge marking): off, one DS pixel wide at
 // any resolution, or one pixel of the resolution drawn at.
 nds::EdgeMarking edge_marking(const platform::Settings& settings);
+// Widescreen's aspect (Off, 16:9 or 16:10): nds::kNotWide for Off. With
+// the graphics hardware only (the caller checks).
+nds::WideAspect widescreen(const platform::Settings& settings);
 // The pictures a second the bottom screen's 3D is drawn at (60 to
 // kMostFrameRate), or 0 for Original: as the game draws it.
 inline constexpr int kMostFrameRate = 120;

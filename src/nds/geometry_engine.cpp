@@ -102,8 +102,9 @@ bool out_of_view(const Vertex* v, std::size_t size) {
 }
 
 // A polygon without perspective, cut to the view, that reaches both sides of
-// the screen (x = -w and w): the corners on them moved on to the sides of a
-// picture a third wider (x = -4/3 w and 4/3 w), with their depth, colours
+// the screen (x = -w and w): the corners on them moved on to the sides of the
+// wide picture (x = -P w and P w, P = times / over: 4/3 at 16:9, 6/5 at
+// 16:10; nds::WideAspect::view_times), with their depth, colours
 // and texture coordinates carried on as they change across the polygon (a
 // texture goes on, not stretched). A texture that does not repeat and has
 // detail across (half a texel a pixel or more) goes on only as far as it
@@ -111,7 +112,7 @@ bool out_of_view(const Vertex* v, std::size_t size) {
 // as large as the screen, as the story's parchment, stays as on the DS;
 // its edge pixels are not drawn out). One stretched further across (a
 // band's shading) goes on, as its edge's texels are the band's.
-void widen_across(Vertex* v, std::size_t size, u32 texture) {
+void widen_across(Vertex* v, std::size_t size, u32 texture, i64 times, i64 over) {
   const auto on_side = [&](const Vertex& p, int side) {
     const i64 tolerance = std::max<i64>(std::abs(static_cast<i64>(p.w)) / 512, 1);
     return std::abs(static_cast<i64>(p.x) - side * static_cast<i64>(p.w)) <= tolerance;
@@ -146,7 +147,7 @@ void widen_across(Vertex* v, std::size_t size, u32 texture) {
     Vertex& p = v[i];
     const int side = on_side(p, -1) ? -1 : on_side(p, 1) ? 1 : 0;
     if (side == 0) continue;
-    i32 to = static_cast<i32>(side * 4 * static_cast<i64>(p.w) / 3);
+    i32 to = static_cast<i32>(side * times * static_cast<i64>(p.w) / over);
     double dx = static_cast<double>(to) - p.x;
     if (((texture >> 26) & 7) != 0) {
       // The texture's size in sixteenths of a texel, across (s) and down
@@ -188,10 +189,9 @@ void widen_across(Vertex* v, std::size_t size, u32 texture) {
 // Cuts a polygon down to the view volume (each of x, y, z between -w and w),
 // one side after the other. `v` holds `size` corners and has room for ten:
 // each side can add one. Returns whether anything was cut off; `size` is
-// zero when nothing is left. `wide`: x between -4/3 w and 4/3 w, for a
-// picture a third wider than the DS's (GeometryEngine::set_wide); or, with
-// `times` and `over`, between -times/over w and times/over w.
-bool cut_to_view(Vertex* v, std::size_t& size, bool wide = false, i64 times = 4, i64 over = 3) {
+// zero when nothing is left. `wide`: x between -times/over w and
+// times/over w, for a wide picture (GeometryEngine::set_wide).
+bool cut_to_view(Vertex* v, std::size_t& size, bool wide = false, i64 times = 1, i64 over = 1) {
   bool cut = false;
   Vertex next[10];
   for (int side = 0; side < 6 && size != 0; ++side) {
@@ -338,7 +338,8 @@ Matrix GeometryEngine::clip_matrix() const { return times(position_, projection_
 
 Matrix GeometryEngine::product(const Matrix& a, const Matrix& b) { return times(a, b); }
 
-std::optional<Matrix> GeometryEngine::widened_view_planes(const Matrix& projection) {
+std::optional<Matrix> GeometryEngine::widened_view_planes(const Matrix& projection, WideAspect aspect) {
+  if (!aspect.wide()) return std::nullopt;
   using Vec = std::array<double, 4>;
   const auto column = [&](int c) {
     return Vec{double(projection[c]), double(projection[4 + c]), double(projection[8 + c]), double(projection[12 + c])};
@@ -366,7 +367,7 @@ std::optional<Matrix> GeometryEngine::widened_view_planes(const Matrix& projecti
   const double width = f / a, height = f2 / u;
   if (std::abs(width * 3 - height * 4) > kPlaneSlack * height * 4) return std::nullopt;
   // The sides moved out, each plane as long as it was.
-  const double times = double(kWideBoxTimes) / double(kWideBoxOver);
+  const double times = double(aspect.box_times()) / double(aspect.box_over());
   Matrix out = projection;
   for (int c = 0; c < 2; ++c) {
     const double sign = c == 0 ? -1 : 1;
@@ -644,7 +645,7 @@ void GeometryEngine::box_test(const std::uint32_t* p) {
     // field's models) shows them at the sides too, and one only just past
     // the sides (its box larger than what it draws, or moving in) does not
     // appear late at the edge.
-    cut_to_view(corner, size, wide_, kWideBoxTimes, kWideBoxOver);
+    cut_to_view(corner, size, wide_, aspect_.box_times(), aspect_.box_over());
     if (size != 0) {
       flags_ |= kBoxInView;
       break;
@@ -826,7 +827,7 @@ void GeometryEngine::execute(unsigned command, const std::uint32_t* p) {
       // wide picture's sides in view, as with the box test.
       if (wide_ && (!planes_known_ || planes_projection_ != projection_)) {
         planes_projection_ = projection_;
-        planes_widened_ = widened_view_planes(projection_);
+        planes_widened_ = widened_view_planes(projection_, aspect_);
         planes_known_ = true;
       }
       through(r, wide_ && planes_widened_ ? times(position_, *planes_widened_) : clip());
@@ -1248,11 +1249,12 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // HUD, a menu): as on the DS, as such polygons are placed on its screen;
   // but one across the whole screen (a box behind a message) goes on to
   // the wider picture's sides.
-  // With perspective it is cut a little past the wide picture's 4/3 (at the
-  // box test's 3/2): a picture is a whole number of pixels, up to two
-  // thirds of one wider than 4/3 (1366 at 4x for 1365 1/3), and a side cut
-  // at 4/3 lands in sixteenths of a DS pixel rounded down, which at 4x is
-  // the last column's middle, so that column was left empty.
+  // With perspective it is cut a little past the wide picture's edge (at
+  // the box test's view, 3/2 at 16:9 for the picture's 4/3): a picture is a
+  // whole number of pixels, up to two of them wider than the exact width
+  // (1366 at 4x for 1365 1/3 at 16:9, 1230 for 1228.8 at 16:10), and a side
+  // cut at the exact edge lands in sixteenths of a DS pixel rounded down,
+  // which at 4x is the last column's middle, so that column was left empty.
   // A flat polygon without a texture is a shape drawn over the scene (the
   // rays of light at a battle's start), not a part of a HUD or menu, which
   // are textured: it too goes as far as the wide picture shows, so the
@@ -1262,14 +1264,15 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // sight (a menu's dark box past the screen's left edge): not shown.
   if (shape && out_of_view(corners, count)) return;
   const bool cut = polygon.flat && !shape ? cut_to_view(corner, size, false)
-                                          : cut_to_view(corner, size, true, kWideBoxTimes, kWideBoxOver);
+                                          : cut_to_view(corner, size, true, aspect_.box_times(), aspect_.box_over());
   // A see-through textured layer across the screen (a glow or sparkle over
   // a picture, as in the story) stays as on the DS: past its sides there is
   // nothing for it to be seen over, and alone on the dark sides it shows
   // as blotches.
   const unsigned alpha = (polygon.attributes >> 16) & 31;
   const bool see_through_texture = !shape && alpha != 0 && alpha != 31;
-  if (polygon.flat && size >= 3 && !see_through_texture) widen_across(corner, size, polygon.texture);
+  if (polygon.flat && size >= 3 && !see_through_texture)
+    widen_across(corner, size, polygon.texture, aspect_.view_times(), aspect_.view_over());
   // For the widescreen HUD: a flat polygon the DS's view cuts, as far as the
   // wide picture goes too, unless that is the same.
   Vertex beyond[10];
@@ -1277,7 +1280,7 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   if (wide_hud_ && polygon.flat && !shape && cut) {
     std::copy(corners, corners + count, beyond);
     beyond_size = count;
-    cut_to_view(beyond, beyond_size, true);
+    cut_to_view(beyond, beyond_size, true, aspect_.view_times(), aspect_.view_over());
     if (beyond_size == size && std::equal(beyond, beyond + size, corner)) beyond_size = 0;
   }
   const auto add = [&](const Vertex* v, std::size_t n, bool is_beyond, bool has_beyond) {

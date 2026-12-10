@@ -95,6 +95,8 @@ std::optional<std::string> Settings::normalised(const SettingDef& def, std::stri
       const std::string v = lower(value);
       for (const SettingChoice& c : def.choices)
         if (c.value == v) return c.value;
+      for (const SettingChoice& a : def.aliases)
+        if (a.value == v) return a.label;
       return std::nullopt;
     }
     case SettingKind::Text:

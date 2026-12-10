@@ -34,8 +34,9 @@
 // can have one put in too.
 //
 // Widescreen (set_wide): the scene, from the geometry engine's wide frame
-// (nds::HardwareScene::wide), is drawn a third wider than the DS's screen
-// (picture_width()), the DS's 256 columns in the middle; a screen is that
+// (nds::HardwareScene::wide), is drawn wider than the DS's screen, as the
+// aspect (nds::WideAspect, 16:9 or 16:10) makes it (picture_width()), the
+// DS's 256 columns in the middle; a screen is that
 // wide too, its 2D picture in the middle. At its sides: where the processor
 // draws the 2D, its side columns (Picture::sides) over the scene; else the
 // scene alone (with fog, outlines, the 3D's effect at the line's end and the
@@ -60,6 +61,7 @@
 
 #include "nds/frame_2d.h"
 #include "nds/hardware_scene.h"
+#include "nds/wide_aspect.h"
 
 namespace bd::app {
 
@@ -80,14 +82,17 @@ class Hardware3D {
   bool open(SDL_Renderer* renderer, std::string& error);
   bool is_open() const { return device_ != nullptr; }
 
-  // Widescreen (see above). Changing it lets go of the pictures made and
-  // the captures kept.
-  void set_wide(bool on) {
-    if (on == wide_) return;
-    wide_ = on;
+  // Widescreen (see above), at `aspect` (nds::kNotWide: off). Changing it
+  // lets go of the pictures made and the captures kept.
+  void set_wide(nds::WideAspect aspect) {
+    if (!aspect.wide()) aspect = nds::kNotWide;
+    if (aspect == aspect_) return;
+    aspect_ = aspect;
+    wide_ = aspect.wide();
     if (device_ != nullptr) release_targets();
   }
   bool wide() const { return wide_; }
+  nds::WideAspect aspect() const { return aspect_; }
 
   // At most `most` of its passes handed to the GPU and not yet done; 0 for
   // no limit (the default). With more, a pass waits for the oldest. The
@@ -96,17 +101,13 @@ class Hardware3D {
   // limit, the work waiting and what it holds grow without end.
   void set_most_in_flight(unsigned most);
   // How many pixels across the scene and the screens are at `scale`: 256
-  // times it, or (wide) an even number near a third more.
-  static int picture_width(int scale, bool wide) {
-    return wide ? 2 * ((1024 * scale + 3) / 6) : 256 * scale;
-  }
+  // times it, or (wide) the aspect's width, an even number
+  // (nds::WideAspect::picture_width: 342 at 1x at 16:9, 308 at 16:10).
+  static int picture_width(int scale, nds::WideAspect aspect) { return aspect.picture_width(scale); }
   // A wide picture's side at `scale`, in whole DS pixels (rounded down): how
-  // far the widescreen HUD moves an element (nds::WideHud): 43 at 1x and 2x,
-  // 42 at 3x and 4x.
-  static int side_shift(int scale) {
-    scale = scale < 1 ? 1 : scale;
-    return (picture_width(scale, true) - 256 * scale) / (2 * scale);
-  }
+  // far the widescreen HUD moves an element (nds::WideHud): at 16:9, 43 at
+  // 1x and 2x, 42 at 3x and 4x; at 16:10, 26 and 25.
+  static int side_shift(int scale, nds::WideAspect aspect) { return aspect.side_columns(scale); }
 
   // The capture numbered `number`, made as `recipe` says, `scale` times as
   // large: its first source is `source` (256 * 192 colours with marks) with
@@ -196,10 +197,10 @@ class Hardware3D {
   // Where outlines are looked for at `scale`, where the DS's pixels
   // `shown` (left, top, right and bottom, as above) show the scene: the
   // opaque polygons' bounds, within a DS pixel of those. In a wide picture
-  // (`wide`) the sides show the scene on the lines it is shown on.
+  // (`aspect`) the sides show the scene on the lines it is shown on.
   static std::array<std::uint32_t, 4> outline_area(const nds::HardwareScene& scene,
                                                    const std::array<std::uint32_t, 4>& shown, int scale,
-                                                   bool wide = false);
+                                                   nds::WideAspect aspect = nds::kNotWide);
 
  public:
   // The compose shader's uniforms, as std140 lays them out.
@@ -354,7 +355,8 @@ class Hardware3D {
   SDL_GPUBuffer* put_map_buffer_ = nullptr;  // and where the shader reads it.
   std::uint32_t put_map_size_ = 0;
 
-  bool wide_ = false;
+  nds::WideAspect aspect_ = nds::kNotWide;
+  bool wide_ = false;  // aspect_.wide()
   // At the scale in use, and how wide the pictures are (picture_width()).
   int scale_ = 0;
   int width_ = 0;

@@ -114,10 +114,15 @@ std::vector<SettingDef> game_setting_definitions() {
                         "draws them. With vsync, a screen that refreshes fewer times a second shows as many as it "
                         "refreshes. The 3D is shown about 25 ms later than with Original.",
                         {{"original", "Original"}, {"60", "60"}, {"90", "90"}, {"120", "120"}}, "original"));
-  defs.push_back(toggle(key::kWidescreen, "Graphics", "Widescreen (3D)",
-                        "With the graphics hardware, shows the 3D scene on the main screen a third wider (16:9). "
-                        "The 2D pictures stay 4:3, but for the HUD (Widescreen HUD).",
-                        false));
+  // Once a toggle: an older file's "on" is 16:9.
+  SettingDef wide = choice(key::kWidescreen, "Graphics", "Widescreen (3D)",
+                           "With the graphics hardware, shows the 3D scene on the main screen wider: 16:9 (a "
+                           "third wider) or 16:10 (a fifth wider, as the Steam Deck's screen). The 2D pictures "
+                           "stay 4:3, but for the HUD (Widescreen HUD).",
+                           {{"off", "Off"}, {"16:9", "16:9"}, {"16:10", "16:10"}}, "off");
+  wide.aliases = {{"on", "16:9"}, {"yes", "16:9"}, {"true", "16:9"}, {"1", "16:9"},
+                  {"no", "off"},  {"false", "off"}, {"0", "off"}};
+  defs.push_back(wide);
   SettingDef hud = choice(key::kWidescreenHud, "Graphics", "Widescreen HUD",
                           "In widescreen, draws the boxes, icons and bars of the menus and the field at the wide "
                           "screen's edges (Wide), or where the game puts them, in the middle (Centred).",
@@ -385,6 +390,7 @@ gfx::LayoutOptions layout_options(const platform::Settings& settings) {
   options.scaling = settings.choice(key::kScaling) == "fill" ? gfx::Scaling::Fit : gfx::Scaling::WholeNumbers;
   options.gap = static_cast<int>(settings.number(key::kGap));
   options.bottom_first = settings.toggle(key::kTouchScreenFirst);
+  options.wide_width = widescreen(settings).ds_width();
   return options;
 }
 
@@ -408,6 +414,10 @@ nds::EdgeMarking edge_marking(const platform::Settings& settings) {
   using Marking = nds::EdgeMarking;
   const std::string chosen = settings.choice(key::kEdgeMarking);
   return chosen == "off" ? Marking::Off : chosen == "pixel" ? Marking::OnePixel : Marking::OriginalThickness;
+}
+
+nds::WideAspect widescreen(const platform::Settings& settings) {
+  return nds::wide_aspect_named(settings.choice(key::kWidescreen));
 }
 
 int frame_rate(const platform::Settings& settings) {

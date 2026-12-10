@@ -11,6 +11,7 @@
 #include "gfx/screen_layout.h"
 #include "nds/hardware_scene.h"
 #include "nds/title_logo.h"
+#include "nds/wide_aspect.h"
 #include "test.h"
 
 namespace {
@@ -203,6 +204,7 @@ TEST(layout_makes_both_screens_wide_with_touches_in_the_middle) {
   // Both wide, stacked, at 3 times: 1024 by 1152, each 1024 by 576.
   LayoutOptions options;
   options.wide_screen = 2;
+  options.wide_width = bd::nds::kWide16x9.ds_width();
   CHECK(window_size(3, options).x == 1024 && window_size(3, options).y == 1152);
   const ScreenLayout stacked = lay_out(1024, 1152, options);
   CHECK(stacked.scale == 3 && stacked.top_wide && stacked.bottom_wide);
@@ -236,4 +238,17 @@ TEST(layout_makes_both_screens_wide_with_touches_in_the_middle) {
   const auto touch = touch_point(alone, 512, 288);
   CHECK(touch.has_value() && touch->x == 128 && touch->y == 96);
   CHECK(!touch_point(alone, 100, 288).has_value());
+  // 16:10: both 307.2 DS pixels across, stacked at 4 times: 1228.8 in a
+  // window of 1229, the DS's 1024 pixels in the middle of each.
+  options.arrangement = Arrangement::Stacked;
+  options.wide_width = bd::nds::kWide16x10.ds_width();
+  CHECK(window_size(4, options).x == 1229 && window_size(4, options).y == 1536);
+  const ScreenLayout narrower = lay_out(1229, 1536, options);
+  CHECK(narrower.scale == 4 && narrower.top_wide && narrower.bottom_wide);
+  const double left = narrower.bottom.x + (narrower.bottom.w - 1024) / 2;
+  const auto first16x10 = touch_point(narrower, left + 0.1, 768.1);
+  CHECK(first16x10.has_value() && first16x10->x == 0 && first16x10->y == 0);
+  CHECK(!touch_point(narrower, left - 0.1, 800).has_value());
+  const auto last16x10 = touch_point(narrower, left + 1023.9, 1535.9);
+  CHECK(last16x10.has_value() && last16x10->x == 255);
 }

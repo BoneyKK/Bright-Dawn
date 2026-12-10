@@ -340,3 +340,35 @@ TEST(settings_show_the_title_logo_on_the_touch_screen_by_default) {
   CHECK(s.set(key::kTitleLogo, "false").ok());
   CHECK(!s.toggle(key::kTitleLogo));
 }
+
+// Widescreen is a choice, Off, 16:9 or 16:10. It was a toggle: an older
+// file's "on" is 16:9 and its "off" Off, and the file then keeps the
+// choice's value. The widescreen HUD's setting is shown while it is not Off.
+TEST(settings_widescreen_is_an_aspect_and_an_old_on_is_16_9) {
+  namespace key = bd::ui::key;
+  Settings s(bd::ui::game_setting_definitions());
+  const SettingDef* def = s.find(key::kWidescreen);
+  const SettingDef* hud = s.find(key::kWidescreenHud);
+  REQUIRE(def != nullptr && hud != nullptr);
+  CHECK(def->kind == SettingKind::Choice && def->chapter == "Graphics");
+  CHECK(s.choice(key::kWidescreen) == "off" && bd::ui::widescreen(s) == bd::nds::kNotWide && !s.shown(*hud));
+  CHECK(s.set(key::kWidescreen, "16:10").ok() && bd::ui::widescreen(s) == bd::nds::kWide16x10 && s.shown(*hud));
+  CHECK(bd::ui::layout_options(s).wide_width == bd::nds::kWide16x10.ds_width());
+  CHECK(s.set(key::kWidescreen, "16:9").ok() && bd::ui::widescreen(s) == bd::nds::kWide16x9);
+  CHECK(!s.set(key::kWidescreen, "21:9").ok() && bd::ui::widescreen(s) == bd::nds::kWide16x9);
+  // An older file's values, and the command line's "--widescreen" ("on").
+  for (const char* on : {"on", "On", "yes", "true", "1"}) {
+    Settings t(bd::ui::game_setting_definitions());
+    CHECK(t.from_text(std::string("graphics.widescreen = ") + on + "\n").empty());
+    CHECK(t.choice(key::kWidescreen) == "16:9" && bd::ui::widescreen(t) == bd::nds::kWide16x9 && t.shown(*hud));
+    CHECK(t.to_text().find("\ngraphics.widescreen = 16:9\n") != std::string::npos);
+  }
+  Settings off(bd::ui::game_setting_definitions());
+  CHECK(off.from_text("graphics.widescreen = 16:10\n").empty() && bd::ui::widescreen(off) == bd::nds::kWide16x10);
+  CHECK(off.from_text("graphics.widescreen = off\n").empty() && bd::ui::widescreen(off) == bd::nds::kNotWide);
+  CHECK(off.set_for_run(key::kWidescreen, "on").ok() && bd::ui::widescreen(off) == bd::nds::kWide16x9);
+  CHECK(off.set_for_run(key::kWidescreen, "16:10").ok() && bd::ui::widescreen(off) == bd::nds::kWide16x10);
+  // The file says which values it takes: the choices, not the old ones.
+  CHECK(off.to_text().find("# One of off, 16:9, 16:10. Default: off.\ngraphics.widescreen = off\n") !=
+        std::string::npos);
+}

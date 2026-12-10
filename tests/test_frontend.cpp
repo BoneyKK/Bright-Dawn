@@ -11,6 +11,7 @@
 #include "gfx/screen_image.h"
 #include "gfx/screen_layout.h"
 #include "input/bindings.h"
+#include "nds/wide_aspect.h"
 #include "platform/frame_clock.h"
 #include "platform/paths.h"
 #include "test.h"
@@ -153,6 +154,7 @@ TEST(layout_makes_one_screen_wide_and_centres_the_other) {
   // the top screen's 768 by 576, which is centred over it.
   LayoutOptions options;
   options.wide_screen = 1;
+  options.wide_width = bd::nds::kWide16x9.ds_width();
   CHECK(window_size(3, options).x == 1024 && window_size(3, options).y == 1152);
   const ScreenLayout stacked = lay_out(1024, 1152, options);
   CHECK(stacked.scale == 3 && stacked.bottom_wide && !stacked.top_wide);
@@ -183,10 +185,42 @@ TEST(layout_makes_one_screen_wide_and_centres_the_other) {
   CHECK(lay_out(1364, 1536, options).scale == 3);
 }
 
+TEST(layout_makes_a_16_10_screen) {
+  using namespace bd::gfx;
+  // 16:10 on the touch screen: 307.2 DS pixels across, 921.6 at 3 times,
+  // under the top screen's 768, which is centred over it.
+  LayoutOptions options;
+  options.wide_screen = 1;
+  options.wide_width = bd::nds::kWide16x10.ds_width();
+  CHECK(window_size(3, options).x == 922 && window_size(3, options).y == 1152);
+  const ScreenLayout stacked = lay_out(922, 1152, options);
+  CHECK(stacked.scale == 3 && stacked.bottom_wide && !stacked.top_wide);
+  CHECK(std::abs(stacked.bottom.w - 921.6) < 1e-9 && std::abs(stacked.top.x - (922 - 768) / 2.0) < 1e-9);
+  CHECK(std::abs(stacked.wide_width - 307.2) < 1e-9);
+  // A window rounded down from the exact width by up to half a pixel is
+  // still at the whole scale, at every scale (7x: 2150.4 in 2150).
+  for (int scale = 1; scale <= 8; ++scale) {
+    const Point size = window_size(scale, options);
+    const double whole = lay_out(size.x, size.y, options).scale;
+    if (whole != scale) std::printf("    %d: %d by %d at %g\n", scale, size.x, size.y, whole);
+    CHECK(whole == scale);
+    CHECK(lay_out(size.x - 1, size.y, options).scale == scale - 1 || scale == 1);
+  }
+  // A touch in the middle 768 window pixels of the 921.6 (0.2 in from the
+  // window's edge): the DS's columns.
+  const double left = stacked.bottom.x + (921.6 - 768) / 2;
+  const auto first = touch_point(stacked, left + 0.1, 576);
+  CHECK(first.has_value() && first->x == 0 && first->y == 0);
+  const auto last = touch_point(stacked, left + 767.9, 1151.9);
+  CHECK(last.has_value() && last->x == 255 && last->y == 191);
+  CHECK(!touch_point(stacked, left - 0.1, 600).has_value() && !touch_point(stacked, left + 768.1, 600).has_value());
+}
+
 TEST(touch_maps_onto_the_middle_of_a_wide_touch_screen) {
   using namespace bd::gfx;
   LayoutOptions options;
   options.wide_screen = 1;
+  options.wide_width = bd::nds::kWide16x9.ds_width();
   const ScreenLayout layout = lay_out(1024, 1152, options);
   // The DS's 256 columns are the middle 768 window pixels of the 1024.
   CHECK(!touch_point(layout, 127.9, 600).has_value());

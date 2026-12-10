@@ -52,7 +52,13 @@ struct SettingDef {
   std::string default_value;
   long long low = 0, high = 0;          // Number.
   std::vector<SettingChoice> choices;   // Choice.
-  // Shown only while the toggle with this key is on (empty: always).
+  // Choice: other values taken as one of the choices, as an older file or
+  // the command line has them (a setting that was a toggle: "on" as one
+  // choice, "off" as another). `value` is the other value, `label` the
+  // choice's value. They are never written.
+  std::vector<SettingChoice> aliases;
+  // Shown only while the setting with this key is on: a toggle on, or a
+  // choice other than "off" (empty: always).
   std::string shown_with;
 };
 
@@ -74,7 +80,7 @@ class Settings {
   const std::string& choice(std::string_view key) const;
   bool is_default(std::string_view key) const;
   // Whether a setting is shown now (SettingDef::shown_with).
-  bool shown(const SettingDef& def) const { return def.shown_with.empty() || toggle(def.shown_with); }
+  bool shown(const SettingDef& def) const { return def.shown_with.empty() || value(def.shown_with) != "off"; }
 
   // Sets a value, after checking it; ends an override of that key.
   Status set(std::string_view key, std::string_view value);

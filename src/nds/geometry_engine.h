@@ -66,6 +66,7 @@
 
 #include "nds/arm9_io.h"
 #include "nds/interrupts.h"
+#include "nds/wide_aspect.h"
 
 namespace bd::nds {
 
@@ -279,31 +280,36 @@ class GeometryEngine {
   const Frame& building() const { return building_; }
   const Frame& finished() const { return finished_; }
 
-  // A wider picture (the graphics hardware's widescreen, app/hardware_3d.h):
-  // with it on, each frame is also built a second time, as wide_finished().
-  // There the polygons drawn with perspective are cut at x = -4/3 w and
-  // 4/3 w in place of -w and w, so that they reach a third of the DS's
-  // width further on each side, and their corners are placed without x
-  // wrapping (it runs from -43 to 298 on a whole screen). Those without
-  // perspective are as in finished(), but one that spans the whole width
-  // (a text band) is made a third longer on each side, its depth, texture
-  // and colour going on as across it. Each polygon has corners of its own,
-  // in the order they run around it. The frame the game sees, its counts
-  // and its limits are finished()'s alone. The box test (kBoxTest) finds a
-  // box in view by a view a little wider than the wide picture's (see
-  // kWideBoxTimes): the game sees that, so it draws the models at the sides
-  // that it would leave out.
-  void set_wide(bool on) { wide_ = on; }
+  // A wider picture (the graphics hardware's widescreen, app/hardware_3d.h),
+  // at `aspect` (nds::WideAspect, 16:9 or 16:10; kNotWide: off): with it
+  // on, each frame is also built a second time, as wide_finished(). There
+  // the polygons drawn with perspective are cut a little past the wide
+  // picture's edge (x = -P w and P w, P the aspect's width to the DS's: 4/3
+  // at 16:9, 6/5 at 16:10) in place of -w and w, so that they reach as far
+  // as the picture shows on each side, and their corners are placed without
+  // x wrapping (at 16:9 it runs from -43 to 298 on a whole screen). Those
+  // without perspective are as in finished(), but one that spans the whole
+  // width (a text band) is made longer on each side, to the picture's
+  // edge, its depth, texture and colour going on as across it. Each polygon
+  // has corners of its own, in the order they run around it. The frame the
+  // game sees, its counts and its limits are finished()'s alone. The box
+  // test (kBoxTest) finds a box in view by a view a little wider than the
+  // wide picture's (box_times() / box_over() of w, an eighth more than P:
+  // 3/2 at 16:9, 27/20 at 16:10), past the wide picture's edge, so that
+  // models just outside the picture are ready when they come in: the game
+  // sees that, so it draws the models at the sides that it would leave out.
+  void set_wide(WideAspect aspect) {
+    if (!aspect.wide()) aspect = kNotWide;
+    if (aspect != aspect_) planes_known_ = false;  // The view planes widened anew.
+    aspect_ = aspect;
+    wide_ = aspect_.wide();
+  }
   // In a wide frame, also the flat polygons the DS's view cuts at its sides,
   // as far as the wide picture goes (Polygon::beyond): for the widescreen
   // HUD. Off, the wide frame is as without it.
   void set_wide_hud(bool on) { wide_hud_ = on; }
   bool wide_hud() const { return wide_hud_; }
-  // The box test's view in a wide frame: x within kWideBoxTimes /
-  // kWideBoxOver of w each way (3/2), past the wide picture's 4/3 (an
-  // eighth of a side more), so that models just outside the picture are
-  // ready when they come in.
-  static constexpr std::int64_t kWideBoxTimes = 3, kWideBoxOver = 2;
+  WideAspect aspect() const { return aspect_; }
 
   // Planes of the view, tested with the position test. Besides the box
   // test, a game can find what is in view by a matrix of planes in place of
@@ -319,14 +325,14 @@ class GeometryEngine {
   // (within kPlaneSlack), with no game addresses.
   //
   // In a wide frame, the position test with such a matrix uses its left and
-  // right planes moved out to the box test's view (tH times kWideBoxTimes /
-  // kWideBoxOver), each kept as long as it was, so that a distance means
-  // what it did. Anything else, and every test outside a wide frame, is the
-  // DS's.
+  // right planes moved out to the box test's view (tH times the aspect's
+  // box_times() / box_over()), each kept as long as it was, so that a
+  // distance means what it did. Anything else, and every test outside a
+  // wide frame, is the DS's.
   //
-  // `projection` widened so, if it is a matrix of planes like that; else
-  // nothing.
-  static std::optional<Matrix> widened_view_planes(const Matrix& projection);
+  // `projection` widened so for `aspect`, if it is a matrix of planes like
+  // that; else nothing.
+  static std::optional<Matrix> widened_view_planes(const Matrix& projection, WideAspect aspect);
   // How far the facts above may be off, as a part of the lengths compared:
   // the game makes its planes in 12-bit fixed point.
   static constexpr double kPlaneSlack = 1.0 / 32;
@@ -461,7 +467,8 @@ class GeometryEngine {
   // under way, and for the next.
   std::array<std::uint16_t, 4> viewport_now_ = {0, 0, 256, 192}, viewport_next_ = {0, 0, 256, 192};
   Frame building_, finished_;
-  bool wide_ = false;
+  WideAspect aspect_ = kNotWide;
+  bool wide_ = false;  // aspect_.wide()
   bool wide_hud_ = false;
   Frame wide_building_, wide_finished_;  // See set_wide().
   std::size_t wide_placed_ = 0;

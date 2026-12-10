@@ -668,7 +668,7 @@ TEST(polygons_placed_vertices_keep_sixteenths_of_a_pixel) {
 
 TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
   Fixture f;
-  f.g.set_wide(true);
+  f.g.set_wide(bd::nds::kWide16x9);
   f.send(GeometryEngine::kViewport, {kWholeScreen});
   const auto right_most = [](const GeometryEngine::Frame& frame, std::size_t p) {
     int most = -1000;
@@ -729,7 +729,7 @@ TEST(polygons_a_flat_shape_without_a_texture_reaches_the_wide_sides) {
   // picture shows, as a polygon with perspective does; a textured one (a
   // HUD's) stops at the DS's edge. The DS's own frame is cut as before.
   Fixture f;
-  f.g.set_wide(true);
+  f.g.set_wide(bd::nds::kWide16x9);
   f.send(GeometryEngine::kViewport, {kWholeScreen});
   const auto right_most = [](const GeometryEngine::Frame& frame, std::size_t p) {
     int most = -1000;
@@ -759,7 +759,7 @@ TEST(polygons_a_flat_shape_out_of_the_ds_view_stays_out_of_the_wide_frame) {
   // its right side on the edge) is out of sight on the DS, and stays so in
   // the wide picture; one that reaches into the screen goes on as before.
   Fixture f;
-  f.g.set_wide(true);
+  f.g.set_wide(bd::nds::kWide16x9);
   f.send(GeometryEngine::kViewport, {kWholeScreen});
   f.begin(GeometryEngine::kTriangles, kBoth);
   f.v(-2 * W, 0);
@@ -781,7 +781,7 @@ TEST(polygons_a_flat_shape_out_of_the_ds_view_stays_out_of_the_wide_frame) {
 
 TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
   Fixture f;
-  f.g.set_wide(true);
+  f.g.set_wide(bd::nds::kWide16x9);
   f.send(GeometryEngine::kViewport, {kWholeScreen});
   // Without perspective, from the left edge to the right one (a text band),
   // its texture running 0 to 4096 across: the wide frame's goes on a third
@@ -819,6 +819,61 @@ TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
   }
 }
 
+// At 16:10 the wide picture shows 6/5 of the DS's width (307.2 DS pixels,
+// 25.6 at each side): a polygon with perspective and a flat shape without a
+// texture are cut at the box test's view, 27/20 of w (128 + 27/20 * 128 =
+// 300.8), not at 16:9's 3/2 (320); a flat band across the screen is made
+// longer to the picture's edges, -25.6 and 281.6.
+TEST(polygons_a_16_10_frame_reaches_as_far_as_its_picture) {
+  Fixture f;
+  f.g.set_wide(bd::nds::kWide16x10);
+  f.send(GeometryEngine::kViewport, {kWholeScreen});
+  const auto span = [](const GeometryEngine::Frame& frame, std::size_t p, int& least, int& most) {
+    least = 1000, most = -1000;
+    for (unsigned i = 0; i < frame.polygons[p].size; ++i) {
+      least = std::min(least, frame.vertices[frame.polygons[p].first + i].x);
+      most = std::max(most, frame.vertices[frame.polygons[p].first + i].x);
+    }
+  };
+  // A flat band (a text band), then a flat shape without a texture.
+  f.begin(GeometryEngine::kQuads, kBoth);
+  f.v(-W, 0);
+  f.v(W, 0);
+  f.v(W, -H);
+  f.v(-W, -H);
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(0, 0);
+  f.v(2 * W, 0);
+  f.v(0, W);
+  // With perspective (w = -z, here W).
+  f.send(GeometryEngine::kMatrixMode, {0});
+  GeometryEngine::Matrix projection = GeometryEngine::kIdentity;
+  projection[11] = -W;
+  projection[15] = 0;
+  for (std::int32_t value : projection) f.send(GeometryEngine::kMatrixLoad4x4, {static_cast<std::uint32_t>(value)});
+  f.send(GeometryEngine::kMatrixMode, {1});
+  f.begin(GeometryEngine::kTriangles, kBoth);
+  f.v(0, 0, -W);
+  f.v(2 * W, 0, -W);
+  f.v(0, W, -W);
+  f.swap();
+  const GeometryEngine::Frame& wide = f.g.wide_finished();
+  REQUIRE(wide.polygons.size() == 3);
+  int least = 0, most = 0;
+  span(wide, 0, least, most);
+  CHECK(least >= -26 && least <= -25 && most == 281);
+  span(wide, 1, least, most);
+  CHECK(most == 300);
+  span(wide, 2, least, most);
+  CHECK(most == 300);
+  // Past the right side of a picture at 4x (1230 pixels, 103 past the DS's
+  // screen on each side, so up to 256 + 103 / 4 DS pixels).
+  int fine_most = 0;
+  for (unsigned i = 0; i < wide.polygons[2].size; ++i)
+    fine_most = std::max(fine_most, wide.vertices[wide.polygons[2].first + i].fine_x);
+  CHECK(fine_most * 4 > (256 * 4 + 103) * 16);
+}
+
 TEST(polygons_a_flat_picture_across_the_screen_goes_on_only_where_its_texture_does) {
   // Flat quads from the left edge to the right one, in a wide frame. Each
   // has a texture 256 across (format 4), its coordinates 0 to 4096 across
@@ -828,7 +883,7 @@ TEST(polygons_a_flat_picture_across_the_screen_goes_on_only_where_its_texture_do
   // coordinates 0 to 128) goes on: its edge's texels are a band's shading.
   // A see-through one (alpha 15: a glow over a picture) stays as on the DS.
   Fixture f;
-  f.g.set_wide(true);
+  f.g.set_wide(bd::nds::kWide16x9);
   f.send(GeometryEngine::kViewport, {kWholeScreen});
   const auto quad = [&f](std::uint32_t texture, std::uint32_t attributes, int across) {
     f.send(GeometryEngine::kTextureParameters, {texture});

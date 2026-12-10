@@ -47,6 +47,7 @@
 #include "nds/arm9_io.h"
 #include "nds/frame_2d.h"
 #include "nds/video_memory.h"
+#include "nds/wide_aspect.h"
 #include "nds/wide_hud.h"
 
 namespace bd::nds {
@@ -178,8 +179,12 @@ class DisplayEngine {
   // there; sprites that reach past the screen's edge. Never mirrored or
   // stretched, nor an edge pixel repeated. With
   // the marks of the 3D (set_hardware_3d), the windows as at the edge, and
-  // the effects; without the processor's 3D picture.
+  // the effects; without the processor's 3D picture. As many as the widest
+  // aspect's side (16:9: 43 at 1x) and one more; a narrower one (16:10: 26)
+  // shows only those nearest the screen.
   static constexpr int kSideColumns = 44;
+  static_assert(kWide16x9.side_columns(1) < kSideColumns && kWide16x10.side_columns(1) < kSideColumns,
+                "the sides drawn reach as far as each aspect's picture");
   void set_sides(bool on) { sides_ = on; }
   // Keeps the top layer of each pixel (layers()) without the sides too: for
   // a kept capture under a menu drawn anew (Display::capture_at_sides).

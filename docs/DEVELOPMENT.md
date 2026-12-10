@@ -387,11 +387,25 @@ pixels wide at N times the resolution; *1 pixel* (`pixel`) makes them one
 pixel wide at any resolution; *Off* (`off`) leaves them out. Above 1x they
 are drawn from the triangles' own pixels, as wide on every side and soft on
 their inner side, and the game's smoothing of polygon edges (anti-aliasing)
-is left out. *Widescreen (3D)* (Settings, Graphics; off by default;
-`--widescreen`) shows the screen with the 3D scene 16:9 with the graphics
-hardware: the scene goes on a third further on each side, the 2D picture
-stays 256 by 192 in the middle, and the other screen stays 4:3; the stylus
-touches the middle (and the HUD's moved icons, below). Where the processor draws the 2D (battles), the
+is left out. *Widescreen (3D)* (Settings, Graphics: *Off*, the default,
+*16:9* or *16:10*; `--widescreen` for 16:9, `--widescreen 16:10` for
+16:10) shows the screen with the 3D scene at that aspect with the graphics
+hardware: the scene goes on a sixth of the DS's width further on each side
+at 16:9 (a third wider in all), a tenth at 16:10 (a fifth wider, for
+screens of 16:10 such as the Steam Deck's), the 2D picture stays 256 by 192
+in the middle, and the other screen stays 4:3; the stylus touches the
+middle (and the HUD's moved icons, below). A settings file of an older
+version that has the setting `on` is read as 16:9.
+Every widened size and test comes from the one aspect value
+(`nds::WideAspect`): the picture's width at a scale (the exact width
+rounded up to an even number, so that the DS's 256 columns are its middle,
+pixel for pixel as at 4:3: at 16:9 342 at 1x and 1366 at 4x, at 16:10 308
+and 1230), a side's width in whole DS pixels (at 16:9 43 at 1x and 2x and
+42 above, at 16:10 26 and 25), the screen's width in the window (341 1/3
+and 307.2 DS pixels), and the views of the box test, the position test and
+the cut (an eighth past the picture: 3/2 of w at 16:9, 27/20 at 16:10; the
+picture shows 4/3 and 6/5). The processor draws 44 columns at each side,
+as many as the widest aspect needs; 16:10 shows the 26 nearest the screen. Where the processor draws the 2D (battles), the
 2D goes on at the sides too: a battle's backdrop shows more of its picture
 (the game keeps all 512 columns of it in main memory and puts 256 of them in
 video memory as it scrolls; `DisplayEngine::streamed_source` finds it there),
@@ -469,11 +483,11 @@ battle, from the frame log, the geometry commands and the scene):
 
 | Check | Where | What it tests | At the wide sides |
 | --- | --- | --- | --- |
-| Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 3/2 (`kWideBoxTimes`) |
-| Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 3/2 (`widened_view_planes`) |
+| Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 3/2 at 16:9, 27/20 at 16:10 (`WideAspect::box_times`) |
+| Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 3/2 at 16:9, 27/20 at 16:10 (`widened_view_planes`) |
 | The game's own projection to pixels | 0203FB38 projects a point by the clip matrix that 0203FA9C keeps | a point within the DS's 256 by 192 | not widened: in a battle's start it runs twice, to place a menu item; it does not choose backdrop pieces (the backdrop is the streamed 2D picture), and nothing comes in late at the sides |
 | Clip matrix read (CLIPMTX_RESULT) at 020432E4 | skinned models | none: used to place vertices | nothing to widen |
-| The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 3/2 (`add_wide_polygon`) |
+| The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 3/2 at 16:9, 27/20 at 16:10 (`add_wide_polygon`) |
 | Far side | polygons past the far plane | z past w | the same as the DS (not a side check) |
 | Polygon and vertex room | 2048 polygons, 6144 vertices | the DS's limits | the wide frame keeps twice as many of its own (`kMostWidePolygons`) |
 
@@ -665,28 +679,34 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   `shaders/blur.frag`); each frame compose reads it with four texels a
   pixel, not up to 324. At the sides the capture stands for its bitmap: where the
   bitmap is above the 3D layer, the 3D is under it there too.
-- *Box test by a wider view* (`GeometryEngine::kWideBoxTimes`): the DS
-  tests boxes against its 4:3 view. For widescreen: x within 3/2 of w (the
-  wide picture shows 4/3). The game draws more models than it would.
+- *Box test by a wider view* (`WideAspect::box_times`,
+  `GeometryEngine::set_wide`): the DS tests boxes against its 4:3 view. For
+  widescreen: x within an eighth more than the wide picture shows, 3/2 of w
+  at 16:9 (the picture shows 4/3), 27/20 at 16:10 (the picture shows 6/5).
+  The game draws more models than it would.
 - *View planes by a wider view* (`GeometryEngine::widened_view_planes`):
   the game loads its view's four planes as a matrix and measures points
   against them with the position test. For widescreen: when a projection
   is such planes (left and right, top and bottom, square to each other, 4
   by 3), the position test uses one with the left and right planes moved
-  out to 3/2 of w, each as long as before; any other matrix is used as it
+  out to the box test's view (3/2 of w at 16:9, 27/20 at 16:10), each as
+  long as before; any other matrix is used as it
   is. People and objects stay at the sides; it differs from the DS in that
   the game then moves the people there as if they were on screen.
 - *Wide polygons cut past the picture* (`GeometryEngine::add_wide_polygon`):
-  a polygon with perspective in a wide frame is cut at 3/2 of w, not at the
-  wide picture's 4/3. A picture is a whole number of pixels (1366 at 4x for
-  1365 1/3), and a cut at 4/3 left its last column empty at 4x.
+  a polygon with perspective in a wide frame is cut at the box test's view
+  (3/2 of w at 16:9, 27/20 at 16:10), not at the wide picture's edge (4/3,
+  6/5). A picture is a whole number of pixels (1366 at 4x for 1365 1/3 at
+  16:9, 1230 for 1228.8 at 16:10), and a cut at the edge left its last
+  column empty at 4x.
 - *Widescreen HUD* (`nds/wide_hud`; `engine2d.frag` and
   `DisplayEngine::draw_tiles_moved` for the 2D): the game places its HUD on
   the DS's 256 columns. For *Widescreen HUD: Wide*: each frame the HUD's
   elements are found by what they are on the screen (their place, size and
   layer: the flat 3D polygons of the menus' frames, sprites, the text
-  background's tiles), and drawn at the wide edges by the side's width (43
-  DS pixels at 1x and 2x, 42 above; `Hardware3D::side_shift`). Boxes and
+  background's tiles), and drawn at the wide edges by the side's width (at
+  16:9 43 DS pixels at 1x and 2x, 42 above; at 16:10 26 and 25;
+  `Hardware3D::side_shift`, `WideAspect::side_columns`). Boxes and
   icons move (the coins, a shop's price and item boxes, the field's L, R, Y
   and X icons, the party's numbers, the battle log's text); bars are made
   longer, their middle going on with its texture at the same rate and their
