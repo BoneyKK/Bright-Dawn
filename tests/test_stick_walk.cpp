@@ -248,6 +248,84 @@ TEST(stick_is_the_d_pad_on_a_ladder) {
   CHECK(walk.mode() == StickWalk::Mode::Walking && walk_frames(m) == StickWalk::kWalkFrames);
 }
 
+TEST(stick_near_up_or_down_is_pure_up_or_down_on_a_ladder) {
+  CHECK(bd::game::up_or_down(bd::game::stick_push(0, -32767), 45) == -1);
+  CHECK(bd::game::up_or_down(bd::game::stick_push(-18000, 25000), 45) == 1);
+  CHECK(bd::game::up_or_down(bd::game::stick_push(25000, -18000), 45) == 0);
+  CHECK(bd::game::up_or_down(bd::game::stick_push(32767, 0), 45) == 0);
+  CHECK(bd::game::up_or_down(bd::game::stick_push(1000, -1000), 45) == 0);  // In the dead zone.
+  Memory m = field();
+  StickWalk walk;
+  const std::uint32_t mode = (StickWalk::kState + StickWalk::kModeOffset) & ~3u;
+  m.words[mode] = StickWalk::kClimbMode << 16;
+  // 38 degrees right of up: the d-pad would be Up and Right.
+  CHECK(bd::input::directions_from_stick(55 * 32767 / 100, -70 * 32767 / 100) == (kUp | kRight));
+  CHECK(walk.frame(m, stick(55, -70)) == kUp);
+  CHECK(walk.frame(m, stick(-40, 80)) == StickWalk::kDown);
+  // Further to the side it is the d-pad, as before.
+  CHECK(walk.frame(m, stick(80, -60)) == (kUp | kRight));
+}
+
+TEST(stick_held_against_a_ladder_walks_straight_at_it) {
+  Memory m = field();
+  StickWalk walk;
+  const auto target_x = [&m] { return word(m, kControl + StickWalk::kWalkTargetOffset); };
+  const auto target_z = [&m] { return word(m, kControl + StickWalk::kWalkTargetOffset + 8); };
+  std::int32_t x = kX;
+  const auto slide = [&m, &x](std::int32_t by) {
+    x += by;
+    m.words[kCharacter + StickWalk::kPositionOffset] = static_cast<std::uint32_t>(x);
+    control_runs(m);
+  };
+  // 23 degrees right of up, in the open: the stick's own way.
+  walk.frame(m, stick(25, -60));
+  slide(0);
+  walk.frame(m, stick(25, -60));
+  CHECK(walk.mode() == StickWalk::Mode::Walking && target_x() > x);
+  // Against a wall the character slides right along it: two of the game's
+  // frames, and the walk is straight up, where the ladder is.
+  slide(243);
+  walk.frame(m, stick(25, -60));
+  CHECK(target_x() > x);
+  slide(243);
+  walk.frame(m, stick(25, -60));
+  CHECK(target_x() == x && target_z() == kZ - StickWalk::kTargetDistance);
+  // Held there: still straight up, until the stick leaves the cone.
+  slide(0);
+  walk.frame(m, stick(25, -60));
+  CHECK(target_x() == x);
+  walk.frame(m, stick(60, -60));
+  CHECK(target_x() > x);
+  // Back in the cone and stopped again: straight up; then free, up the
+  // field: the stick's own way again.
+  slide(0);
+  walk.frame(m, stick(25, -60));
+  slide(0);
+  walk.frame(m, stick(25, -60));
+  CHECK(target_x() == x);
+  m.words[kCharacter + StickWalk::kPositionOffset + 8] = static_cast<std::uint32_t>(kZ - 300);
+  slide(0);
+  walk.frame(m, stick(25, -60));
+  CHECK(target_x() > x);
+}
+
+TEST(stick_walking_freely_near_up_keeps_its_way) {
+  Memory m = field();
+  StickWalk walk;
+  std::int32_t x = kX, z = kZ;
+  walk.frame(m, stick(25, -60));
+  for (int i = 0; i < 8; ++i) {
+    // The game moves the character the way written.
+    x += 93;
+    z -= 224;
+    m.words[kCharacter + StickWalk::kPositionOffset] = static_cast<std::uint32_t>(x);
+    m.words[kCharacter + StickWalk::kPositionOffset + 8] = static_cast<std::uint32_t>(z);
+    control_runs(m);
+    walk.frame(m, stick(25, -60));
+    CHECK(word(m, kControl + StickWalk::kWalkTargetOffset) > x);
+  }
+}
+
 TEST(stick_walk_ends_only_in_the_object_it_was_written_to) {
   Memory m = field();
   StickWalk walk;

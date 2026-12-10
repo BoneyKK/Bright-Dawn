@@ -49,6 +49,11 @@ int pace_for(const StickPush& push) {
   return std::clamp(static_cast<int>(std::lround(pace)), StickWalk::kWalkPace, StickWalk::kRunPace);
 }
 
+int up_or_down(const StickPush& push, double cone) {
+  if (!push.pushed || std::abs(push.y) < std::cos(cone * kPi / 180)) return 0;
+  return push.y < 0 ? -1 : 1;
+}
+
 FieldStep field_step(const StickPush& push, std::uint16_t camera_angle, std::int32_t length) {
   // As the game turns the d-pad's direction (x right, z down the screen):
   // by a matrix with cos and -sin in its first row, sin and cos in its
@@ -93,6 +98,36 @@ void StickWalk::walk(GuestMemory& memory, const Field& field, const StickPush& p
   write_pace(memory, control, (run ? kRunPace : pace_for(push)) + kPaceDecay);
   walk_written_ = true;
   walk_control_ = control;
+  way_ = step;
+}
+
+void StickWalk::follow_place(const GuestMemory& memory, const Field& field, const StickPush& push,
+                             bool control_ran) {
+  const int side = up_or_down(push, kSnapCone);
+  if (side == 0) {
+    straight_ = 0;
+    stuck_frames_ = 0;
+  }
+  if (!control_ran) return;
+  const auto x = static_cast<std::int32_t>(memory.read32(field.character + kPositionOffset));
+  const auto z = static_cast<std::int32_t>(memory.read32(field.character + kPositionOffset + 8));
+  if (side != 0 && have_place_ && (way_.x != 0 || way_.z != 0)) {
+    const double dx = static_cast<double>(x) - place_x_, dz = static_cast<double>(z) - place_z_;
+    const double moved = std::hypot(dx, dz), way = std::hypot(way_.x, way_.z);
+    const double along = moved > 0 ? (dx * way_.x + dz * way_.z) / (moved * way) : 0;
+    if (straight_ != 0) {
+      // Up or down as the stick is now; free again, the stick's own way.
+      straight_ = moved >= kStuckMove && along >= std::cos(kFreeAngle * kPi / 180) ? 0 : side;
+      if (straight_ == 0) stuck_frames_ = 0;
+    } else {
+      const bool stuck = moved < kStuckMove || along < std::cos(kSlideAngle * kPi / 180);
+      stuck_frames_ = stuck ? stuck_frames_ + 1 : 0;
+      if (stuck_frames_ >= kStuckFrames) straight_ = side;
+    }
+  }
+  place_x_ = x;
+  place_z_ = z;
+  have_place_ = true;
 }
 
 void StickWalk::stop(GuestMemory& memory, const Field* field) {
@@ -116,13 +151,22 @@ std::uint32_t StickWalk::frame(GuestMemory& memory, const Input& input) {
     mode_ = mode;
     frames_in_mode_ = 0;
     frames_without_control_ = 0;
+    have_place_ = false;
+    stuck_frames_ = 0;
+    straight_ = 0;
   };
 
   const StickPush push = stick_push(input.stick_x, input.stick_y);
   const bool own_input = (input.held & kDirections) != 0 || input.touching;
   // On a ladder the climb reads the d-pad, and a walk written takes the
-  // character back down; nothing is written (the pace neither).
+  // character back down; nothing is written (the pace neither). A stick
+  // near straight up or down is pure Up or Down there.
   const bool climbing = on_field && read16(memory, kState + kModeOffset) == kClimbMode;
+  std::uint32_t stick_directions = input.stick_directions;
+  if (climbing) {
+    const int side = up_or_down(push, kClimbCone);
+    if (side != 0) stick_directions = side < 0 ? kUp : kDown;
+  }
   if (!on_field || climbing || !push.pushed || own_input) {
     stop(memory, here);
     if ((!on_field || climbing) && push.pushed) {
@@ -132,7 +176,7 @@ std::uint32_t StickWalk::frame(GuestMemory& memory, const Input& input) {
     }
     // Off the field the stick is the d-pad; on it, the game's own input
     // wins.
-    return own_input && on_field ? input.held : input.held | input.stick_directions;
+    return own_input && on_field ? input.held : input.held | stick_directions;
   }
 
   switch (mode_) {
@@ -164,8 +208,16 @@ std::uint32_t StickWalk::frame(GuestMemory& memory, const Input& input) {
     write_pace(memory, field.control, kPadPace);
     return input.held | input.stick_directions;
   }
+  // Held against something near straight up or down: straight up or down,
+  // for a ladder there.
+  StickPush way = push;
+  follow_place(memory, field, push, control_ran);
+  if (straight_ != 0) {
+    way.x = 0;
+    way.y = straight_;
+  }
   // B is the run: any button held stops the game's walk to a point.
-  walk(memory, field, push, (input.held & kB) != 0);
+  walk(memory, field, way, (input.held & kB) != 0);
   return input.held & ~kB;
 }
 

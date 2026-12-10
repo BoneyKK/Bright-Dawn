@@ -73,7 +73,16 @@ game's own walk to a point, the walk a touch leaves behind
 (`src/game/stick_walk.h`). Where the game's field control does not run (menus,
 text boxes, events, battles) and on a ladder (the climb reads the d-pad;
 a walk to a point would take the character back down) the stick is the
-d-pad. The d-pad, keys and the
+d-pad; on a ladder a stick within 45° of straight up or down is pure Up or
+Down. A climb starts only when the character, held against the ladder,
+faces straight at it, and the game shows no ladder before that: so a stick
+within 30° of straight up or down that is held against something (the
+character stopped, or sliding along it, for two of the game's frames) walks
+straight up or down, as the d-pad does, until the stick leaves that cone,
+is let go, or the walk goes freely again. A stick a little to one side then
+climbs, and does not slide past the ladder; the cost is that against a wall
+such a stick stops, as the d-pad does, and slides along it only when pushed
+more than 30° to the side. The d-pad, keys and the
 stylus win over it; B with it runs. Its limits: the slowest pace is the
 game's walk; another button held (A, for example) stops the walk while it is held,
 as in the game; the European release (BO5P, version 0) only, with

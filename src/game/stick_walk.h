@@ -28,7 +28,16 @@
 // Ladders: while the character climbs, the game's control mode (kModeOffset)
 // is kClimbMode and the climb reads the d-pad; a walk to a point written
 // then takes the character back down. The stick there is the d-pad, and
-// nothing is written.
+// nothing is written; a stick within kClimbCone of straight up or down is
+// pure Up or Down, as the climb has no use for the sides.
+// A climb starts only when the character, held against the ladder, faces
+// straight at it, and the game shows no ladder before that. So a stick
+// within kSnapCone of straight up or down that is held against something
+// (the character stopped, or sliding along it, for kStuckFrames of the
+// game's frames) walks straight up or down from then on, as the d-pad
+// does, until the stick leaves that cone or is let go, or the walk goes
+// freely again. Without this, a stick a little to one side slides the
+// character past the ladder.
 //
 // Field control: only the game's control function changes the pace. Each
 // frame the stick is used on the field, the pace written is compared with
@@ -62,6 +71,10 @@ StickPush stick_push(int x, int y);
 // The game's pace (kWalkPace to kRunPace) for a push.
 int pace_for(const StickPush& push);
 
+// Whether a push is within `cone` degrees of straight up (-1) or straight
+// down (1), or neither (0).
+int up_or_down(const StickPush& push, double cone);
+
 // Where a push points on the field: the direction on the screen turned by
 // the camera's angle (`camera_angle`, 65536 a turn), as the game turns the
 // d-pad's. In 1/4096ths of a unit: `x` and `z` of `length` together.
@@ -76,8 +89,20 @@ class StickWalk {
   static constexpr std::uint32_t kB = 1u << 1;
   static constexpr std::uint32_t kDirections = 0xF0;  // Right, Left, Up, Down.
 
+  static constexpr std::uint32_t kUp = 1u << 6, kDown = 1u << 7;
+
   // The dead zone and the push for the run, of the stick's full reach.
   static constexpr double kDeadZone = 0.2, kFullPush = 0.9;
+
+  // Ladders (see above): the cones, in degrees from straight up or down, in
+  // which the stick is pure Up or Down on a ladder and held against
+  // something; less than kStuckMove (1/4096ths of a unit) in a game frame,
+  // or more than kSlideAngle degrees off the way written, is held against
+  // something; and within kFreeAngle, with kStuckMove or more, is free.
+  static constexpr double kClimbCone = 45, kSnapCone = 30;
+  static constexpr double kSlideAngle = 45, kFreeAngle = 20;
+  static constexpr std::int32_t kStuckMove = 64;
+  static constexpr int kStuckFrames = 2;
 
   // The release: the cartridge header's copy in main memory, its game code
   // and version.
@@ -147,6 +172,9 @@ class StickWalk {
   // not (or the release is another).
   static bool find_field(const GuestMemory& memory, Field& field);
   void walk(GuestMemory& memory, const Field& field, const StickPush& push, bool run);
+  // In a walk, when the game's control has run: whether the character is
+  // held against something, and so walks straight up or down.
+  void follow_place(const GuestMemory& memory, const Field& field, const StickPush& push, bool control_ran);
   // Ends the walk written, in `field` if it is the same object.
   void stop(GuestMemory& memory, const Field* field);
   void write_pace(GuestMemory& memory, std::uint32_t control, std::int32_t pace);
@@ -157,6 +185,13 @@ class StickWalk {
   std::int32_t pace_written_ = 0;
   bool walk_written_ = false;
   std::uint32_t walk_control_ = 0;  // Where the walk was written.
+  // Ladders: the character's place when the game's control last ran, and
+  // the way written then; the game frames held against something; and the
+  // walk straight up (-1) or down (1), or 0.
+  bool have_place_ = false;
+  std::int32_t place_x_ = 0, place_z_ = 0;
+  FieldStep way_;
+  int stuck_frames_ = 0, straight_ = 0;
 };
 
 }  // namespace bd::game
