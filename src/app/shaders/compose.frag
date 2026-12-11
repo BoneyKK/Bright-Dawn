@@ -71,15 +71,18 @@ layout(set = 2, binding = 5) uniform sampler2D u_put;
 // u_put_info.w is 1).
 layout(set = 2, binding = 6) uniform sampler2D u_sides;
 const int kSide = 44;
+// MSAA (u_outline.y): how much of each of the scene's pixels opaque
+// polygons cover (alpha).
+layout(set = 2, binding = 7) uniform sampler2D u_coverage;
 // finish.comp's pixels: six bits each of red, green, blue and alpha, plus
 // 1 << 24 where they are to be taken.
-layout(std430, set = 2, binding = 7) readonly buffer Finished { uint finished[]; };
+layout(std430, set = 2, binding = 8) readonly buffer Finished { uint finished[]; };
 // For each line, where u_put shows (nds::CaptureLines), two each: in 256ths
 // of a pixel, the place at its start (x, y) and the step across (z, w);
 // then the step down within the line (x, y), the bank's row where the
 // bitmap starts (z), and (w) 1 where shown, plus 2 where it repeats, plus
 // its rows times 4.
-layout(std430, set = 2, binding = 8) readonly buffer PutMap { vec4 put_map[]; };
+layout(std430, set = 2, binding = 9) readonly buffer PutMap { vec4 put_map[]; };
 layout(set = 3, binding = 0) uniform Compose {
   vec4 u_brightness;  // x: 1 towards white, 2 towards black, else none; y: how far, 0 to 1.
   // x: 0 a screen, 1 a capture. y: 1 for the modern effects (above 1x or
@@ -99,7 +102,8 @@ layout(set = 3, binding = 0) uniform Compose {
   vec4 u_fog_colour;   // With its alpha.
   vec4 u_clear_colour; // What a pixel with no alpha in u_scene holds.
   uvec4 u_fog_table[8];
-  // Outlines (u_outlines): x, 1 where they are drawn.
+  // Outlines (u_outlines): x, 1 where they are drawn. y: 1 where
+  // u_coverage holds MSAA's coverage.
   uvec4 u_outline;
   // Where outlines can be, in u_outlines's pixels (the opaque polygons'
   // bounds): left, top, right and bottom, the last two past the last.
@@ -187,6 +191,16 @@ bool scrolled(inout vec2 inside, float y) {
   // scene or (wide) u_wide.z of it.
   inside.x += scroll / 256.0 * (u_wide.x > 0.5 ? u_wide.z : 1.0);
   return inside.x >= 0.0 && inside.x < 1.0;
+}
+
+// How much of the scene's pixel `scene` at `inside` is put over what is
+// below it where the DS puts a pixel of the 3D in whole: with MSAA, as far
+// as it is covered at an opaque polygon's edge (in part by opaque polygons),
+// so that the edge is smooth over the 2D too; else all of it.
+float covers(vec2 inside, vec4 scene) {
+  if (u_outline.y == 0u) return 1.0;
+  const float k = texture(u_coverage, inside).a;
+  return k > 0.5 / 255.0 && k < 254.5 / 255.0 ? min(scene.a, 1.0) : 1.0;
 }
 
 // The scene's pixel at `inside`: finish.comp's where it is to be taken.
@@ -424,7 +438,7 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
   uint effect = mark & 3u;
   c = brightened(c, effect, float((mark >> 2) & 31u) / 16.0);
   if (lit) c = brightened(c, uint(u_brightness.x + 0.5) + 1u, u_brightness.y);
-  return effect == 1u ? mix(below, c, scene.a) : c;
+  return mix(below, c, effect == 1u ? scene.a : covers(inside, scene));
 }
 
 vec3 composed(vec2 at, vec2 inside, bool lit) { return composed_from(texture(u_screen, at), at, inside, lit, false); }
@@ -454,7 +468,7 @@ vec3 side(vec2 at, vec2 inside, bool lit) {
       const uint mark = uint(texture(u_screen, end).a * 255.0 + 0.5);
       const uint effect = (mark & 128u) != 0u ? mark & 3u : 0u;
       s = brightened(s, effect, float((mark >> 2) & 31u) / 16.0);
-      c = effect == 1u ? mix(c, s, scene.a) : s;
+      c = mix(c, s, effect == 1u ? scene.a : covers(moved, scene));
     }
   }
   return lit ? brightened(c, uint(u_brightness.x + 0.5) + 1u, u_brightness.y) : c;

@@ -110,14 +110,8 @@ std::vector<SettingDef> game_setting_definitions() {
   defs.push_back(choice(key::kAntiAliasing, "Graphics", "Anti-aliasing",
                         "Smooths the edges of 3D models drawn by the graphics hardware above 1x and in "
                         "widescreen, where the DS's own smoothing is not drawn. MSAA draws each edge pixel from "
-                        "several points of it: exact, and more points cost more. FXAA smooths the edges it finds "
-                        "in the finished 3D picture: cheap, a little softer. The 2D stays sharp either way.",
-                        {{"off", "Off"},
-                         {"fxaa", "FXAA"},
-                         {"msaa2", "MSAA 2x"},
-                         {"msaa4", "MSAA 4x"},
-                         {"msaa8", "MSAA 8x"},
-                         {"msaa4_fxaa", "MSAA 4x and FXAA"}},
+                        "several points of it: more points give smoother edges and cost more. The 2D stays sharp.",
+                        {{"off", "Off"}, {"msaa2", "MSAA 2x"}, {"msaa4", "MSAA 4x"}, {"msaa8", "MSAA 8x"}},
                         "off"));
   defs.push_back(choice(key::kFrameRate, "Graphics", "Frame rate",
                         "Draws the bottom screen's 3D at this many pictures a second, with the graphics hardware: "
@@ -422,12 +416,9 @@ TextureFilter texture_filter(const platform::Settings& settings) {
 
 bool hardware_3d(const platform::Settings& settings) { return settings.choice(key::k3DDrawing) == "hardware"; }
 
-AntiAliasing anti_aliasing(const platform::Settings& settings) {
+int msaa_samples(const platform::Settings& settings) {
   const std::string& v = settings.choice(key::kAntiAliasing);
-  AntiAliasing a;
-  a.fxaa = v == "fxaa" || v == "msaa4_fxaa";
-  a.samples = v == "msaa2" ? 2 : v == "msaa4" || v == "msaa4_fxaa" ? 4 : v == "msaa8" ? 8 : 1;
-  return a;
+  return v == "msaa2" ? 2 : v == "msaa4" ? 4 : v == "msaa8" ? 8 : 1;
 }
 
 nds::EdgeMarking edge_marking(const platform::Settings& settings) {

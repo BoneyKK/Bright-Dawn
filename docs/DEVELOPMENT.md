@@ -404,8 +404,25 @@ thickness* (`original`, the default) keeps them one DS pixel wide, so N
 pixels wide at N times the resolution; *1 pixel* (`pixel`) makes them one
 pixel wide at any resolution; *Off* (`off`) leaves them out. Above 1x they
 are drawn from the triangles' own pixels, as wide on every side and soft on
-their inner side, and the game's smoothing of polygon edges (anti-aliasing)
-is left out. *Widescreen (3D)* (Settings, Graphics: *Off*, the default,
+their inner side, and the game's smoothing of polygon edges (anti-aliasing:
+the DS blends a polygon's edge pixels by how much of them it covers) is
+left out. *Anti-aliasing* (Settings, Graphics; `--anti-aliasing`: `off`,
+the default, `msaa2`, `msaa4` or `msaa8`) smooths those edges in its place
+with MSAA, above 1x and in widescreen (at 1x without widescreen the DS's own
+smoothing is drawn, as the game asks): the scene's colours are drawn a
+second time into targets with 2, 4 or 8 points a pixel (`msaa_colour_` and
+the rest in `hardware_3d.h`), and resolved (averaged) into the scene's
+colour target. The depths and polygon numbers stay as one point a pixel
+draws them, so fog and outlines are as without it. The numbers' alpha (1
+where an opaque polygon is drawn) is resolved too, into `coverage_`: how
+much of each pixel opaque polygons cover. Compose puts such a pixel over
+the 2D below it by that much (`covers()` in `compose.frag`), where the DS's
+rule would put a pixel of the 3D in whole, so that a model's edge is smooth
+over a 2D background too. A device without the count asked for gets the
+nearest it has (a software Vulkan device has 4x alone), and the log says
+so. The 2D stays sharp. In battles the 3D reaches the screen through a
+display capture at the DS's resolution, so MSAA changes little there.
+*Widescreen (3D)* (Settings, Graphics: *Off*, the default,
 *16:9* or *16:10*; `--widescreen` for 16:9, `--widescreen 16:10` for
 16:10) shows the touch screen (the bottom screen) with the 3D scene at that
 aspect with the graphics hardware: the scene goes on 43 DS pixels further
@@ -950,7 +967,8 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   differs from the DS in that depths nearly equal at a cut can compare the
   other way at a higher resolution (a few pixels at the feet of a model
   standing in a translucent floor patch), and that the game's
-  anti-aliasing is left out.
+  anti-aliasing is left out (the *Anti-aliasing* setting's MSAA can take
+  its place).
 
 The shaders are kept compiled in `src/app/hardware_shaders.h`; after a
 change to `src/app/shaders`, run `tools/shaders/compile.py` (needs `glslangValidator`).

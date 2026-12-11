@@ -103,14 +103,14 @@ class Hardware3D {
   // Modern anti-aliasing of the 3D scene where the DS's own smoothing of
   // polygon edges is not drawn (above 1x, and in widescreen; at 1x the
   // DS's, as the frame asks): MSAA, the scene's colour drawn again with
-  // `samples` points a pixel (2, 4 or 8; 1 for none; the most the device has
-  // if fewer), its depths and polygon numbers (for outlines and fog) still
-  // from one point a pixel; and FXAA (shaders/fxaa.frag) on the scene alone,
-  // before the 2D is put over it. Either or both; a change draws the scene
-  // again.
-  void set_anti_aliasing(int samples, bool fxaa);
+  // `samples` points a pixel (2, 4 or 8; 1 for none; the nearest the device
+  // has if it has not that many), its depths and polygon numbers (for
+  // outlines and fog) still from one point a pixel. Compose puts an edge
+  // pixel over the 2D by how much opaque polygons cover it (coverage_). The
+  // 2D is put over the scene afterwards, so it stays sharp. A change draws
+  // the scene again.
+  void set_anti_aliasing(int samples);
   int msaa_samples() const { return msaa_samples_; }  // As in use: 1 for none.
-  bool fxaa() const { return fxaa_; }
 
   // At most `most` of its passes handed to the GPU and not yet done; 0 for
   // no limit (the default). With more, a pass waits for the oldest. The
@@ -123,8 +123,8 @@ class Hardware3D {
   // (nds::WideAspect::picture_width: 342 at 1x at 16:9, 308 at 16:10).
   static int picture_width(int scale, nds::WideAspect aspect) { return aspect.picture_width(scale); }
   // A wide picture's side at `scale`, in whole DS pixels (rounded down): how
-  // far the widescreen HUD moves an element (nds::WideHud): at 16:9, 43 at
-  // 1x and 2x, 42 at 3x and 4x; at 16:10, 26 and 25.
+  // far the widescreen HUD moves an element (nds::WideHud): 43 at 16:9 and
+  // 26 at 16:10, at every scale.
   static int side_shift(int scale, nds::WideAspect aspect) { return aspect.side_columns(scale); }
 
   // The capture numbered `number`, made as `recipe` says, `scale` times as
@@ -241,7 +241,8 @@ class Hardware3D {
     float clear_colour[4];     // The clear colour, as a pixel with no alpha holds it.
     std::uint32_t fog_table[8][4];
     // Outlines from the scene's polygon numbers and depths (above the DS's
-    // resolution, shaders/outline.frag): 1 where they are drawn.
+    // resolution, shaders/outline.frag): 1 where they are drawn; then 1
+    // where the coverage of MSAA is given (Hardware3D::coverage_).
     std::uint32_t outline[4];
     std::uint32_t outline_bounds[4];  // Where outlines can be: opaque_bounds().
     // Widescreen: 1; where the DS's screen starts and how much of the width
@@ -331,8 +332,6 @@ class Hardware3D {
   // The scene pipelines (by kind, and depth equal) drawing with `samples`
   // points a pixel into `out`. False if one could not be made.
   bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[16]);
-  // FXAA: scene_target_ smoothed into smoothed_.
-  void smooth_scene(SDL_GPUCommandBuffer* commands);
   // Copies `bytes` from `texture` (its whole, `width` by `height`) or from
   // `buffer` into `out`, waiting for the graphics hardware.
   bool download(SDL_GPUTexture* texture, int width, int height, SDL_GPUBuffer* buffer, std::uint32_t bytes, void* out);
@@ -353,19 +352,20 @@ class Hardware3D {
   SDL_GPUGraphicsPipeline* outline_pipeline_ = nullptr;   // shaders/outline.frag
   SDL_GPUGraphicsPipeline* resolve_pipeline_ = nullptr;   // shaders/resolve.frag
   SDL_GPUGraphicsPipeline* blur_pipeline_ = nullptr;      // shaders/blur.frag
-  SDL_GPUGraphicsPipeline* fxaa_pipeline_ = nullptr;      // shaders/fxaa.frag
   // Kept for the MSAA pipelines, made when asked for (set_anti_aliasing).
   SDL_GPUShader* scene_vertex_shader_ = nullptr;
   SDL_GPUShader* scene_fragment_shader_ = nullptr;
   SDL_GPUGraphicsPipeline* msaa_pipelines_[16] = {};  // As scene_pipelines_, with msaa_samples_ points.
   int msaa_samples_ = 1;
-  bool fxaa_ = false;
   SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the
   SDL_GPUTexture* msaa_numbers_ = nullptr;  // colour is kept (resolved into scene_target_).
   SDL_GPUTexture* msaa_depth_ = nullptr;
-  SDL_GPUTexture* smoothed_ = nullptr;  // FXAA: scene_target_ smoothed (smooth_scene()).
-  bool smoothed_now_ = false;           // smoothed_ holds the scene in scene_target_.
+  // MSAA: how much of each pixel opaque polygons cover (alpha), from
+  // msaa_numbers_. Compose puts a pixel they cover in part over what is
+  // below it by that much, where the DS rule would put it in whole.
+  SDL_GPUTexture* coverage_ = nullptr;
+  bool covered_now_ = false;  // coverage_ is the scene in scene_target_'s.
   SDL_GPUSampler* nearest_ = nullptr;
   SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
   SDL_GPUTexture* atlas_ = nullptr;

@@ -367,8 +367,7 @@ void GameScreen::apply_settings(bool first) {
   aspect_ = hardware ? ui::widescreen(s) : nds::kNotWide;
   wide_ = aspect_.wide();
   hardware_.set_wide(aspect_);
-  const ui::AntiAliasing aa = ui::anti_aliasing(s);
-  hardware_.set_anti_aliasing(aa.samples, aa.fxaa);
+  hardware_.set_anti_aliasing(ui::msaa_samples(s));
   console_->geometry().set_wide(aspect_);
   console_->display().set_sides(wide_);
   // Only the touch screen is ever wide: the top screen stays 4:3, also
@@ -2206,7 +2205,6 @@ void GameScreen::write_perf_report() {
     t.text("textures", st.choice(key::kTextures));
     t.text("anti_aliasing", st.choice(key::kAntiAliasing));
     t.number("msaa_samples", hardware ? hardware_.msaa_samples() : 1);
-    t.flag("fxaa", hardware && hardware_.fxaa());
     t.text("arrangement", st.choice(key::kArrangement));
     t.number("window_width", w);
     t.number("window_height", h);

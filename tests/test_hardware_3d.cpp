@@ -486,6 +486,60 @@ TEST(hardware_outlines_keep_their_thickness_at_3x) {
   }
 }
 
+// MSAA above 1x: a slanting edge over the 2D (here black) gets pixels
+// between the polygon's colour and the 2D's, by how much of each the
+// polygon covers; inside and outside the polygon nothing changes, and
+// outlines (from the scene's single points a pixel) are as before.
+TEST(hardware_msaa_smooths_slanting_edges_and_keeps_the_rest) {
+  constexpr int kScale = 2, kRow = kWidth * kScale;
+  constexpr u32 kRed = 0x0000FF;
+  const auto draw = [](int samples, bool outlined) {
+    Hardware3D& h = hardware();
+    h.set_anti_aliasing(samples);
+    Frame f;
+    f.r.set_edge_marking(outlined ? PolygonRenderer::EdgeMarking::OriginalThickness : PolygonRenderer::EdgeMarking::Off);
+    f.control(outlined ? PolygonRenderer::kEdgeMarking : 0);
+    f.io.write(PolygonRenderer::kEdgeColours + 2, 2, 0x03E0);  // Green, for numbers 8 to 15.
+    f.polygon({Frame::vertex(10, 10, 63, 0x100), Frame::vertex(10, 60, 63, 0x100), Frame::vertex(80, 60, 63, 0x100)},
+              kOpaque | number(8));
+    f.polygon({Frame::vertex(100, 10, 63, 0x100), Frame::vertex(100, 40, 63, 0x100),
+               Frame::vertex(130, 40, 63, 0x100), Frame::vertex(130, 10, 63, 0x100)},
+              kOpaque | number(8));
+    return f.graphics_hardware(kScale);
+  };
+  const std::vector<u32> sharp = draw(1, false);
+  const std::vector<u32> smooth = draw(4, false);
+  const int samples = hardware().msaa_samples();
+  const std::vector<u32> sharp_outlined = draw(1, true);
+  const std::vector<u32> smooth_outlined = draw(4, true);
+  hardware().set_anti_aliasing(1);
+  if (samples == 1) SKIP("the graphics device has no MSAA");
+
+  int between = 0, changed_away = 0;
+  for (int y = 0; y < kHeight * kScale; ++y)
+    for (int x = 0; x < kRow; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y * kRow + x);
+      const u32 a = sharp[i] & 0xFFFFFF, b = smooth[i] & 0xFFFFFF;
+      CHECK(a == kRed || a == 0);
+      // Near the slanting edge (x - 2 * 10 = (y - 2 * 10) * 70 / 50).
+      const double across = (x + 0.5 - 20.0) - (y + 0.5 - 20.0) * 70.0 / 50.0;
+      const bool near_slant = y >= 18 && y < 122 && std::abs(across) < 3.0;
+      if (b != 0 && b != kRed) {
+        CHECK((b & 0xFFFF00) == 0);  // Only less red.
+        if (near_slant) ++between;
+      }
+      if (a != b && !near_slant) ++changed_away;
+    }
+  CHECK(between > 40);
+  CHECK(changed_away == 0);
+  // The square's outlines lie on whole pixels, so MSAA leaves them as they were.
+  for (int y = 18; y < 82; ++y)
+    for (int x = 198; x < 262; ++x) {
+      const std::size_t i = static_cast<std::size_t>(y * kRow + x);
+      CHECK((sharp_outlined[i] & 0xFFFFFF) == (smooth_outlined[i] & 0xFFFFFF));
+    }
+}
+
 // Above 1x, outlines are as thick on every side: one DS pixel (4 pixels at
 // 4x) across a straight edge and across a slanting one, measured square to
 // the edge, soft on the inner side; none along an edge two polygons of one

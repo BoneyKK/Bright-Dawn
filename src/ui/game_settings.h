@@ -139,13 +139,8 @@ int resolution_3d(const platform::Settings& settings, int shown_height);
 // any resolution, or one pixel of the resolution drawn at.
 nds::EdgeMarking edge_marking(const platform::Settings& settings);
 // Modern anti-aliasing of the 3D scenes with the graphics hardware (where
-// the DS's own smoothing is not drawn): MSAA's points a pixel (1 for none)
-// and whether FXAA is on.
-struct AntiAliasing {
-  int samples = 1;
-  bool fxaa = false;
-};
-AntiAliasing anti_aliasing(const platform::Settings& settings);
+// the DS's own smoothing is not drawn): MSAA's points a pixel, 1 for none.
+int msaa_samples(const platform::Settings& settings);
 // Widescreen's aspect (Off, 16:9 or 16:10): nds::kNotWide for Off. With
 // the graphics hardware only (the caller checks).
 nds::WideAspect widescreen(const platform::Settings& settings);
