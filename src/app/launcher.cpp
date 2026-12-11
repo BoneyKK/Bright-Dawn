@@ -170,6 +170,11 @@ void Launcher::add_output(std::string_view text) {
 void Launcher::start_build() {
   if (building()) return;
   begin_build_output();
+  if (setup_ && music_with_build_ && !music_.busy() && ui::download_url(music_pack_link()) &&
+      ui::music_files(music_folder(app_.user_data)) == 0) {
+    add_output("Downloading the music pack too, into the music folder.");
+    start_music_download();
+  }
   if (python_.found) {
     start_builder(python_.command);
     return;
@@ -428,6 +433,13 @@ void Launcher::draw_setup() {
   draw_rom_chooser();
   ImGui::Spacing();
   draw_build_controls();
+  // The music pack with the build, where it can be had and is not here yet.
+  if (!building() && !music_.busy() && music_.state() != MusicDownload::State::Done &&
+      ui::download_url(music_pack_link())) {
+    ImGui::Checkbox("Download the music pack too", &music_with_build_);
+    explain("Download the music pack from Google Drive while the game is built, into the music folder (not "
+            "if it has music in it already). It can also be downloaded later, on the Build page.");
+  }
   if (!building() && built_state_ == BuiltState::Ready) {
     const bool go_on = button("Go on to the launcher", ImVec2(em * 14, em * 2.2f));
     if (go_on) {
@@ -925,6 +937,14 @@ std::string Launcher::music_pack_link() const {
   return app_.options.music_pack_url.empty() ? std::string(ui::kMusicPackLink) : app_.options.music_pack_url;
 }
 
+void Launcher::start_music_download() {
+  const std::optional<std::string> url = ui::download_url(music_pack_link());
+  if (!url || music_.busy()) return;
+  std::string error;
+  if (!music_.start(*url, std::string(ui::kMusicPackSha256), app_.user_data, error))
+    log::warning("music", "the music pack: " + error);
+}
+
 void Launcher::draw_music_pack() {
   heading("Music pack");
   note("Music of higher quality in place of the game's own, downloaded into the music folder in the user data "
@@ -946,11 +966,8 @@ void Launcher::draw_music_pack() {
   } else {
     ImGui::BeginDisabled(!url || music.empty());
     const bool done = music_.state() == MusicDownload::State::Done;
-    if (button(done ? "Download it again" : "Download the music pack", ImVec2(em * 14, em * 2.2f))) {
-      std::string error;
-      if (!music_.start(*url, std::string(ui::kMusicPackSha256), app_.user_data, error))
-        log::warning("music", "the music pack: " + error);
-    }
+    if (button(done ? "Download it again" : "Download the music pack", ImVec2(em * 14, em * 2.2f)))
+      start_music_download();
     ImGui::EndDisabled();
     explain(url ? "Download the music pack from Google Drive and put it in the music folder."
                 : "The music pack is not available yet.");

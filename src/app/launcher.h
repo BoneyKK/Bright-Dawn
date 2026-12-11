@@ -129,6 +129,9 @@ class Launcher {
   // The music pack: its button (or Stop, and how far it is), its result,
   // and what is in the music folder now.
   void draw_music_pack();
+  // Starts the music pack's download into the music folder, if it has a
+  // link and none is running; the log says why it could not start.
+  void start_music_download();
   // The link the music pack is downloaded from: --music-pack-url, or the
   // pack's own (ui/music_download.h); empty if there is none yet.
   std::string music_pack_link() const;
@@ -206,6 +209,9 @@ class Launcher {
   bool build_failed_ = false;
 
   MusicDownload music_;
+  // The setup: the music pack is downloaded when the build starts (a box,
+  // ticked at first), where the music folder has no music yet.
+  bool music_with_build_ = true;
   std::size_t music_count_ = 0;  // The pieces of music in the music folder, as last counted,
   std::uint64_t music_counted_at_ = 0;  // when (SDL's ticks),
   MusicDownload::State music_counted_state_ = MusicDownload::State::Idle;  // and the download's state then.

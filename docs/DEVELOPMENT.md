@@ -229,7 +229,10 @@ stb_vorbis (`third_party/stb`).
 
 The setup page and the launcher's Build page offer the music pack: *Download
 the music pack* fetches a ZIP archive of such files from Google Drive and puts
-it in the music folder (`src/app/music_download.h`). curl downloads it into
+it in the music folder (`src/app/music_download.h`). On the setup page, *Download
+the music pack too* (ticked at first, shown while the pack has a link) starts
+that download together with the build, where the music folder has no music
+in it yet. curl downloads it into
 `music.download` in the user data folder; Windows's tar, or elsewhere
 Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
 nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
