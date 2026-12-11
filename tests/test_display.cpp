@@ -705,9 +705,9 @@ TEST(display_finds_how_the_game_blurred_a_kept_capture) {
   CHECK(Display::blur_between(nothing, other).radius == -1);
 }
 
-// Widescreen, the backgrounds that go on at the sides of a line drawn by
-// the graphics hardware: those under the 3D layer; with no 3D layer, those
-// under the ones nearest the top (the text), or all if all are as near.
+// Widescreen, the backgrounds that can cover those under them at the sides
+// of a line: those under the 3D layer; with no 3D layer, those under the
+// ones nearest the top (the text), or all if all are as near.
 TEST(display_engine_backgrounds_at_the_sides) {
   const auto words = [](u32 control, u32 b0, u32 b1, u32 b2, u32 b3) {
     std::array<u32, bd::nds::Frame2D::kWords> w{};

@@ -865,6 +865,13 @@ bool Hardware3D::read_2d(std::vector<std::uint32_t>& pixels) {
   return download(screen_, kScreenWidth, kScreenHeight, nullptr, kScreenBytes, pixels.data());
 }
 
+bool Hardware3D::read_sides(std::vector<std::uint32_t>& pixels) {
+  if (sides_ == nullptr) return false;
+  constexpr int kAcross = 2 * nds::DisplayEngine::kSideColumns;
+  pixels.resize(static_cast<std::size_t>(kAcross) * kScreenHeight);
+  return download(sides_, kAcross, kScreenHeight, nullptr, static_cast<std::uint32_t>(pixels.size() * 4), pixels.data());
+}
+
 bool Hardware3D::read_screen(int which, std::vector<std::uint32_t>& pixels) {
   if (scale_ == 0) return false;
   const int width = width_, height = kScreenHeight * scale_;

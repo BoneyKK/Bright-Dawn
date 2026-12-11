@@ -208,10 +208,11 @@ void DisplayEngine::draw_layers(int line, bool side) {
 void DisplayEngine::draw_background(unsigned n, int line) {
   if (origin_ != 0) {
     // At a side: none fixed to the screen (past its edge it would start
-    // again); and where one is at the screen's edge (find_side_covers()),
-    // none under it either; but what the widescreen HUD moved there.
+    // again), unless it goes on plain (plain_beyond()); and where one is at
+    // the screen's edge (find_side_covers()), none under it either; but
+    // what the widescreen HUD moved there.
     if (!(hud_ != nullptr && hud_->moves(n, line))) {
-      if (fixed_at_sides(n)) return;
+      if (fixed_at_sides(n) && !plain_here(n)) return;
       const int cover = side_cover_[origin_ < 0 ? 0 : 1];
       if (cover >= 0) {
         const u32 priority = background_control_[n] & 3, cover_priority = background_control_[cover] & 3;
@@ -284,11 +285,92 @@ void DisplayEngine::find_side_covers(int line) {
         const int edge = side == 0 ? 0 : kWidth - 1;
         if (found[side] || top_[static_cast<std::size_t>(edge)].layer != n) continue;
         found[side] = true;
-        if (fixed_at_sides(n)) side_cover_[side] = static_cast<int>(n);
+        const unsigned plain = side == 0 ? kPlainLeft : kPlainRight;
+        if (fixed_at_sides(n) && ((plain_ >> n) & plain) == 0) side_cover_[side] = static_cast<int>(n);
       }
     }
   origin_ = keep_origin;
   columns_ = keep_columns;
+}
+
+bool DisplayEngine::fixed_pixel(unsigned n, int line, int x, std::uint32_t& colour) {
+  const unsigned mode = control_ & 7;
+  if (n < 2 || mode == 0 || (n == 2 && (mode == 1 || mode == 3))) return tile_pixel(n, line, x, colour);
+  // Through a matrix that neither turns it nor makes it larger, repeated,
+  // 256 across, its left edge at the screen's (fixed_at_sides()): the
+  // picture's column x, on the row the line starts on.
+  const unsigned m = n - 2;
+  const u32 bg_control = background_control_[n];
+  const bool extended = (n == 3 && mode >= 3) || (n == 2 && mode == 5);
+  const bool second = which_ == kSub;
+  if (extended && (bg_control & (1u << 7)) != 0) {
+    const int size_y = kBitmapSizes[(bg_control >> 14) & 3][1];
+    const u32 data = vram_ + ((bg_control << 6) & 0x7C000);
+    const u32 y = static_cast<u32>((line_y_[m] >> 8) & (size_y - 1));
+    if ((bg_control & (1u << 2)) != 0) {
+      const u32 pixel = read(data + (y * kWidth + static_cast<u32>(x)) * 2, 2);
+      colour = six_bits_each(pixel);
+      return (pixel & 0x8000) != 0;
+    }
+    const u32 number = read(data + y * kWidth + static_cast<u32>(x), 1);
+    colour = colour_of(number);
+    return number != 0;
+  }
+  const u32 map = vram_ + ((bg_control << 3) & 0x0F800) + ((control_ >> 11) & 0x70000);
+  const u32 pixels = vram_ + ((bg_control << 12) & 0x3C000) + ((control_ >> 8) & 0x70000);
+  const int size = 128 << ((bg_control >> 14) & 3);
+  const u32 y = static_cast<u32>((line_y_[m] >> 8) & (size - 1));
+  const u32 column = static_cast<u32>(x);
+  if (!extended) {
+    const u32 tile = read(map + (y / 8) * static_cast<u32>(size / 8) + column / 8, 1);
+    const u32 number = read(pixels + tile * 64 + (y & 7) * 8 + (column & 7), 1);
+    colour = colour_of(number);
+    return number != 0;
+  }
+  const u32 entry = read(map + ((y / 8) * static_cast<u32>(size / 8) + column / 8) * 2, 2);
+  const bool palettes = (control_ & kExtendedPalettes) != 0;
+  if (palettes && video_.extended_palette(second, n, 0) < 0) return false;
+  const u32 row = (entry & (1u << 11)) != 0 ? 7 - (y & 7) : (y & 7);
+  const u32 across = (entry & (1u << 10)) != 0 ? 7 - (column & 7) : (column & 7);
+  const u32 number = read(pixels + (entry & 0x3FF) * 64 + row * 8 + across, 1);
+  if (palettes) {
+    const u32 at = ((entry >> 3) & 0x1E00) + number * 2;
+    colour = six_bits_each(static_cast<u32>(video_.extended_palette(second, n, at) |
+                                             video_.extended_palette(second, n, at + 1) << 8));
+  } else {
+    colour = colour_of(number);
+  }
+  return number != 0;
+}
+
+unsigned DisplayEngine::plain_beyond(int line) {
+  const unsigned mode = control_ & 7;
+  if (mode >= 6 || line < 0 || line >= kHeight) return 0;
+  unsigned plain = 0;
+  for (unsigned n = 0; n < 4; ++n) {
+    if ((control_ & (kShowBackground0 << n)) == 0 || (n == 0 && which_ == kMain && (control_ & kBackground0Is3D) != 0) ||
+        !fixed_at_sides(n))
+      continue;
+    // At the left side the picture's last kSideColumns go on, at the right
+    // its first: plain where they are all see-through as the screen's edge
+    // pixel beside them is, or all solid and each part within kPlainSlack
+    // of its.
+    for (int side = 0; side < 2; ++side) {
+      const int edge = side == 0 ? 0 : kWidth - 1;
+      const int first = side == 0 ? kWidth - kSideColumns : 0;
+      u32 want = 0, colour = 0;
+      const bool solid = fixed_pixel(n, line, edge, want);
+      bool same = true;
+      for (int x = first; x < first + kSideColumns && same; ++x) {
+        same = fixed_pixel(n, line, x, colour) == solid;
+        for (unsigned shift = 0; shift < 18 && same && solid; shift += 6)
+          same = std::max(part_of(colour, shift), part_of(want, shift)) - std::min(part_of(colour, shift), part_of(want, shift)) <=
+                 kPlainSlack;
+      }
+      if (same) plain |= (side == 0 ? kPlainLeft : kPlainRight) << n;
+    }
+  }
+  return plain;
 }
 
 void DisplayEngine::draw_line(int line) {
@@ -304,6 +386,7 @@ void DisplayEngine::draw_line(int line) {
     }
     const unsigned direction = master_brightness_ >> 14;
     const u32 factor = std::min<u32>(master_brightness_ & 0x1F, 16);
+    plain_ = plain_beyond(line);
     find_side_covers(line);
     for (int side = 0; side < 2; ++side) {
       origin_ = side == 0 ? -kSideColumns : kWidth;
@@ -459,7 +542,9 @@ void DisplayEngine::record_line(int line, Frame2D& frame, std::uint32_t palette_
   w[20] = pair(blend_brightness_, master_brightness_);
   w[21] = palette_copy;
   w[22] = sprite_copy;
-  w[23] = 0;
+  // Widescreen: the backgrounds fixed to the screen that go on plain at the
+  // sides (plain_beyond()).
+  w[23] = sides_ ? plain_beyond(line) << kPlainShift : 0;
   if (!move_on) return;
   // As draw_line(): the matrix backgrounds drawn move on a line, and what
   // is not carried out is noted.
@@ -812,10 +897,10 @@ void DisplayEngine::draw_tiles_moved(unsigned background, int line) {
     if (from == HudPlan::kEmpty) continue;
     if (from == x && origin_ != 0) {
       // As draw_tiles() at a side: none for a background fixed to the
-      // screen; else its map goes on, and what the HUD moved away from the
-      // column it repeats is not shown again.
+      // screen (unless it goes on plain); else its map goes on, and what the
+      // HUD moved away from the column it repeats is not shown again.
       const bool wide_map = (bg_control & (1u << 14)) != 0;
-      if (!wide_map && (scroll_x_[background] & 0x1FF) == 0) continue;
+      if (!wide_map && (scroll_x_[background] & 0x1FF) == 0 && !plain_here(background)) continue;
       if (!wide_map && hud_->covers(background, line, x & (kWidth - 1))) continue;
     }
     if (tile_pixel(background, line, from, colour)) place(background, i, colour);
@@ -832,8 +917,9 @@ void DisplayEngine::draw_tiles(unsigned background, int line) {
     // A side: the background's own map goes on past the screen's edge, as
     // the DS would show it on a wider screen (a map 256 across starts
     // again). One 256 across that is not scrolled across is taken to be
-    // fixed to the screen (a text box): it has nothing past its edge.
-    if ((bg_control & (1u << 14)) == 0 && (scroll_x_[background] & 0x1FF) == 0) return;
+    // fixed to the screen (a text box): it has nothing past its edge, unless
+    // it goes on plain (plain_beyond()).
+    if ((bg_control & (1u << 14)) == 0 && (scroll_x_[background] & 0x1FF) == 0 && !plain_here(background)) return;
     u32 colour = 0;
     for (int i = 0; i < columns_; ++i)
       if (tile_pixel(background, line, origin_ + i, colour)) place(background, i, colour);

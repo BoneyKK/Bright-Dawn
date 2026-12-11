@@ -7,18 +7,20 @@
 //
 // Widescreen (u_engine.w is 1): the main engine's sides instead, kSide
 // columns left of each line then kSide right of it, as compose.frag's
-// u_sides holds them. Of the layers, only the 3D layer's marks and one
-// background go on there: of those under the 3D layer, or under the text
-// and icons (nds::DisplayEngine::side_backgrounds()), the one nearest the
-// top with a pixel at the screen's edge on that line (a menu's
-// background). A tiled background goes on as its map does at the same
-// scroll (a map 256 across starts again), one through a matrix as its
-// matrix takes it (repeated or not); a tiled one 256 across that is not
-// scrolled across is fixed to the screen (a text box) and has nothing
-// there. Never mirrored or stretched, nor an edge pixel repeated
-// (nds::DisplayEngine::set_sides). Text, icons and sprites stay on the
-// DS's 256 columns (but for the HUD's, below); the windows are as at the
-// edge.
+// u_sides holds them, as the processor draws them: every layer shown, each
+// with its own scroll, priority, windows (as at the edge) and blending,
+// and the sprites that reach past the screen's edge. A tiled background
+// goes on as its map does at the same scroll (a map 256 across starts
+// again), one through a matrix as its matrix takes it (repeated or not); a
+// tiled one 256 across that is not scrolled across, or a matrix one 256
+// across repeated, is fixed to the screen (a text box) and has nothing
+// there, unless the columns the DS would wrap round to are plain as at the
+// edge (bits from 8 of the line's word 23: nds::DisplayEngine::
+// plain_beyond()). Where such a fixed one is the background nearest the
+// top at the screen's edge, of those under the 3D layer or the text
+// (nds::DisplayEngine::side_backgrounds()), it covers those under it: the
+// backdrop shows (side_cover()). Never mirrored or stretched, nor an edge
+// pixel repeated (nds::DisplayEngine::set_sides).
 // Where that background is a bitmap in the place of a kept display capture
 // (bit 0 or 1 of the line's word 23, for background 2 or 3: nds::Display::
 // capture_at_sides()), the pixel is marked to show the capture (the lowest
@@ -64,6 +66,7 @@ uint w[24];
 uint palette_at, sprites_at;
 bool second_engine;
 int line;
+int x;
 
 // --- Video memory, as nds::VideoMemory::peek() reads it.
 
@@ -161,6 +164,10 @@ uint blend_control() { return w[19] & 0xFFFFu; }
 uint blend_alpha() { return w[19] >> 16; }
 uint blend_brightness() { return w[20] & 0xFFFFu; }
 uint master_brightness() { return w[20] >> 16; }
+// Widescreen: background `n`, fixed to the screen, goes on plain at this
+// side (nds::DisplayEngine::plain_beyond(), word 23 from bit 8: the left
+// side's a bit each from bit 8, the right's from bit 12).
+bool plain_here(uint n) { return ((w[23] >> (8u + n + (x < 0 ? 0u : 4u))) & 1u) != 0u; }
 
 // --- The layers' pixels at this pixel.
 
@@ -173,7 +180,6 @@ struct Dot {
 
 Dot top, below;
 bool sprite_window;
-int x;
 int window_x;  // x, or at a side the screen's edge.
 
 // --- The widescreen HUD's moves (nds::HudPlan).
@@ -224,6 +230,17 @@ bool hud_moved_here(uint layer) {
   return q != hud_x && q != kEmpty;
 }
 
+// Whether an area of background `layer` is on this line (nds::HudPlan::moves()).
+bool hud_moves_line(uint layer) {
+  if (!hud_on) return false;
+  for (uint i = 0u; i < hud_areas; ++i) {
+    const uint w1 = lines[kHudAt + 34 + 3 * int(i)], w2 = lines[kHudAt + 35 + 3 * int(i)];
+    if ((((w2 >> 16) & 0xFFu) & (1u << layer)) != 0u && line >= (int(w1 << 16) >> 16) && line < (int(w1) >> 16))
+      return true;
+  }
+  return false;
+}
+
 int hud_sprite_dx(uint i) {
   if (!hud_sprites) return 0;
   return int(lines[kHudAt + 1 + int(i / 4u)] << (24u - 8u * (i % 4u))) >> 24;
@@ -263,16 +280,6 @@ void draw_sprites(bool window_pass) {
   const uint c = control();
   const bool side = u_engine.w != 0u;
   for (uint i = 0u; i < 128u; ++i) {
-    // At a side, only the sprites the widescreen HUD moves: the next one
-    // from the bits of those (nds::HudPlan::kMovedSpritesAt).
-    if (side) {
-      const uint bits = lines[kHudAt + kHudMovedAt + int(i / 32u)] >> (i % 32u);
-      if (bits == 0u) {
-        i |= 31u;
-        continue;
-      }
-      i += uint(findLSB(bits));
-    }
     const uint a0 = sprite_word(i * 8u);
     const uint kind = (a0 >> 10) & 3u;
     if (((a0 >> 8) & 3u) == 2u || (kind == 2u) != window_pass) continue;
@@ -294,6 +301,8 @@ void draw_sprites(bool window_pass) {
     int sx = int(a1 & 0x1FFu);
     if (sx >= kWidth) sx -= 512;
     sx += hud_dx;
+    // At a side, only those that reach the screen (or are moved there).
+    if (side && hud_dx == 0 && (sx >= kWidth || sx + room_x <= 0)) continue;
     // Which pixel of its room is at this pixel.
     const bool mirrored = !matrix && (a1 & (1u << 12)) != 0u;
     const int j = mirrored ? sx + width - 1 - x : x - sx;
@@ -423,8 +432,9 @@ void draw_tiles(uint background) {
       return;
     hx = q != hud_x ? q : x;
   }
-  // At a side, one fixed to the screen only where the HUD moved it there.
-  if ((x < 0 || x >= kWidth) && hx == x && fixed_to_screen(background)) return;
+  // At a side, one fixed to the screen only where the HUD moved it there,
+  // or where it goes on plain (plain_here()).
+  if ((x < 0 || x >= kWidth) && hx == x && fixed_to_screen(background) && !plain_here(background)) return;
   const uint x_in = (uint(hx) + scroll_x(background)) & 0x1FFu;
   uint entry_at = map + ((x_in & 0xF8u) >> 2);
   if (x_in >= 256u && (bg_control & (1u << 14)) != 0u) entry_at += 0x800u;
@@ -613,9 +623,8 @@ bool fixed_at_sides(uint n) {
 
 // At a side: of side_backgrounds(), the one nearest the top with a pixel at
 // the screen's edge on this line, on this side; -1 for none. One fixed to
-// the screen (fixed_at_sides()) does not go on (draw_side_layer()), nor
-// does any under it: the backdrop shows
-// (nds::DisplayEngine::find_side_covers()).
+// the screen (fixed_at_sides()) that does not go on plain (plain_here())
+// covers those under it (side_cover()).
 int side_base() {
   const uint candidates = side_backgrounds();
   const int keep = x;
@@ -645,13 +654,24 @@ int side_base() {
   return found;
 }
 
-// At a side, background `n` (side_base()'s choice, or one the widescreen
-// HUD moved here).
-void draw_side_layer(uint n) {
-  // Fixed to the screen (past its edge it would start again): only where
-  // the HUD moved it here.
-  if (fixed_at_sides(n) && !hud_moved_here(n)) return;
-  draw_layer(n);
+// At a side (nds::DisplayEngine::find_side_covers()): side_base() if it
+// is fixed to the screen and does not go on plain, which covers those under
+// it on the DS: neither it nor they go on there, and the backdrop shows;
+// else -1.
+int side_cover(int base) {
+  return base >= 0 && fixed_at_sides(uint(base)) && !plain_here(uint(base)) ? base : -1;
+}
+
+// At a side, whether background `n` goes on there (as nds::DisplayEngine::
+// draw_background() has it): not under the cover, and not fixed to the
+// screen unless it goes on plain; but what the widescreen HUD moves on the
+// line (where it moved it, draw_tiles() says).
+bool goes_on_at_side(uint n, int cover) {
+  if (hud_moves_line(n)) return true;
+  if (fixed_at_sides(n) && !plain_here(n)) return false;
+  if (cover < 0) return true;
+  const uint priority = background_control(n) & 3u, cover_priority = background_control(uint(cover)) & 3u;
+  return !(priority > cover_priority || (priority == cover_priority && int(n) > cover));
 }
 
 uint eight_bits(uint six) { return (six & 0x3Fu) << 2 | (six & 0x3Fu) >> 4; }
@@ -680,7 +700,7 @@ void main() {
   below = top;
   sprite_window = false;
   const uint c = control();
-  if ((c & (1u << 12)) != 0u && (!side || hud_sprites)) {
+  if ((c & (1u << 12)) != 0u) {
     if ((c & (1u << 15)) != 0u) draw_sprites(true);
     draw_sprites(false);
   }
@@ -690,40 +710,31 @@ void main() {
   bool shown2 = (c & (1u << 10)) != 0u, shown3 = (c & (1u << 11)) != 0u;
   const int base = side ? side_base() : -1;
   if (side) {
-    // Only that background, and the 3D layer.
-    // And what the widescreen HUD moved here.
-    shown0 = shown0 && (base == 0 || (!second_engine && (c & (1u << 3)) != 0u) || hud_moved_here(0u));
-    shown1 = shown1 && (base == 1 || hud_moved_here(1u));
-    shown2 = shown2 && (base == 2 || hud_moved_here(2u));
-    shown3 = shown3 && (base == 3 || hud_moved_here(3u));
+    // Each background that goes on there, and the 3D layer.
+    const int cover = side_cover(base);
+    shown0 = shown0 && ((!second_engine && (c & (1u << 3)) != 0u) || goes_on_at_side(0u, cover));
+    shown1 = shown1 && goes_on_at_side(1u, cover);
+    shown2 = shown2 && goes_on_at_side(2u, cover);
+    shown3 = shown3 && goes_on_at_side(3u, cover);
   }
   if (mode == 6u) {
-    if (shown2) {
-      if (side) draw_side_layer(2u);
-      else draw_large(2u);
-    }
+    if (shown2) draw_large(2u);
   } else if (mode != 7u) {
     if (shown3) {
-      if (side) draw_side_layer(3u);
-      else if (mode == 0u) draw_tiles(3u);
+      if (mode == 0u) draw_tiles(3u);
       else if (mode <= 2u) draw_matrix_tiles(3u);
       else draw_extended(3u);
     }
     if (shown2) {
-      if (side) draw_side_layer(2u);
-      else if (mode == 0u || mode == 1u || mode == 3u) draw_tiles(2u);
+      if (mode == 0u || mode == 1u || mode == 3u) draw_tiles(2u);
       else if (mode == 2u || mode == 4u) draw_matrix_tiles(2u);
       else draw_extended(2u);
     }
-    if (shown1) {
-      if (side) draw_side_layer(1u);
-      else draw_tiles(1u);
-    }
+    if (shown1) draw_tiles(1u);
     if (shown0) {
       // The main engine's 3D layer: marked, for the graphics hardware's
       // scene (the processor's picture is not drawn here).
       if (!second_engine && (c & (1u << 3)) != 0u) mark = mark_3d();
-      else if (side) draw_side_layer(0u);
       else draw_tiles(0u);
     }
   }

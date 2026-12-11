@@ -133,6 +133,77 @@ TEST(wide_hud_extends_a_bar_with_its_ends_at_the_new_ends) {
   }
 }
 
+// The status screen's details (the menu's Status, then a character): the
+// box of the character's numbers at the top left, a frame of nine flat
+// pieces 8..136 by 8..144, goes to the wide screen's left edge with its
+// text and its sprites (the portrait, the djinn); the character's model
+// (not flat) and what is outside the box stay where they are. At 16:9 and
+// at 16:10. Its coins box is still the coins box.
+TEST(wide_hud_moves_the_status_box_to_the_left_side) {
+  for (const int shift : {bd::nds::kWide16x9.side_columns(1), bd::nds::kWide16x10.side_columns(1)}) {
+    Frame in;
+    constexpr u32 kParchment = 0x32c00c80;
+    const float xs[4] = {8, 72, 72, 136}, ys[4] = {8, 48, 56, 144};
+    for (int row = 0; row < 3; ++row)
+      for (int column = 0; column < 3; ++column)
+        rectangle(in, xs[column], ys[row], xs[column + 1], ys[row + 1], 0, 128, kParchment);
+    // The model: a polygon with perspective, at the right.
+    rectangle(in, 170, 40, 250, 160, 0, 128, 0x12432480);
+    in.polygons.back().flat = false;
+    // The band at the bottom, across the wide picture.
+    rectangle(in, -50, 168, 306, 184, 0, 128, 0x20000000);
+    WideHud hud;
+    hud.set_shift(shift);
+    Frame out;
+    hud.apply_3d(in, out);
+    REQUIRE(out.polygons.size() == in.polygons.size());
+    for (std::size_t i = 0; i < 9; ++i) CHECK(left_of(out, i) == left_of(in, i) - shift);
+    CHECK(left_of(out, 9) == 170 && right_of(out, 9) == 250);
+    CHECK(left_of(out, 10) == -50 && right_of(out, 10) == 306);
+    CHECK(hud.found() == "status box");
+    // Its text (background 1) and its sprites with it: the portrait at
+    // (16, 16), a djinni at (56, 40); a sprite outside it stays.
+    std::array<std::uint8_t, 0x400> sprites{};
+    for (unsigned n = 0; n < 128; ++n) sprites[n * 8 + 1] = 2;  // Off.
+    const auto sprite = [&](unsigned n, int x, int y, unsigned shape, unsigned size) {
+      sprites[n * 8] = static_cast<std::uint8_t>(y);
+      sprites[n * 8 + 1] = static_cast<std::uint8_t>(shape << 6);
+      sprites[n * 8 + 2] = static_cast<std::uint8_t>(x);
+      sprites[n * 8 + 3] = static_cast<std::uint8_t>((x >> 8 & 1) | size << 6);
+    };
+    sprite(0, 16, 16, 0, 2);   // 32 by 32.
+    sprite(1, 56, 40, 0, 0);   // 8 by 8.
+    sprite(2, 200, 170, 0, 1);  // 16 by 16: at the band.
+    WideHud::Screen2D screen;
+    screen.text_layer = 1;
+    screen.sprites = sprites.data();
+    screen.sprites_on = true;
+    const HudPlan& plan = hud.plan_2d(screen);
+    REQUIRE(plan.on);
+    CHECK(plan.sprite_dx[0] == -shift && plan.sprite_dx[1] == -shift && plan.sprite_dx[2] == 0);
+    CHECK(plan.source_x(1, 60, 20 - shift) == 20);
+    CHECK(plan.source_x(1, 60, 20) == 20 + shift);
+    CHECK(plan.source_x(1, 176, 20) == 20);
+    // A touch on the box goes to it.
+    CHECK(plan.touch_x(30 - shift, 60) == 30);
+    // Not the shape of the box (narrower): not moved.
+    Frame narrow;
+    for (int row = 0; row < 3; ++row)
+      for (int column = 0; column < 3; ++column)
+        rectangle(narrow, xs[column], ys[row], column == 2 ? 120 : xs[column + 1], ys[row + 1], 0, 128, kParchment);
+    hud.apply_3d(narrow, out);
+    CHECK(same_frames(narrow, out));
+    // A coins box in the region is the coins box, and moves as it does.
+    Frame coins;
+    rectangle(coins, 0, 101, 8, 135, 0, 128, kFrameTexture);
+    rectangle(coins, 8, 101, 56, 135, 128, 256, kFrameTexture);
+    rectangle(coins, 56, 101, 64, 135, 256, 384, kFrameTexture);
+    hud.apply_3d(coins, out);
+    CHECK(hud.found() == "coins");
+    CHECK(left_of(out, 0) == -shift);
+  }
+}
+
 // A box that cannot be matched (another polygon partly over its place, as
 // while a box opens) stays where the game put it; so does its text.
 TEST(wide_hud_leaves_an_element_it_cannot_match_centred) {

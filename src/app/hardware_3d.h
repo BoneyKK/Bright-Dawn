@@ -185,6 +185,11 @@ class Hardware3D {
   // uploaded, as red, green, blue and the mark (bits 24 to 31 of nds::
   // DisplayEngine's colours) bytes, red lowest, 256 by 192.
   bool read_2d(std::vector<std::uint32_t>& pixels);
+  // For tests and checks, widescreen: the main engine's sides as the last
+  // picture with its lines drew them (engine2d.frag), as read_2d() has the
+  // screen: of each line nds::DisplayEngine::kSideColumns left of the
+  // screen, then as many right of it; or as given (Picture::sides).
+  bool read_sides(std::vector<std::uint32_t>& pixels);
   // The captures kept are no longer the console's (it was started anew, and
   // numbers its captures from 1 again).
   void forget_captures() {

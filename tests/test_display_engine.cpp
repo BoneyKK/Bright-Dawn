@@ -992,19 +992,45 @@ TEST(display_widescreen_sides_of_tiled_backgrounds) {
   CHECK(f.at(0) == kRed);
 }
 
+// Widescreen: a sprite that reaches past the screen's edge goes on at the
+// side, as a wider DS would show it; one wholly past the edge (where a game
+// puts sprites it does not show) is not drawn there.
+TEST(display_widescreen_sprites_that_reach_past_the_edge_go_on) {
+  Fixture f;
+  f.simple_sprite_tile();
+  for (unsigned n = 0; n < 128; ++n) f.sprite(n, kOff, 0, 0);
+  f.control(0 | kSprites | kPicture);
+  f.engine.set_sides(true);
+  constexpr int kSide = DisplayEngine::kSideColumns;
+  const auto left = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x)] & 0x3FFFF; };
+  const auto right = [&f](int x) { return f.engine.side_mixed()[static_cast<std::size_t>(kSide + x - 256)] & 0x3FFFF; };
+  // At x -1 (511): red past the left edge, green and blue on the screen.
+  f.sprite(0, 0, 511, kTile3Palette1);
+  // At 254: red and green on the screen, blue past the right edge.
+  f.sprite(1, 0, 254, kTile3Palette1);
+  // At -20 (492), 8 across: wholly past the left edge.
+  f.sprite(2, 0, 492, kTile3Palette1);
+  f.draw();
+  CHECK(left(-1) == kRed && f.at(0) == kGreen && f.at(1) == kBlue);
+  CHECK(f.at(254) == kRed && f.at(255) == kGreen && right(256) == kBlue);
+  CHECK(left(-20) == kGrey && left(-19) == kGrey && left(-18) == kGrey);
+  f.engine.set_sides(false);
+}
+
 TEST(display_widescreen_a_fixed_background_covers_those_under_it_at_the_sides) {
   // Background 0 (priority 0, empty) is the text; under it background 1
-  // (priority 1), 256 across, all red, and background 2 (priority 2), 512
-  // across, all blue. Background 1 is fixed to the screen and covers
-  // background 2 on the DS: at the sides neither goes on (not its picture
-  // again, not the other's map), and the backdrop shows.
+  // (priority 1), 256 across, red but for a see-through column of tiles
+  // near each edge (2 and 29), and background 2 (priority 2), 512 across,
+  // all blue. Background 1 is fixed to the screen and covers background 2
+  // on the DS: at the sides neither goes on (not its picture again, not the
+  // other's map), and the backdrop shows.
   Fixture f;
   f.background(0, 0 | 1u << 8 | 1u << 2);
   f.background(1, 1 | 2u << 8 | 1u << 2);
   f.background(2, 2 | 4u << 8 | 1u << 2 | 1u << 14);
   for (unsigned row = 0; row < 32; ++row)
     for (unsigned column = 0; column < 32; ++column) {
-      f.map(2, column, row, 0x3002);
+      f.map(2, column, row, column == 2 || column == 29 ? 0x3004u : 0x3002u);
       f.map(4, column, row, 0x4003);
       f.map(5, column, row, 0x4003);
     }
@@ -1022,6 +1048,36 @@ TEST(display_widescreen_a_fixed_background_covers_those_under_it_at_the_sides) {
   f.draw();
   CHECK(f.at(0) == kRed && f.at(255) == kRed);
   CHECK(left(-1) == kGrey && left(-44) == kGrey && right(256) == kGrey && right(299) == kGrey);
+  // All red: what the DS, wider, would show past its edges (the picture
+  // again) is as red as the edge: it goes on plain, over background 2.
+  for (unsigned row = 0; row < 32; ++row) {
+    f.map(2, 2, row, 0x3002);
+    f.map(2, 29, row, 0x3002);
+  }
+  f.draw();
+  CHECK(left(-1) == kRed && left(-44) == kRed && right(256) == kRed && right(299) == kRed);
+  // A column of tiles near the left edge (240 to 247) two steps of five
+  // bits darker: still plain (a faint shade), the picture as it is.
+  for (unsigned row = 0; row < 8; ++row) f.tile_row(1, 5, row, 0x22222222);
+  f.colour(50, 29);
+  for (unsigned row = 0; row < 32; ++row) f.map(2, 30, row, 0x3005);
+  f.draw();
+  CHECK(left(-1) == kRed && left(-12) == rgb(58, 0, 0) && left(-44) == kRed);
+  // Three steps: not plain.
+  f.colour(50, 28);
+  f.draw();
+  CHECK(left(-1) == kGrey && left(-12) == kGrey && right(256) == kRed);
+  // Red only at the right edge (a column of tiles see-through at 240 to
+  // 247): plain at the right side (the picture's first 44 columns, red),
+  // not at the left (its last 44, with that column), where it covers.
+  for (unsigned row = 0; row < 32; ++row) f.map(2, 30, row, 0x3004);
+  f.draw();
+  CHECK(left(-1) == kGrey && left(-44) == kGrey && right(256) == kRed && right(299) == kRed);
+  for (unsigned row = 0; row < 32; ++row) {
+    f.map(2, 2, row, 0x3004);
+    f.map(2, 29, row, 0x3004);
+    f.map(2, 30, row, 0x3002);
+  }
   // Scrolled across, it is not fixed: its map goes on.
   f.reg(DisplayEngine::kScroll + 4, 2, 8);
   f.draw();
@@ -1032,10 +1088,11 @@ TEST(display_widescreen_a_fixed_background_covers_those_under_it_at_the_sides) {
   f.draw();
   CHECK(left(-1) == kBlue && right(256) == kBlue);
   // Through a matrix (mode 1, background 3, priority 1): 256 across,
-  // repeated, not turned, its left edge at the screen's, all green; it too
-  // covers background 2.
+  // repeated, not turned, its left edge at the screen's, green but for a
+  // see-through column of tiles near each edge (3 and 28); it too covers
+  // background 2.
   f.background(3, 1 | 6u << 8 | 2u << 2 | 1u << 13 | 1u << 14);
-  for (u32 i = 0; i < 32 * 32; ++i) f.write(0x3000 + i, 1, 1);
+  for (u32 i = 0; i < 32 * 32; ++i) f.write(0x3000 + i, 1, i % 32 == 3 || i % 32 == 28 ? 0 : 1);
   for (u32 i = 0; i < 64; ++i) f.write(0x8000 + 64 + i, 1, 6);
   f.colour(6, kGreen15);
   f.reg(DisplayEngine::kMatrix + 0x10, 4, 0x00000100);
@@ -1044,6 +1101,10 @@ TEST(display_widescreen_a_fixed_background_covers_those_under_it_at_the_sides) {
   f.draw();
   CHECK(f.at(0) == kGreen);
   CHECK(left(-1) == kGrey && right(256) == kGrey);
+  // All green: it goes on plain.
+  for (u32 i = 0; i < 32 * 32; ++i) f.write(0x3000 + i, 1, 1);
+  f.draw();
+  CHECK(left(-1) == kGreen && left(-44) == kGreen && right(256) == kGreen && right(299) == kGreen);
   // Moved across (a pattern that scrolls): it goes on, repeated.
   f.reg(DisplayEngine::kMatrix + 0x18, 4, 8u << 8);
   f.draw();

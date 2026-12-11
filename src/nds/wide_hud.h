@@ -77,8 +77,8 @@ struct HudPlan {
   // word 0, 1 << 31 if on and the number of areas; words 1 to 32, the
   // sprites' dx, a byte each; then three words an area: x0 and x1, y0 and
   // y1, dx and layers (16 bits each, x0 or y0 or dx the lower); from word
-  // kMovedSpritesAt, four words: a bit for each sprite moved (so that the
-  // sides' pass goes through those only).
+  // kMovedSpritesAt, four words: a bit for each sprite moved (so that a
+  // picture with none moved does not look for them).
   static constexpr std::size_t kWords = 64;
   static constexpr std::size_t kMovedSpritesAt = 57;
   void to_words(std::uint32_t* words) const;
@@ -154,7 +154,7 @@ class WideHud {
     float cut_left = 0, cut_right = 0;      // A bar: where its ends begin.
     float frame_y0 = 0;                     // A bar: the top of its frame (the B button can reach higher).
   };
-  enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kElements };
+  enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kStatus, kElements };
   std::array<Found, kElements> found_{};
   bool flat_over_stats_ = false;  // A flat polygon where the party's numbers are (a speech bubble).
   // The bubbles of the newest scene, and those of the scenes before, each

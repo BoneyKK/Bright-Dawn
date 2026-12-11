@@ -593,6 +593,10 @@ void Display::vertical_blank() {
     capture_at_sides(main_fill, &none, &(main_on_top ? top_ : bottom_));
   }
   if (by_hardware_[0] && (main_.sides() || modern_)) capture_at_sides(main_fill, nullptr, nullptr);
+  // --check-2d: the sides as the processor drew them, to check the graphics
+  // hardware's against (not shown: its lines are).
+  if (check_2d_ && by_hardware_[0] && main_.sides() && !main_.side_shown().empty())
+    screen_sides_[main_on_top ? 0 : 1] = main_.side_shown();
   // The second engine's sides, where it shows a whole kept capture as its
   // bank would (the title's copy): the capture's sides.
   if (main_.sides() && second_shown.kept != nullptr && second_shown.background < 0 && !main_.side_shown().empty())

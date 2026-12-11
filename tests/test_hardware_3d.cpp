@@ -1016,7 +1016,9 @@ struct Held {
   std::size_t blocks_changed = 0;  // Of video memory, while the lines were drawn.
 };
 
-Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
+// With `wide` (the main engine): widescreen, the sides drawn too
+// (DisplayEngine::set_sides), and checked against the processor's.
+Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version, bool wide = false) {
   using bd::nds::DisplayEngine;
   VideoMemory video;
   // Every bank as plain memory, filled at random, then placed for the
@@ -1024,6 +1026,13 @@ Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
   for (unsigned b = 0; b < VideoMemory::kBanks; ++b)
     video.set_control(static_cast<VideoMemory::Bank>(b), VideoMemory::kEnable);
   for (u32 at = 0; at < VideoMemory::kAllSize; at += 4) video.write(0x06800000 + at, 4, static_cast<u32>(random()));
+  // Widescreen, every other frame: the backgrounds' banks (A to C) all one
+  // byte, but for a few places, so that backgrounds fixed to the screen go
+  // on plain on most lines (DisplayEngine::plain_beyond).
+  if (wide && random() % 2 == 0) {
+    const u32 byte = 1 + random() % 255;
+    for (u32 at = 0; at < 0x60000; at += 4) video.write(0x06800000 + at, 4, random() % 512 == 0 ? random() : byte * 0x01010101u);
+  }
   const auto place = [&](VideoMemory::Bank bank, unsigned use, unsigned offset) {
     video.set_control(bank, static_cast<std::uint8_t>(VideoMemory::kEnable | use | offset << 3));
   };
@@ -1053,6 +1062,8 @@ Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
   recorded.attach(io_recorded);
   drawn.set_hardware_3d(true);
   recorded.set_hardware_3d(true);
+  drawn.set_sides(wide);
+  recorded.set_sides(wide);
   const u32 base = DisplayEngine::kBases[which];
   const auto reg = [&](u32 offset, unsigned size, u32 value) {
     io_drawn.write(base + offset, size, value);
@@ -1068,8 +1079,11 @@ Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
     const auto maybe = [&] { return all || random() % 6 == 0; };
     if (maybe()) control();
     for (u32 n = 0; n < 4; ++n) {
-      if (maybe()) reg(DisplayEngine::kBackgroundControl + 2 * n, 2, random());
-      if (maybe()) reg(DisplayEngine::kScroll + 4 * n, 4, random());
+      // Widescreen: often fixed to the screen (256 across, not scrolled
+      // across), which goes on at the sides only plain.
+      const bool fixed = wide && random() % 2 == 0;
+      if (maybe()) reg(DisplayEngine::kBackgroundControl + 2 * n, 2, random() & (fixed ? ~(1u << 14) : ~0u));
+      if (maybe()) reg(DisplayEngine::kScroll + 4 * n, 4, random() & (fixed ? 0xFFFF0000u : ~0u));
     }
     for (u32 n = 0; n < 2; ++n) {
       const u32 at = DisplayEngine::kMatrix + 0x10 * n;
@@ -1150,6 +1164,33 @@ Held random_2d_frame(bool second, std::mt19937& random, std::uint32_t version) {
       std::printf("    (%zu, %zu): %08x, not %08x (control %08x)\n", i % 256, i / 256, pixels[i], wanted,
                   frame.lines[i / 256 * bd::nds::Frame2D::kWords]);
   }
+  int side_differ = 0;
+  if (wide) {
+    // The sides, on the lines that show the picture (else white or black,
+    // as the processor's Display has them, not its engine).
+    std::vector<u32> sides;
+    REQUIRE(h.read_sides(sides));
+    constexpr std::size_t kAcross = 2 * DisplayEngine::kSideColumns;
+    REQUIRE(sides.size() == drawn.side_shown().size());
+    for (std::size_t i = 0; i < sides.size(); ++i) {
+      const std::size_t y = i / kAcross;
+      if (((frame.lines[y * bd::nds::Frame2D::kWords] >> DisplayEngine::kDisplayModeShift) & 3) != 1) continue;
+      const u32 wanted = DisplayEngine::for_hardware(drawn.side_shown()[i], true);
+      if (sides[i] == wanted) continue;
+      if (side_differ++ < 5)
+        std::printf("    side (%zu, %zu): %08x, not %08x (control %08x, backgrounds %08x %08x, plain %02x)\n", i % kAcross, y,
+                    sides[i], wanted, frame.lines[y * bd::nds::Frame2D::kWords], frame.lines[y * bd::nds::Frame2D::kWords + 1],
+                    frame.lines[y * bd::nds::Frame2D::kWords + 2], frame.lines[y * bd::nds::Frame2D::kWords + 23] >> 8);
+    }
+    std::vector<u32> kinds(drawn.side_shown());
+    std::sort(kinds.begin(), kinds.end());
+    int plain_lines = 0;
+    for (int y = 0; y < kHeight; ++y)
+      plain_lines += (frame.lines[static_cast<std::size_t>(y) * bd::nds::Frame2D::kWords + 23] >> 8) != 0 ? 1 : 0;
+    std::printf("    sides: %d of %zu pixels differ (%td colours, %d lines with a background that goes on plain)\n",
+                side_differ, sides.size(), std::unique(kinds.begin(), kinds.end()) - kinds.begin(), plain_lines);
+  }
+  CHECK(side_differ == 0);
   std::vector<u32> colours(drawn.screen());
   std::sort(colours.begin(), colours.end());
   const auto marked = std::count_if(colours.begin(), colours.end(), [](u32 c) { return c >> 24 != 0; });
@@ -1177,6 +1218,20 @@ TEST(hardware_2d_pictures_as_the_processor_draws_them) {
     with_changes += held.blocks_changed >= 20 ? 1 : 0;
   }
   CHECK(full >= 30 && with_marks >= 3 && with_changes >= 30);
+}
+
+// Widescreen: the main engine's sides as the graphics hardware draws them
+// (engine2d.frag's side pass) against the processor's (DisplayEngine::
+// set_sides): every background that goes on there, the sprites that reach
+// past the screen's edge, the windows, effects and marks, pixel for pixel.
+TEST(hardware_2d_sides_as_the_processor_draws_them) {
+  Hardware3D& h = hardware();
+  std::mt19937 random(4409);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    for (std::uint32_t n = 1; n <= 16; ++n) random_2d_frame(false, random, 100 + n, true);
+  }
+  h.set_wide(bd::nds::kNotWide);
 }
 
 // Widescreen: the scene from the wide frame, drawn wider, with the DS's

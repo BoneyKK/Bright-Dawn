@@ -1406,19 +1406,53 @@ void GameScreen::check_2d(int i, bool with_marks) {
   const std::vector<std::uint32_t>& drawn = *view_.screens[static_cast<std::size_t>(i)];
   std::size_t differ = 0, first = 0;
   for (std::size_t n = 0; n < pixels.size() && n < drawn.size(); ++n) {
-    if (pixels[n] == nds::DisplayEngine::for_hardware(drawn[n], with_marks)) continue;
+    const std::uint32_t wanted = nds::DisplayEngine::for_hardware(drawn[n], with_marks);
+    // Where the graphics hardware puts in the kept capture under a menu
+    // (red's lowest bit; Frame2D::kCaptureMiddle), the processor does not.
+    if (pixels[n] == wanted || ((pixels[n] & 1) != 0 && pixels[n] == (wanted | 1))) continue;
     if (differ++ == 0) first = n;
   }
+  // Widescreen: the main engine's sides too, on the lines that show the
+  // picture (the processor's as drawn; not where a kept capture is put in:
+  // red's lowest bit marks those).
+  const std::vector<std::uint32_t>& sides = *view_.sides[static_cast<std::size_t>(i)];
+  const nds::Frame2D& frame = *view_.lines[static_cast<std::size_t>(i)];
+  std::size_t side_differ = 0, side_first = 0;
+  std::vector<std::uint32_t> side_pixels;
+  constexpr std::size_t kSideRow = 2 * nds::DisplayEngine::kSideColumns;
+  if (wide_ && !sides.empty() && !frame.second_engine && hardware_.read_sides(side_pixels)) {
+    for (std::size_t n = 0; n < side_pixels.size() && n < sides.size(); ++n) {
+      const std::uint32_t control = frame.lines[n / kSideRow * nds::Frame2D::kWords];
+      if (((control >> nds::DisplayEngine::kDisplayModeShift) & 3) != 1 || (side_pixels[n] & 1) != 0) continue;
+      if ((side_pixels[n] & ~1u) == (nds::DisplayEngine::for_hardware(sides[n], with_marks) & ~1u)) continue;
+      if (side_differ++ == 0) side_first = n;
+    }
+  }
   ++checked_2d_;
-  if (differ == 0) return;
+  if (differ == 0 && side_differ == 0) return;
   if (++differed_2d_ > 20) return;
-  const std::uint32_t* w = &view_.lines[static_cast<std::size_t>(i)]->lines[first / 256 * nds::Frame2D::kWords];
-  const std::uint32_t wanted = nds::DisplayEngine::for_hardware(drawn[first], with_marks);
-  log::writef(log::Level::Warning, "2d",
-              "check: frame %" PRIu64 ", %s screen: %zu pixels differ; the first at (%zu, %zu): %08x, not %08x; "
-              "control %08x, backgrounds %08x %08x, blend %08x, brightness %08x",
-              view_.frame, i == 0 ? "top" : "bottom", differ, first % 256, first / 256, pixels[first], wanted, w[0],
-              w[1], w[2], w[19], w[20]);
+  constexpr std::size_t kAcross = kSideRow;
+  const std::size_t row = differ != 0 ? first / 256 : side_first / kAcross;
+  const std::uint32_t* w = &view_.lines[static_cast<std::size_t>(i)]->lines[row * nds::Frame2D::kWords];
+  if (differ != 0) {
+    const std::uint32_t wanted = nds::DisplayEngine::for_hardware(drawn[first], with_marks);
+    log::writef(log::Level::Warning, "2d",
+                "check: frame %" PRIu64 ", %s screen: %zu pixels differ; the first at (%zu, %zu): %08x, not %08x; "
+                "control %08x, backgrounds %08x %08x, blend %08x, brightness %08x",
+                view_.frame, i == 0 ? "top" : "bottom", differ, first % 256, first / 256, pixels[first], wanted, w[0],
+                w[1], w[2], w[19], w[20]);
+  }
+  if (side_differ != 0) {
+    // As a column of the wide screen: less than 0 at the left side.
+    const std::size_t column = side_first % kAcross;
+    const long x = column < kAcross / 2 ? static_cast<long>(column) - static_cast<long>(kAcross / 2)
+                                        : 256 + static_cast<long>(column - kAcross / 2);
+    log::writef(log::Level::Warning, "2d",
+                "check: frame %" PRIu64 ", %s screen's sides: %zu pixels differ; the first at (%ld, %zu): %08x, not %08x; "
+                "control %08x, backgrounds %08x %08x, blend %08x, brightness %08x",
+                view_.frame, i == 0 ? "top" : "bottom", side_differ, x, row, side_pixels[side_first],
+                nds::DisplayEngine::for_hardware(sides[side_first], with_marks), w[0], w[1], w[2], w[19], w[20]);
+  }
 }
 
 void GameScreen::keep_capture() {

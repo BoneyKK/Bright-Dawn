@@ -39,7 +39,10 @@ struct Frame2D {
   //  23    bits 0 and 1: background 2 or 3 is a bitmap in the place of a
   //        kept capture the game changed since (a menu's blurred field;
   //        Display::capture_at_sides), to show at the sides; kCaptureMiddle:
-  //        in the screen's 256 columns too
+  //        in the screen's 256 columns too; from bit 8
+  //        (DisplayEngine::kPlainShift), widescreen: the backgrounds fixed
+  //        to the screen that go on plain at the left side (a bit each),
+  //        then at the right (DisplayEngine::plain_beyond)
   static constexpr int kWords = 24;
   static constexpr std::uint32_t kCaptureMiddle = 1u << 2;
   static constexpr std::size_t kCopySize = 0x400;  // A palette or sprite attribute copy: 1 KiB.

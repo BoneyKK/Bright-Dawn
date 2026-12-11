@@ -71,6 +71,12 @@ constexpr BoxRule kCoinsBox{{0, 99, 72, 137}, {0, 101, 64, 135}, false, -1};
 constexpr BoxRule kPriceBox{{184, 99, 256, 137}, {192, 102, 256, 135}, false, 1};
 // The item's information at the right (a shop): what it does, its numbers.
 constexpr BoxRule kItemInfoBox{{128, 44, 256, 106}, {136, 51, 248, 104}, true, 1};
+// A character's numbers at the top left (the status screen's details, from
+// the menu's Status): the portrait, name, class, the djinn of each element,
+// HP and PP, the other numbers. The character's model beside it stays
+// where it is (its sword can reach past the DS's right edge, and would go
+// past the wide screen's).
+constexpr BoxRule kStatusBox{{0, 0, 144, 152}, {8, 8, 136, 144}, false, -1};
 
 // The label over the ring of commands (what the chosen command is): it
 // stays in the middle. Its pieces are wholly in kLabelRegion.
@@ -350,12 +356,20 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
     for (int& o : owner)
       if (o == static_cast<int>(e)) o = -1;
   };
+  // The status box's region takes in others' (the coins box's): its pieces
+  // are those wholly in it that no other element has, and they do not
+  // count as placed for the others.
+  for (std::size_t i = 0; i < n; ++i) {
+    const Polygon& p = frame.polygons[i];
+    if (p.flat && !p.beyond && p.size != 0 && owner[i] < 0 && i < mark_first && box[i].inside(kStatusBox.region))
+      owner[i] = static_cast<int>(kStatus);
+  }
 
   // Boxes.
   const struct {
     Element element;
     const BoxRule* rule;
-  } boxes[] = {{kCoins, &kCoinsBox}, {kPrice, &kPriceBox}, {kItemInfo, &kItemInfoBox}};
+  } boxes[] = {{kCoins, &kCoinsBox}, {kPrice, &kPriceBox}, {kItemInfo, &kItemInfoBox}, {kStatus, &kStatusBox}};
   for (const auto& b : boxes) {
     const std::vector<std::size_t> list = members(b.element);
     Box all = kNothing;
@@ -481,6 +495,7 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
     } words[] = {{kCoins, kCoinsBox.region},
                  {kPrice, kPriceBox.region},
                  {kItemInfo, kItemInfoBox.region},
+                 {kStatus, kStatusBox.region},
                  {kHelpBar, Box{0, found_[kHelpBar].frame_y0, 256, 192}},
                  {kLogBand, Box{0, found_[kLogBand].y0, 256, 192}}};
     for (const auto& w : words) {
@@ -535,8 +550,12 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
     switch (static_cast<Element>(o)) {
       case kCoins:
       case kPrice:
-      case kItemInfo: {
-        const int dir = o == kCoins ? kCoinsBox.direction : o == kPrice ? kPriceBox.direction : kItemInfoBox.direction;
+      case kItemInfo:
+      case kStatus: {
+        const int dir = o == kCoins     ? kCoinsBox.direction
+                        : o == kPrice   ? kPriceBox.direction
+                        : o == kStatus  ? kStatusBox.direction
+                                        : kItemInfoBox.direction;
         std::fill(dx, dx + size, dir * d);
         put(p, dx);
         break;
@@ -639,7 +658,7 @@ const HudPlan& WideHud::plan_2d(const Screen2D& screen) {
   const struct {
     Element element;
     const BoxRule* rule;
-  } boxes[] = {{kCoins, &kCoinsBox}, {kPrice, &kPriceBox}, {kItemInfo, &kItemInfoBox}};
+  } boxes[] = {{kCoins, &kCoinsBox}, {kPrice, &kPriceBox}, {kItemInfo, &kItemInfoBox}, {kStatus, &kStatusBox}};
   for (const auto& b : boxes) {
     const Found& f = found_[b.element];
     if (!f.on) continue;
@@ -709,7 +728,8 @@ bool WideHud::near_bubble(float x0, float y0, float x1, float y1, float margin) 
 }
 
 std::string WideHud::found() const {
-  static const char* const kNames[kElements] = {"coins", "price", "item info", "command ring", "help bar", "battle message", "label"};
+  static const char* const kNames[kElements] = {"coins",          "price", "item info", "command ring", "help bar",
+                                                "battle message", "label", "status box"};
   std::string text;
   for (unsigned e = 0; e < kElements; ++e)
     if (found_[e].on) text += (text.empty() ? "" : ", ") + std::string(kNames[e]);

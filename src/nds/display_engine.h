@@ -176,14 +176,20 @@ class DisplayEngine {
   // its registers as record_line() keeps them (Frame2D words); `n` 0 for
   // background 2, 1 for background 3.
   static BitmapLine bitmap_line_of(const std::uint32_t* words, unsigned n);
-  // Widescreen, where the graphics hardware draws a line (shaders/
-  // engine2d.frag): the main engine's backgrounds that can go on at the
-  // sides (a bit each), from the line's Frame2D words. Those under the 3D
-  // layer, where it is on; else those under the ones nearest the top (the
-  // text and icons), or all if all are as near. Of them, at each side, the
-  // one nearest the top with a pixel at the screen's edge goes on there,
-  // alone (a menu's background); the others do not, nor do sprites.
+  // Widescreen: of the main engine's backgrounds, those that can cover the
+  // ones under them at a side (a bit each), from a line's Frame2D words.
+  // Those under the 3D layer, where it is on; else those under the ones
+  // nearest the top (the text and icons), or all if all are as near. Of
+  // them, at each side, the one nearest the top with a pixel at the
+  // screen's edge covers all under it there if it is fixed to the screen
+  // and does not go on plain (find_side_covers(); engine2d.frag the same);
+  // the other layers and the sprites go on as they are.
   static unsigned side_backgrounds(const std::uint32_t* words);
+  // Of a line (plain_beyond(), private): a background fixed to the screen
+  // that goes on plain at the left side (kPlainLeft << n) or the right
+  // (kPlainRight << n). For the graphics hardware in its Frame2D word 23,
+  // from bit kPlainShift.
+  static constexpr unsigned kPlainLeft = 1, kPlainRight = 16, kPlainShift = 8;
   std::uint16_t background_control(unsigned n) const { return background_control_[n & 3]; }
 
   // Widescreen: each line is drawn kSideColumns further on each side too,
@@ -191,8 +197,10 @@ class DisplayEngine {
   // not), or its map (a map 256 across starts again), or the wider picture
   // it is filled from (set_main_memory); a tiled one 256 across that is not
   // scrolled across is fixed to the screen (a text box, say) and has nothing
-  // there; sprites that reach past the screen's edge. Never mirrored or
-  // stretched, nor an edge pixel repeated. With
+  // there, unless what the DS would wrap round to there is plain as at the
+  // edge (plain_beyond(): a margin, a gradient); sprites that reach past
+  // the screen's edge. Never mirrored or stretched, nor an edge pixel
+  // repeated. With
   // the marks of the 3D (set_hardware_3d), the windows as at the edge, and
   // the effects; without the processor's 3D picture. As many as the widest
   // aspect's side (16:9: 43 at 1x) and one more; a narrower one (16:10: 26)
@@ -312,12 +320,34 @@ class DisplayEngine {
   // Widescreen, for each side of `line`: of side_backgrounds(), the one
   // nearest the top with a pixel at the screen's edge (side_cover_, -1 if
   // none or it is not fixed). Where it is fixed to the screen
-  // (fixed_at_sides()), it covers all under it on the DS: at the side
-  // neither it (not its edge pixels drawn out, not its picture again) nor
-  // any under it goes on, and the backdrop shows. Else the layers go on as
-  // they are.
+  // (fixed_at_sides()) and does not go on plain (plain_beyond()), it covers
+  // all under it on the DS: at the side neither it (not its edge pixels
+  // drawn out, not its picture again) nor any under it goes on, and the
+  // backdrop shows. Else the layers go on as they are.
   void find_side_covers(int line);
   int side_cover_[2] = {-1, -1};
+  // Widescreen: of the backgrounds shown that are fixed to the screen
+  // (fixed_at_sides()), those that go on at a side all the same on `line`,
+  // a bit each (kPlainLeft << n, kPlainRight << n): where the columns its
+  // picture shows past the screen's edge as it starts again (the
+  // kSideColumns at its other edge) are all see-through, as its pixel at
+  // the screen's edge beside them is, or all solid and of that pixel's
+  // colour, give or take kPlainSlack a part. A wider DS would show those
+  // columns there too, and they go on from the edge without a seam: a
+  // plain margin, or a picture of one colour across (the status screen's
+  // gradient, which goes down the screen, with a faint glow in the
+  // middle). They are the picture's own pixels, not an edge pixel drawn
+  // out; a picture with more at its edges (a text box, a frame) has
+  // nothing there.
+  unsigned plain_beyond(int line);
+  // Two steps of the DS's five bits a part (six bits here).
+  static constexpr std::uint32_t kPlainSlack = 4;
+  // Background `n`'s pixel at column x (0 to 255) of the picture fixed to
+  // the screen, on this line: false where it is see-through.
+  bool fixed_pixel(unsigned n, int line, int x, std::uint32_t& colour);
+  unsigned plain_ = 0;  // plain_beyond() of the line being drawn.
+  // Background `n` goes on plain at the side being drawn.
+  bool plain_here(unsigned n) const { return ((plain_ >> n) & (origin_ < 0 ? kPlainLeft : kPlainRight)) != 0; }
   static constexpr int kStreamedWidth = 512, kStreamedHeight = 128;
   void place(unsigned background, int x, std::uint32_t colour, bool from_3d = false, std::uint8_t alpha = 0);
   void draw_sprites(int line, bool window_pass);

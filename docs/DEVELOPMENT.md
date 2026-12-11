@@ -429,7 +429,8 @@ as many as the widest aspect needs; 16:10 shows the 26 nearest the screen. Where
 video memory as it scrolls; `DisplayEngine::streamed_source` finds it there),
 another background goes on through its matrix or its map (a map 256 across
 starts again), a bitmap that shows a display capture goes on with the
-capture's own sides, a fixed one has nothing there, and a flat 3D band
+capture's own sides, a fixed one has nothing there (but see *plain*
+below), sprites that reach past the screen's edge go on, and a flat 3D band
 across the whole screen (the battle log) is made longer, its texture not
 stretched. A background is fixed to the screen (`DisplayEngine::fixed_at_sides`)
 if it is tiled, 256 across and not scrolled across (a text box), or 256
@@ -439,16 +440,22 @@ screen's parchment): past its edge it would only start again. Where, of
 the backgrounds that can go on at the sides, the one nearest the top with a
 pixel at the screen's edge is fixed, it covers those under it on the DS, so
 none of them goes on at that side either, and the backdrop shows
-(`DisplayEngine::find_side_covers`; the status screen's gradient over a
-background the DS never shows). No layer is mirrored or stretched at the
-sides, and no edge pixel is repeated.
+(`DisplayEngine::find_side_covers`). A fixed one goes on at a side all the
+same, as the DS would wrap round to it, where on that line the 44 columns
+it would show there (its last 44 at the left, its first 44 at the right)
+are *plain* as at the screen's edge: all see-through as the edge pixel is,
+or all solid and each colour part within 4 (of 64) of the edge pixel's
+(`DisplayEngine::plain_beyond`). So a plain margin, or the status screen's
+blue gradient with its faint glow, goes on; a text box or a frame does
+not. No layer is mirrored or stretched at the sides, and no edge pixel is
+repeated.
 Where the graphics hardware draws the 2D (the field, the menus), a second
-pass of `engine2d.frag` draws the main engine's sides: on each line and
-side, the lowest background under the 3D (without 3D, under the top
-priority in use) that has a pixel at the screen's edge goes on past the 256
-columns. A tiled one goes on at the same scroll (a map 256 across starts
-again), an affine one through its matrix, repeated or not; a fixed one (as
-above) has nothing there, and none under it goes on: the backdrop shows. With *Widescreen HUD: Wide* (Settings, Graphics,
+pass of `engine2d.frag` draws the main engine's sides as the processor
+does: every background shown, each with its own scroll, priority, windows
+(as at the edge) and blending, the 3D layer's marks and the sprites that
+reach past the screen's edge; a fixed background and those it covers as
+above (the plain bits of each line come in its `Frame2D` word 23).
+`--check-2d` compares the sides too. With *Widescreen HUD: Wide* (Settings, Graphics,
 shown with widescreen; the default) the HUD goes to the wide screen's edges
 (see the list below); with *Centred* (`centred`) it stays in the middle, as
 the DS has it. Under a
@@ -680,9 +687,12 @@ Each is used only while the setting that needs it is on; the DS's way stays
 as the reference, and at 1x with widescreen off and sharp textures the
 picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
 
-- *Wide 2D sides* (`engine2d.frag`, side mode; `DisplayEngine::side_backgrounds`):
-  for the DS a 2D layer ends at 256 columns. For widescreen. It differs from
-  the DS in that only one background (and the 3D) is shown at the sides.
+- *Wide 2D sides* (`engine2d.frag`, side mode; `DisplayEngine::set_sides`,
+  `DisplayEngine::plain_beyond`): for the DS a 2D layer ends at 256
+  columns. For widescreen: every layer goes on as a wider DS would show
+  it. It differs from the DS in that a background fixed to the screen (a
+  text box) has nothing at the sides and covers those under it there,
+  unless what the DS would wrap round to is plain as at the edge.
 - *Capture sides under a menu* (`Display::capture_at_sides`,
   `Display::blur_between`, `compose.frag`): a DS capture holds 256 by 192
   pixels only. For widescreen: the kept capture is wide, and the game's
@@ -734,8 +744,10 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   background's tiles), and drawn at the wide edges by the side's width (at
   16:9 43 DS pixels at 1x and 2x, 42 above; at 16:10 26 and 25;
   `Hardware3D::side_shift`, `WideAspect::side_columns`). Boxes and
-  icons move (the coins, a shop's price and item boxes, the field's L, R, Y
-  and X icons, the party's numbers, the battle log's text); bars are made
+  icons move (the coins, a shop's price and item boxes, the status
+  screen's box of a character's numbers with its portrait and Djinn icons,
+  the field's L, R, Y and X icons, the party's numbers, the battle log's
+  text); bars are made
   longer, their middle going on with its texture at the same rate and their
   ends moved (the help box and its B button, the ring of commands, whose
   icons past the DS's view come from the flat polygons the geometry engine
@@ -756,7 +768,9 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   button of the screen where the hero is named moved to the edge before).
   It differs from the DS in that the HUD is further apart; elements not in
   the list stay centred (a dialogue's speech bubble, the characters and
-  names on the status screen).
+  names in the status screen's line-up, the status screen's 3D model of a
+  character, the acting character's face in a battle, the menu's L and R
+  page bar).
 - *Battle effects, modern* (`Display::set_modern_effects`, `Hardware3D::modern_effects`,
   `compose.frag`'s `modern()`): on above 1x or in widescreen, off at 1x
   without it, where the DS's way draws as before (`bd_gpu_tests` keeps that
