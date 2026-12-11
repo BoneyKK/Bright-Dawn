@@ -476,12 +476,15 @@ scene with the capture's sides (see *Copy of a capture on the second
 engine*, below), and the stylus touches the touch screen's middle. The
 HUD moves only on the touch screen (with the main engine there).
 Beside a picture that cannot be wider (a menu whose fixed background covers
-the sides, a 4:3 picture in the wide place) a blurred rim light shows: the
-picture's edge mirrored out and blurred, lighter near the picture (0.85)
-and darker at the window's edge (0.2), not a copy of its pixels
-(`gfx::rim_light` and `GameScreen::draw_rim` for a picture drawn at 4:3;
-`DisplayEngine::kMarkRim` and `compose.frag`'s `rim_light()` for the
-sides where only the backdrop shows under a fixed background). Its
+the sides, a 4:3 picture in the wide place) a rim light shows, as a video site's
+ambient light: a little of the colour near the picture's edge, blurred far
+past any detail, spilt onto the black, 0.4 as light as the picture next to
+it and fading as a square to nothing at the window's edge; no detail is
+mirrored or copied (`gfx::rim_light` and `GameScreen::draw_rim`, from the
+picture made 8 by 6, for a picture drawn at 4:3; `DisplayEngine::kMarkRim`
+and `compose.frag`'s `rim_light()`, 25 points over the 80 DS pixels next
+to the edge, for the sides where only the backdrop shows under a fixed
+background). Its
 limits: the view-plane test also moves people at the sides as if they were
 on screen, so they can stand in other places than on the DS; at 1x the
 polygon edges are not smoothed.

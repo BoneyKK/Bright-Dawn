@@ -96,21 +96,24 @@ int prescale_factor(double scale, int largest_texture);
 int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int made_at);
 
 // The rim light beside a picture of the DS's size on a wide screen (one
-// that cannot be widened: the second engine's, as a menu's list): each side
-// shows the picture's own colours near that edge, blurred and mirrored
-// out from it, darker towards the screen's edge, in place of black. A side
-// is a quad: its corners at the picture's edge (inner) and the screen's
-// (outer), top and bottom; u across the picture (0 to 1; mirrored, so the
-// inner edge takes the picture's edge), v down it; `light` what the colour
-// is multiplied by. Nothing where the picture fills the screen.
+// that cannot be widened: a 4:3 picture in the wide place), as a video
+// site's ambient light: a little of the picture's colour near each edge,
+// blurred far past any detail (the caller samples a picture a few texels
+// across), spilt onto the black and fading out to the screen's edge. Each
+// side is kRimStrips quads from the picture's edge (inner) to the screen's
+// (outer); u the picture's edge (0 at the left, 1 at the right), v down
+// it; `light` what the colour is multiplied by: kRimNearLight at the
+// picture, then down as the square of what is left of the side, to 0.
+// Nothing where the picture fills the screen.
 struct RimCorner {
   double x = 0, y = 0, u = 0, v = 0, light = 0;
 };
 struct RimSide {
   RimCorner inner_top, inner_bottom, outer_top, outer_bottom;
 };
-// How light a side is at the picture's edge and at the screen's.
-inline constexpr double kRimInnerLight = 0.85, kRimOuterLight = 0.2;
+inline constexpr int kRimStrips = 8;
+inline constexpr double kRimNearLight = 0.4;
+double rim_fade(double past);  // The light at `past` (0 at the picture to 1 at the screen's edge).
 std::vector<RimSide> rim_light(const Rect& screen, const Rect& picture);
 
 // A place on a wide touch screen where the picture shows something moved

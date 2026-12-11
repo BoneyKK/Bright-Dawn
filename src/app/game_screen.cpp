@@ -1585,8 +1585,8 @@ void GameScreen::draw_rim(SDL_Texture* picture, const SDL_FRect& from, const gfx
       gfx::rim_light(screen, gfx::Rect{at.x, at.y, at.w, at.h});
   if (sides.empty() || rim_failed_) return;
   // The blur: made smaller by halves, each step averaging two by two
-  // (linear, at exactly half), to 16 by 12: a texel about 16 DS pixels
-  // across, spread smoothly over the side.
+  // (linear, at exactly half), to 8 by 6: a texel 32 DS pixels across, its
+  // edge column spread smoothly down the side.
   if (rim_chain_[0] == nullptr) {
     for (std::size_t k = 0; k < rim_chain_.size(); ++k) {
       rim_chain_[k] = SDL_CreateTexture(app_.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET,
@@ -1600,7 +1600,7 @@ void GameScreen::draw_rim(SDL_Texture* picture, const SDL_FRect& from, const gfx
       SDL_SetTextureBlendMode(rim_chain_[k], SDL_BLENDMODE_NONE);
     }
   }
-  constexpr std::size_t kUsed = 4;  // 16 by 12.
+  constexpr std::size_t kUsed = 5;  // 8 by 6.
   SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
   SDL_GetTextureScaleMode(picture, &mode);
   SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_LINEAR);

@@ -329,21 +329,23 @@ bool side_pixel(vec2 at, out vec4 pixel) {
 
 // The rim light at `at`, past the screen's sides (x outside 0 to 1), where
 // the side shows only the backdrop because a background fixed to the
-// screen covers it there (nds::DisplayEngine::kMarkRim): the screen's
-// colours near that edge, mirrored out from it and blurred (5 by 5 points
-// kRimStep of its pixels apart, each between its pixels), as light as kRimInner at the screen's edge down
-// to kRimOuter at the picture's (gfx::kRimInnerLight, kRimOuterLight).
-const float kRimStep = 4.0, kRimInner = 0.85, kRimOuter = 0.2;
+// screen covers it there (nds::DisplayEngine::kMarkRim): as a video site's
+// ambient light, a little of the screen's colour near that edge, blurred
+// far past any detail (5 by 5 points over the kSpillAcross DS pixels next
+// to the edge and kSpillDown up and down, each between its pixels), fading
+// from kSpillNear at the screen's edge to nothing at the picture's
+// (gfx::rim_fade, gfx::kRimNearLight).
+const float kSpillAcross = 80.0, kSpillDown = 96.0, kSpillNear = 0.4;
 vec3 rim_light(vec2 at) {
   const float past = at.x < 0.0 ? -at.x : at.x - 1.0;
   const float side = max(u_wide.y / u_wide.z, 1.0 / 256.0);
-  const float mirrored = at.x < 0.0 ? -at.x : 2.0 - at.x;
+  const bool left = at.x < 0.0;
   vec3 sum = vec3(0.0);
-  for (int i = -2; i <= 2; ++i)
+  for (int i = 0; i < 5; ++i)
     for (int j = -2; j <= 2; ++j) {
       // Between the screen's pixels (as smooth as linear filtering).
-      const vec2 p = vec2(mirrored + float(i) * kRimStep / 256.0, at.y + float(j) * kRimStep / 192.0) *
-                         vec2(256.0, 192.0) - 0.5;
+      const float in_x = (float(i) + 0.5) * kSpillAcross / 5.0;
+      const vec2 p = vec2(left ? in_x : 256.0 - in_x, at.y * 192.0 + float(j) * kSpillDown / 4.0) - 0.5;
       const ivec2 a = ivec2(floor(p));
       const vec2 f = p - vec2(a);
       const ivec2 most = ivec2(255, 191);
@@ -353,7 +355,8 @@ vec3 rim_light(vec2 at) {
       const vec3 c11 = texelFetch(u_screen, clamp(a + ivec2(1, 1), ivec2(0), most), 0).rgb;
       sum += mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
     }
-  return sum / 25.0 * mix(kRimInner, kRimOuter, clamp(past / side, 0.0, 1.0));
+  const float rest = 1.0 - clamp(past / side, 0.0, 1.0);
+  return sum / 25.0 * kSpillNear * rest * rest;
 }
 
 // A kept capture's pixel at `bank` where it stands for a bitmap the game

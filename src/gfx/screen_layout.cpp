@@ -139,19 +139,25 @@ int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int m
   return factor < made_at ? made_at : factor;
 }
 
+double rim_fade(double past) {
+  const double left = 1 - std::clamp(past, 0.0, 1.0);
+  return kRimNearLight * left * left;
+}
+
 std::vector<RimSide> rim_light(const Rect& screen, const Rect& picture) {
   std::vector<RimSide> sides;
   if (picture.w <= 0 || picture.h <= 0) return sides;
   const double top = picture.y, bottom = picture.y + picture.h;
-  const auto side = [&](double inner, double outer, double inner_u) {
+  const auto side = [&](double inner, double outer, double u) {
     if (std::abs(outer - inner) < 0.5) return;  // Less than half a pixel.
-    // Mirrored: as far into the picture as the side is wide.
-    const double reach = std::min(std::abs(outer - inner) / picture.w, 1.0);
-    const double outer_u = inner_u == 0 ? reach : 1 - reach;
-    sides.push_back(RimSide{{inner, top, inner_u, 0, kRimInnerLight},
-                            {inner, bottom, inner_u, 1, kRimInnerLight},
-                            {outer, top, outer_u, 0, kRimOuterLight},
-                            {outer, bottom, outer_u, 1, kRimOuterLight}});
+    for (int k = 0; k < kRimStrips; ++k) {
+      const double a = static_cast<double>(k) / kRimStrips, b = static_cast<double>(k + 1) / kRimStrips;
+      const double x0 = inner + (outer - inner) * a, x1 = inner + (outer - inner) * b;
+      sides.push_back(RimSide{{x0, top, u, 0, rim_fade(a)},
+                              {x0, bottom, u, 1, rim_fade(a)},
+                              {x1, top, u, 0, rim_fade(b)},
+                              {x1, bottom, u, 1, rim_fade(b)}});
+    }
   };
   side(picture.x, screen.x, 0);
   side(picture.x + picture.w, screen.x + screen.w, 1);

@@ -234,23 +234,29 @@ TEST(touch_maps_onto_the_middle_of_a_wide_touch_screen) {
   CHECK(!touch_point(layout, 897, 600).has_value());
 }
 
-// The rim light beside a 4:3 picture on a wide screen: a side each way,
-// from the picture's edge (lighter) to the screen's (darker), mirrored
-// into the picture as far as the side is wide; none where it fills it.
+// The rim light beside a 4:3 picture on a wide screen: strips each way
+// from the picture's edge to the screen's, the colour of the picture's edge
+// (no detail mirrored), fading from kRimNearLight to nothing; none where
+// it fills it.
 TEST(rim_light_fills_the_sides_beside_a_narrower_picture) {
   using namespace bd::gfx;
   const Rect screen{0, 576, 1026, 576}, picture{129, 576, 768, 576};
   const std::vector<RimSide> sides = rim_light(screen, picture);
-  REQUIRE(sides.size() == 2);
-  const RimSide& left = sides[0];
-  const RimSide& right = sides[1];
-  CHECK(left.inner_top.x == 129 && left.outer_top.x == 0 && left.inner_bottom.y == 1152 && left.outer_top.y == 576);
-  CHECK(left.inner_top.u == 0 && std::abs(left.outer_top.u - 129.0 / 768) < 1e-12);
-  CHECK(left.inner_top.v == 0 && left.inner_bottom.v == 1);
-  CHECK(left.inner_top.light == kRimInnerLight && left.outer_bottom.light == kRimOuterLight);
-  CHECK(kRimInnerLight > kRimOuterLight);
-  CHECK(right.inner_top.x == 897 && right.outer_top.x == 1026);
-  CHECK(right.inner_top.u == 1 && std::abs(right.outer_top.u - (1 - 129.0 / 768)) < 1e-12);
+  REQUIRE(sides.size() == 2 * kRimStrips);
+  const RimSide& first = sides[0];
+  const RimSide& last = sides[kRimStrips - 1];
+  CHECK(first.inner_top.x == 129 && last.outer_top.x == 0 && first.inner_bottom.y == 1152 && first.outer_top.y == 576);
+  CHECK(first.inner_top.light == kRimNearLight && last.outer_bottom.light == 0);
+  for (int k = 0; k < kRimStrips; ++k) {
+    const RimSide& s = sides[static_cast<std::size_t>(k)];
+    CHECK(s.inner_top.u == 0 && s.outer_top.u == 0 && s.inner_top.v == 0 && s.inner_bottom.v == 1);
+    CHECK(s.outer_top.light < s.inner_top.light);
+    if (k > 0) CHECK(s.inner_top.x == sides[static_cast<std::size_t>(k - 1)].outer_top.x);
+  }
+  // Fading faster near the picture than near the screen's edge (a square).
+  CHECK(rim_fade(0.5) == kRimNearLight / 4);
+  const RimSide& right = sides[kRimStrips];
+  CHECK(right.inner_top.x == 897 && sides[2 * kRimStrips - 1].outer_top.x == 1026 && right.inner_top.u == 1);
   // Filled, or nothing to put it by: no sides.
   CHECK(rim_light(picture, picture).empty());
   CHECK(rim_light(screen, Rect{}).empty());
