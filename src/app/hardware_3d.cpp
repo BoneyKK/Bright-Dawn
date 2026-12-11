@@ -136,7 +136,7 @@ SDL_GPUComputePipeline* make_compute(SDL_GPUDevice* device, const std::uint8_t* 
 }
 
 SDL_GPUTexture* make_texture(SDL_GPUDevice* device, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int width,
-                             int height) {
+                             int height, SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1) {
   SDL_GPUTextureCreateInfo info{};
   info.type = SDL_GPU_TEXTURETYPE_2D;
   info.format = format;
@@ -145,8 +145,13 @@ SDL_GPUTexture* make_texture(SDL_GPUDevice* device, SDL_GPUTextureFormat format,
   info.height = static_cast<Uint32>(height);
   info.layer_count_or_depth = 1;
   info.num_levels = 1;
-  info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+  info.sample_count = samples;
   return SDL_CreateGPUTexture(device, &info);
+}
+
+SDL_GPUSampleCount sample_count(int samples) {
+  return samples >= 8 ? SDL_GPU_SAMPLECOUNT_8 : samples >= 4 ? SDL_GPU_SAMPLECOUNT_4
+                        : samples >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
 }
 
 }  // namespace
@@ -157,9 +162,14 @@ Hardware3D::~Hardware3D() {
   release_targets();
   for (SDL_GPUGraphicsPipeline* p : scene_pipelines_)
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+  for (SDL_GPUGraphicsPipeline* p : msaa_pipelines_)
+    if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+  for (SDL_GPUShader* sh : {scene_vertex_shader_, scene_fragment_shader_})
+    if (sh != nullptr) SDL_ReleaseGPUShader(device_, sh);
   if (compose_pipeline_ != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, compose_pipeline_);
   for (SDL_GPUGraphicsPipeline* p :
-       {engine2d_pipeline_, edges_pipeline_, nearby_pipeline_, outline_pipeline_, resolve_pipeline_, blur_pipeline_})
+       {engine2d_pipeline_, edges_pipeline_, nearby_pipeline_, outline_pipeline_, resolve_pipeline_, blur_pipeline_,
+        fxaa_pipeline_})
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
   for (SDL_GPUComputePipeline* p : {raster_pipeline_, finish_pipeline_})
     if (p != nullptr) SDL_ReleaseGPUComputePipeline(device_, p);
@@ -172,6 +182,130 @@ Hardware3D::~Hardware3D() {
   for (SDL_GPUBuffer* b : {vertices_, corners_, polygons_, seams_, video_, layout_, lines_, palettes_, sprite_copies_, changes_,
                            put_map_buffer_})
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
+}
+
+bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[16]) {
+  bool made = true;
+  SDL_GPUVertexBufferDescription buffer{};
+  buffer.slot = 0;
+  buffer.pitch = sizeof(Scene::Vertex);
+  buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+  const std::array<SDL_GPUVertexAttribute, 4> attributes{{
+      {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Scene::Vertex, position)},
+      {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(Scene::Vertex, texel)},
+      {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(Scene::Vertex, colour)},
+      {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(Scene::Vertex, info)},
+  }};
+  for (int index = 0; index < static_cast<int>(std::size(out)); ++index) {
+    using Kind = Scene::Kind;
+    // The pixels of full alpha of a translucent polygon are drawn as opaque ones.
+    const auto kind = static_cast<Kind>(index / 2) == Kind::Solid ? Kind::Opaque : static_cast<Kind>(index / 2);
+    const bool coloured = kind == Kind::Opaque || kind == Kind::Translucent || kind == Kind::Overlay || kind == Kind::Shadow;
+    // The colour, and the depths and fog marks (the depth where the
+    // polygon keeps its depth, the mark times the polygon's: kept where
+    // every polygon drawn on the pixel takes fog), and the numbers of
+    // opaque polygons (for outlines above the DS's resolution).
+    std::array<SDL_GPUColorTargetDescription, 3> targets{};
+    SDL_GPUColorTargetDescription& target = targets[0];
+    for (SDL_GPUColorTargetDescription& t : targets) t.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_GPUColorTargetBlendState& fog = targets[1].blend_state;
+    if (kind != Kind::Opaque) {
+      targets[2].blend_state.enable_color_write_mask = true;
+      targets[2].blend_state.color_write_mask = 0;
+    }
+    if (!coloured) {
+      fog.enable_color_write_mask = true;
+      fog.color_write_mask = 0;
+    } else if (kind != Kind::Opaque) {
+      fog.enable_blend = true;
+      fog.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+      fog.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+      fog.color_blend_op = SDL_GPU_BLENDOP_ADD;
+      fog.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+      fog.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+      fog.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+      if (kind != Kind::Translucent) {
+        fog.enable_color_write_mask = true;
+        fog.color_write_mask = SDL_GPU_COLORCOMPONENT_A;
+      }
+    }
+    if (!coloured) {
+      target.blend_state.enable_color_write_mask = true;
+      target.blend_state.color_write_mask = 0;
+    } else if (kind != Kind::Opaque) {
+      // Colours are kept times their alpha: "over".
+      target.blend_state.enable_blend = true;
+      target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+      target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+      target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+      target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+      target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+      target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    }
+    SDL_GPUGraphicsPipelineCreateInfo info{};
+    info.vertex_shader = scene_vertex_shader_;
+    info.fragment_shader = scene_fragment_shader_;
+    info.vertex_input_state.vertex_buffer_descriptions = &buffer;
+    info.vertex_input_state.num_vertex_buffers = 1;
+    info.vertex_input_state.vertex_attributes = attributes.data();
+    info.vertex_input_state.num_vertex_attributes = static_cast<Uint32>(attributes.size());
+    info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;  // The geometry engine has culled.
+    info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    info.depth_stencil_state.enable_depth_test = kind != Kind::ShadowClear && kind != Kind::ShadowGuard;
+    info.depth_stencil_state.enable_depth_write = kind == Kind::Opaque || kind == Kind::Translucent;
+    info.depth_stencil_state.compare_op = index % 2 != 0 ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_LESS;
+    if (stencil_) {
+      // A byte for each pixel (stencil_reference() gives what is written):
+      // the low six bits, the number of the last polygon drawn on it; 64,
+      // that polygon is translucent; 128, marked by a shadow mask.
+      SDL_GPUStencilOpState op{};
+      op.fail_op = SDL_GPU_STENCILOP_KEEP;
+      op.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
+      op.pass_op = SDL_GPU_STENCILOP_REPLACE;
+      op.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+      Uint8 compare = 0, write = 0x7F;
+      switch (kind) {
+        case Kind::Opaque:
+        case Kind::Solid: break;
+        case Kind::Translucent:
+        case Kind::Overlay:
+          // Not over translucent pixels of the same polygon number.
+          op.compare_op = SDL_GPU_COMPAREOP_NOT_EQUAL;
+          compare = 0x7F;
+          break;
+        case Kind::ShadowClear: write = 0x80; break;
+        case Kind::ShadowMask:
+          op.pass_op = SDL_GPU_STENCILOP_KEEP;
+          op.depth_fail_op = SDL_GPU_STENCILOP_REPLACE;
+          write = 0x80;
+          break;
+        case Kind::ShadowGuard:
+          op.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+          compare = 0x7F;
+          write = 0x80;
+          break;
+        case Kind::Shadow:
+          op.compare_op = SDL_GPU_COMPAREOP_EQUAL;
+          compare = 0x80;
+          break;
+      }
+      info.depth_stencil_state.front_stencil_state = op;
+      info.depth_stencil_state.back_stencil_state = op;
+      info.depth_stencil_state.compare_mask = compare;
+      info.depth_stencil_state.write_mask = write;
+      info.depth_stencil_state.enable_stencil_test = true;
+    }
+    info.target_info.color_target_descriptions = targets.data();
+    info.target_info.num_color_targets = static_cast<Uint32>(targets.size());
+    info.target_info.depth_stencil_format = depth_format_;
+    info.target_info.has_depth_stencil_target = true;
+    info.multisample_state.sample_count = samples;
+    out[index] = SDL_CreateGPUGraphicsPipeline(device_, &info);
+    made = made && out[index] != nullptr;
+  }
+  return made;
 }
 
 bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
@@ -211,8 +345,11 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
   SDL_GPUShader* blur_fragment = make_shader(device, shaders::kBlurFrag, sizeof shaders::kBlurFrag,
                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+  SDL_GPUShader* fxaa_fragment = make_shader(device, shaders::kFxaaFrag, sizeof shaders::kFxaaFrag,
+                                             SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
   const bool shaders_made = scene_vertex && scene_fragment && compose_vertex && compose_fragment && engine2d_fragment &&
-                            edges_fragment && nearby_fragment && outline_fragment && resolve_fragment && blur_fragment;
+                            edges_fragment && nearby_fragment && outline_fragment && resolve_fragment && blur_fragment &&
+                            fxaa_fragment;
 
   // The depth buffer: the most exact format the device has, with a stencil
   // buffer if it can.
@@ -227,123 +364,9 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   }
 
   if (shaders_made) {
-    SDL_GPUVertexBufferDescription buffer{};
-    buffer.slot = 0;
-    buffer.pitch = sizeof(Scene::Vertex);
-    buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
-    const std::array<SDL_GPUVertexAttribute, 4> attributes{{
-        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(Scene::Vertex, position)},
-        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(Scene::Vertex, texel)},
-        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(Scene::Vertex, colour)},
-        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(Scene::Vertex, info)},
-    }};
-    for (int index = 0; index < static_cast<int>(std::size(scene_pipelines_)); ++index) {
-      using Kind = Scene::Kind;
-      // The pixels of full alpha of a translucent polygon are drawn as opaque ones.
-      const auto kind = static_cast<Kind>(index / 2) == Kind::Solid ? Kind::Opaque : static_cast<Kind>(index / 2);
-      const bool coloured = kind == Kind::Opaque || kind == Kind::Translucent || kind == Kind::Overlay || kind == Kind::Shadow;
-      // The colour, and the depths and fog marks (the depth where the
-      // polygon keeps its depth, the mark times the polygon's: kept where
-      // every polygon drawn on the pixel takes fog), and the numbers of
-      // opaque polygons (for outlines above the DS's resolution).
-      std::array<SDL_GPUColorTargetDescription, 3> targets{};
-      SDL_GPUColorTargetDescription& target = targets[0];
-      for (SDL_GPUColorTargetDescription& t : targets) t.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-      SDL_GPUColorTargetBlendState& fog = targets[1].blend_state;
-      if (kind != Kind::Opaque) {
-        targets[2].blend_state.enable_color_write_mask = true;
-        targets[2].blend_state.color_write_mask = 0;
-      }
-      if (!coloured) {
-        fog.enable_color_write_mask = true;
-        fog.color_write_mask = 0;
-      } else if (kind != Kind::Opaque) {
-        fog.enable_blend = true;
-        fog.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        fog.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
-        fog.color_blend_op = SDL_GPU_BLENDOP_ADD;
-        fog.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
-        fog.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-        fog.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-        if (kind != Kind::Translucent) {
-          fog.enable_color_write_mask = true;
-          fog.color_write_mask = SDL_GPU_COLORCOMPONENT_A;
-        }
-      }
-      if (!coloured) {
-        target.blend_state.enable_color_write_mask = true;
-        target.blend_state.color_write_mask = 0;
-      } else if (kind != Kind::Opaque) {
-        // Colours are kept times their alpha: "over".
-        target.blend_state.enable_blend = true;
-        target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-        target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-        target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-        target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-      }
-      SDL_GPUGraphicsPipelineCreateInfo info{};
-      info.vertex_shader = scene_vertex;
-      info.fragment_shader = scene_fragment;
-      info.vertex_input_state.vertex_buffer_descriptions = &buffer;
-      info.vertex_input_state.num_vertex_buffers = 1;
-      info.vertex_input_state.vertex_attributes = attributes.data();
-      info.vertex_input_state.num_vertex_attributes = static_cast<Uint32>(attributes.size());
-      info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-      info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-      info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;  // The geometry engine has culled.
-      info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-      info.depth_stencil_state.enable_depth_test = kind != Kind::ShadowClear && kind != Kind::ShadowGuard;
-      info.depth_stencil_state.enable_depth_write = kind == Kind::Opaque || kind == Kind::Translucent;
-      info.depth_stencil_state.compare_op = index % 2 != 0 ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_LESS;
-      if (stencil_) {
-        // A byte for each pixel (stencil_reference() gives what is written):
-        // the low six bits, the number of the last polygon drawn on it; 64,
-        // that polygon is translucent; 128, marked by a shadow mask.
-        SDL_GPUStencilOpState op{};
-        op.fail_op = SDL_GPU_STENCILOP_KEEP;
-        op.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
-        op.pass_op = SDL_GPU_STENCILOP_REPLACE;
-        op.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
-        Uint8 compare = 0, write = 0x7F;
-        switch (kind) {
-          case Kind::Opaque:
-          case Kind::Solid: break;
-          case Kind::Translucent:
-          case Kind::Overlay:
-            // Not over translucent pixels of the same polygon number.
-            op.compare_op = SDL_GPU_COMPAREOP_NOT_EQUAL;
-            compare = 0x7F;
-            break;
-          case Kind::ShadowClear: write = 0x80; break;
-          case Kind::ShadowMask:
-            op.pass_op = SDL_GPU_STENCILOP_KEEP;
-            op.depth_fail_op = SDL_GPU_STENCILOP_REPLACE;
-            write = 0x80;
-            break;
-          case Kind::ShadowGuard:
-            op.compare_op = SDL_GPU_COMPAREOP_EQUAL;
-            compare = 0x7F;
-            write = 0x80;
-            break;
-          case Kind::Shadow:
-            op.compare_op = SDL_GPU_COMPAREOP_EQUAL;
-            compare = 0x80;
-            break;
-        }
-        info.depth_stencil_state.front_stencil_state = op;
-        info.depth_stencil_state.back_stencil_state = op;
-        info.depth_stencil_state.compare_mask = compare;
-        info.depth_stencil_state.write_mask = write;
-        info.depth_stencil_state.enable_stencil_test = true;
-      }
-      info.target_info.color_target_descriptions = targets.data();
-      info.target_info.num_color_targets = static_cast<Uint32>(targets.size());
-      info.target_info.depth_stencil_format = depth_format_;
-      info.target_info.has_depth_stencil_target = true;
-      scene_pipelines_[index] = SDL_CreateGPUGraphicsPipeline(device, &info);
-    }
+    scene_vertex_shader_ = scene_vertex;
+    scene_fragment_shader_ = scene_fragment;
+    make_scene_pipelines(SDL_GPU_SAMPLECOUNT_1, scene_pipelines_);
     SDL_GPUColorTargetDescription target{};
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     SDL_GPUGraphicsPipelineCreateInfo info{};
@@ -361,6 +384,8 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     resolve_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
     info.fragment_shader = blur_fragment;
     blur_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
+    info.fragment_shader = fxaa_fragment;
+    fxaa_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8_UNORM;
     info.fragment_shader = edges_fragment;
     edges_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
@@ -374,8 +399,8 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     finish_pipeline_ = make_compute(device, shaders::kFinishComp, sizeof shaders::kFinishComp, 0, 1, 1);
   }
   for (SDL_GPUShader* s :
-       {scene_vertex, scene_fragment, compose_vertex, compose_fragment, engine2d_fragment, edges_fragment,
-        nearby_fragment, outline_fragment, resolve_fragment, blur_fragment})
+       {compose_vertex, compose_fragment, engine2d_fragment, edges_fragment, nearby_fragment, outline_fragment,
+        resolve_fragment, blur_fragment, fxaa_fragment})
     if (s != nullptr) SDL_ReleaseGPUShader(device, s);
 
   bool made = shaders_made;
@@ -386,7 +411,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     made = false;
   } else if (std::count(std::begin(scene_pipelines_), std::end(scene_pipelines_), nullptr) != 0 || !compose_pipeline_ ||
              !raster_pipeline_ || !finish_pipeline_ || !engine2d_pipeline_ || !edges_pipeline_ || !nearby_pipeline_ ||
-             !outline_pipeline_ || !resolve_pipeline_ || !blur_pipeline_) {
+             !outline_pipeline_ || !resolve_pipeline_ || !blur_pipeline_ || !fxaa_pipeline_) {
     made = fail("3D pipelines");
   }
   if (made) {
@@ -438,9 +463,12 @@ void Hardware3D::release_targets() {
     if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
     k = Kept{};
   }
-  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_, blurred_, blurred_across_})
+  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_, blurred_, blurred_across_,
+                            msaa_colour_, msaa_fog_, msaa_numbers_, msaa_depth_, smoothed_})
     if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
   scene_target_ = fog_marks_ = numbers_ = depth_ = edges_ = nearby_ = outlines_ = blurred_ = blurred_across_ = nullptr;
+  msaa_colour_ = msaa_fog_ = msaa_numbers_ = msaa_depth_ = smoothed_ = nullptr;
+  smoothed_now_ = false;
   blurred_from_ = 0;
   outlined_ = false;
   for (SDL_GPUBuffer* b : {layers_, finished_})
@@ -450,6 +478,57 @@ void Hardware3D::release_targets() {
   width_ = 0;
   scene_drawn_ = 0;
   rasterized_ = false;
+}
+
+void Hardware3D::set_anti_aliasing(int samples, bool fxaa) {
+  if (device_ == nullptr) return;
+  // The most points a pixel at or below `samples` that the colour and depth
+  // targets both take.
+  int chosen = 1;
+  for (int n : {8, 4, 2})
+    if (n <= samples &&
+        SDL_GPUTextureSupportsSampleCount(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, sample_count(n)) &&
+        SDL_GPUTextureSupportsSampleCount(device_, depth_format_, sample_count(n))) {
+      chosen = n;
+      break;
+    }
+  if (chosen == msaa_samples_ && fxaa == fxaa_) return;
+  wait_in_flight(0);
+  if (chosen != msaa_samples_) {
+    for (SDL_GPUGraphicsPipeline*& p : msaa_pipelines_) {
+      if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+      p = nullptr;
+    }
+    if (chosen > 1 && !make_scene_pipelines(sample_count(chosen), msaa_pipelines_)) {
+      log::writef(log::Level::Warning, "3d", "cannot make the pipelines for MSAA %dx, so it is off: %s", chosen,
+                  SDL_GetError());
+      for (SDL_GPUGraphicsPipeline*& p : msaa_pipelines_) {
+        if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+        p = nullptr;
+      }
+      chosen = 1;
+    }
+    if (chosen < samples)
+      log::writef(log::Level::Info, "3d", "MSAA %dx asked for; the graphics device draws %dx", samples, chosen);
+  }
+  msaa_samples_ = chosen;
+  fxaa_ = fxaa;
+  release_targets();
+}
+
+void Hardware3D::smooth_scene(SDL_GPUCommandBuffer* commands) {
+  SDL_GPUColorTargetInfo colour{};
+  colour.texture = smoothed_;
+  colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
+  colour.store_op = SDL_GPU_STOREOP_STORE;
+  colour.cycle = true;
+  SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+  SDL_BindGPUGraphicsPipeline(pass, fxaa_pipeline_);
+  const SDL_GPUTextureSamplerBinding scene{scene_target_, nearest_};
+  SDL_BindGPUFragmentSamplers(pass, 0, &scene, 1);
+  SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+  SDL_EndGPURenderPass(pass);
+  smoothed_now_ = true;
 }
 
 bool Hardware3D::make_targets(int scale) {
@@ -474,6 +553,21 @@ bool Hardware3D::make_targets(int scale) {
   nearby_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8_UNORM, colour, (width + 15) / 16, height / 16);
   made = made && edges_ != nullptr && nearby_ != nullptr;
   depth_ = make(depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+  // Anti-aliasing (set_anti_aliasing), where the DS's own is not drawn.
+  if (scale > 1 || wide_) {
+    if (msaa_samples_ > 1) {
+      const auto samples = sample_count(msaa_samples_);
+      msaa_colour_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width,
+                                  height, samples);
+      msaa_fog_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width,
+                               height, samples);
+      msaa_numbers_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+                                   width, height, samples);
+      msaa_depth_ = make_texture(device_, depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height, samples);
+      made = made && msaa_colour_ != nullptr && msaa_fog_ != nullptr && msaa_numbers_ != nullptr && msaa_depth_ != nullptr;
+    }
+    if (fxaa_) smoothed_ = make(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour);
+  }
   const auto make_buffer = [&](SDL_GPUBufferUsageFlags usage, std::uint32_t bytes_a_pixel) {
     SDL_GPUBufferCreateInfo info{};
     info.usage = usage;
@@ -1375,8 +1469,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     depth.clear_stencil = 0;
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     depth.cycle = true;
-    SDL_GPURenderPass* pass =
-        SDL_BeginGPURenderPass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth);
+    // The scene's runs, through `pipelines` (one point a pixel, or MSAA's).
+    const auto draw_runs = [&](SDL_GPURenderPass* pass, SDL_GPUGraphicsPipeline* const* pipelines) {
     if (!scene.runs.empty()) {
       const SDL_GPUBufferBinding binding{vertices_, 0};
       SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
@@ -1408,13 +1502,42 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         // (a glow on the ground) is lost where their depths differ a little,
         // as in a scene drawn between two of the game's.
         uniforms.edge[1] = run.depth_equal ? (scene.depth_is_w ? 255.0f : 512.0f) / 16777216.0f : 0.0f;
-        SDL_BindGPUGraphicsPipeline(pass, scene_pipelines_[static_cast<int>(run.kind) * 2 + (run.depth_equal ? 1 : 0)]);
+        SDL_BindGPUGraphicsPipeline(pass, pipelines[static_cast<int>(run.kind) * 2 + (run.depth_equal ? 1 : 0)]);
         if (stencil_) SDL_SetGPUStencilReference(pass, stencil_reference(run));
         SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof uniforms);
         SDL_DrawGPUPrimitives(pass, run.count, 1, run.first, 0);
       }
     }
+    };
+    SDL_GPURenderPass* pass =
+        SDL_BeginGPURenderPass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth);
+    draw_runs(pass, scene_pipelines_);
     SDL_EndGPURenderPass(pass);
+    // MSAA (above 1x, or wide: else the DS's own smoothing): the colour
+    // again, with msaa_samples_ points a pixel, resolved into scene_target_;
+    // the depths and numbers above stay as one point a pixel draws them.
+    if (msaa_samples_ > 1 && msaa_colour_ != nullptr && (scale_ > 1 || wide_)) {
+      std::array<SDL_GPUColorTargetInfo, 3> many = colours;
+      many[0].texture = msaa_colour_;
+      many[0].store_op = SDL_GPU_STOREOP_RESOLVE;
+      many[0].resolve_texture = scene_target_;
+      many[0].cycle = false;
+      many[0].cycle_resolve_texture = false;
+      many[1].texture = msaa_fog_;
+      many[2].texture = msaa_numbers_;
+      for (std::size_t k = 1; k < many.size(); ++k) {
+        many[k].store_op = SDL_GPU_STOREOP_DONT_CARE;
+        many[k].cycle = false;
+      }
+      SDL_GPUDepthStencilTargetInfo many_depth = depth;
+      many_depth.texture = msaa_depth_;
+      many_depth.cycle = false;
+      pass = SDL_BeginGPURenderPass(commands, many.data(), static_cast<Uint32>(many.size()), &many_depth);
+      draw_runs(pass, msaa_pipelines_);
+      SDL_EndGPURenderPass(pass);
+    }
+    smoothed_now_ = false;
+    if (fxaa_ && smoothed_ != nullptr && (scale_ > 1 || wide_)) smooth_scene(commands);
     scene_drawn_ = scene.serial;
     rasterized_ = rasterize;
     if (rasterize) {
@@ -1483,7 +1606,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
   SDL_BindGPUGraphicsPipeline(pass, compose_pipeline_);
   const std::array<SDL_GPUTextureSamplerBinding, 7> sources{{{screen_, nearest_},
-                                                             {scene_target_, nearest_},
+                                                             {smoothed_now_ ? smoothed_ : scene_target_, nearest_},
                                                              {second != nullptr ? second : bank_, nearest_},
                                                              {fog_marks_, nearest_},
                                                              {outlines_, nearest_},

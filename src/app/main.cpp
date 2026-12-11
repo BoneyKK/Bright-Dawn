@@ -113,6 +113,9 @@ constexpr const char* kUsage =
     "                        default) or processor (exact, slower)\n"
     "  --3d-resolution N     the graphics hardware's 3D at N times the DS's\n"
     "                        resolution (1 to 8), or auto (to fit the window)\n"
+    "  --anti-aliasing MODE  smoothing of 3D edges with the graphics hardware above\n"
+    "                        1x and in widescreen: off (the default), fxaa, msaa2,\n"
+    "                        msaa4, msaa8 or msaa4_fxaa\n"
     "  --edge-marking MODE   outlines the game draws around 3D models: original (as\n"
     "                        wide as a DS pixel; the default), pixel (one pixel of\n"
     "                        the 3D resolution) or off\n"
@@ -876,6 +879,8 @@ int main(int argc, char** argv) {
       cl.overrides.emplace_back(ui::key::k3DDrawing, argv[++i]);
     } else if (arg == "--3d-resolution" && has_value) {
       cl.overrides.emplace_back(ui::key::k3DResolution, argv[++i]);
+    } else if (arg == "--anti-aliasing" && has_value) {
+      cl.overrides.emplace_back(ui::key::kAntiAliasing, argv[++i]);
     } else if (arg == "--edge-marking" && has_value) {
       cl.overrides.emplace_back(ui::key::kEdgeMarking, argv[++i]);
     } else if (arg == "--threads" && has_value) {

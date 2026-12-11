@@ -100,6 +100,18 @@ class Hardware3D {
   bool wide() const { return wide_; }
   nds::WideAspect aspect() const { return aspect_; }
 
+  // Modern anti-aliasing of the 3D scene where the DS's own smoothing of
+  // polygon edges is not drawn (above 1x, and in widescreen; at 1x the
+  // DS's, as the frame asks): MSAA, the scene's colour drawn again with
+  // `samples` points a pixel (2, 4 or 8; 1 for none; the most the device has
+  // if fewer), its depths and polygon numbers (for outlines and fog) still
+  // from one point a pixel; and FXAA (shaders/fxaa.frag) on the scene alone,
+  // before the 2D is put over it. Either or both; a change draws the scene
+  // again.
+  void set_anti_aliasing(int samples, bool fxaa);
+  int msaa_samples() const { return msaa_samples_; }  // As in use: 1 for none.
+  bool fxaa() const { return fxaa_; }
+
   // At most `most` of its passes handed to the GPU and not yet done; 0 for
   // no limit (the default). With more, a pass waits for the oldest. The
   // pipelined main thread (docs/DEVELOPMENT.md, "The thread model") only
@@ -316,6 +328,11 @@ class Hardware3D {
   // for a fragment shader, or (`both`) for either.
   bool ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics = false,
                       bool both = false);
+  // The scene pipelines (by kind, and depth equal) drawing with `samples`
+  // points a pixel into `out`. False if one could not be made.
+  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[16]);
+  // FXAA: scene_target_ smoothed into smoothed_.
+  void smooth_scene(SDL_GPUCommandBuffer* commands);
   // Copies `bytes` from `texture` (its whole, `width` by `height`) or from
   // `buffer` into `out`, waiting for the graphics hardware.
   bool download(SDL_GPUTexture* texture, int width, int height, SDL_GPUBuffer* buffer, std::uint32_t bytes, void* out);
@@ -336,6 +353,19 @@ class Hardware3D {
   SDL_GPUGraphicsPipeline* outline_pipeline_ = nullptr;   // shaders/outline.frag
   SDL_GPUGraphicsPipeline* resolve_pipeline_ = nullptr;   // shaders/resolve.frag
   SDL_GPUGraphicsPipeline* blur_pipeline_ = nullptr;      // shaders/blur.frag
+  SDL_GPUGraphicsPipeline* fxaa_pipeline_ = nullptr;      // shaders/fxaa.frag
+  // Kept for the MSAA pipelines, made when asked for (set_anti_aliasing).
+  SDL_GPUShader* scene_vertex_shader_ = nullptr;
+  SDL_GPUShader* scene_fragment_shader_ = nullptr;
+  SDL_GPUGraphicsPipeline* msaa_pipelines_[16] = {};  // As scene_pipelines_, with msaa_samples_ points.
+  int msaa_samples_ = 1;
+  bool fxaa_ = false;
+  SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
+  SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the
+  SDL_GPUTexture* msaa_numbers_ = nullptr;  // colour is kept (resolved into scene_target_).
+  SDL_GPUTexture* msaa_depth_ = nullptr;
+  SDL_GPUTexture* smoothed_ = nullptr;  // FXAA: scene_target_ smoothed (smooth_scene()).
+  bool smoothed_now_ = false;           // smoothed_ holds the scene in scene_target_.
   SDL_GPUSampler* nearest_ = nullptr;
   SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
   SDL_GPUTexture* atlas_ = nullptr;

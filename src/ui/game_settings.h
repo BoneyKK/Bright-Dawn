@@ -36,6 +36,7 @@ inline constexpr std::string_view k3DDrawing = "graphics.drawing_3d";
 inline constexpr std::string_view k3DResolution = "graphics.resolution_3d";
 inline constexpr std::string_view kFineCoordinates = "graphics.fine_coordinates";
 inline constexpr std::string_view kEdgeMarking = "graphics.edge_marking";
+inline constexpr std::string_view kAntiAliasing = "graphics.anti_aliasing";
 inline constexpr std::string_view kWidescreen = "graphics.widescreen";
 inline constexpr std::string_view kFrameRate = "graphics.frame_rate";
 inline constexpr std::string_view kWidescreenHud = "graphics.widescreen_hud";
@@ -137,6 +138,14 @@ int resolution_3d(const platform::Settings& settings, int shown_height);
 // The outlines the game asks for (edge marking): off, one DS pixel wide at
 // any resolution, or one pixel of the resolution drawn at.
 nds::EdgeMarking edge_marking(const platform::Settings& settings);
+// Modern anti-aliasing of the 3D scenes with the graphics hardware (where
+// the DS's own smoothing is not drawn): MSAA's points a pixel (1 for none)
+// and whether FXAA is on.
+struct AntiAliasing {
+  int samples = 1;
+  bool fxaa = false;
+};
+AntiAliasing anti_aliasing(const platform::Settings& settings);
 // Widescreen's aspect (Off, 16:9 or 16:10): nds::kNotWide for Off. With
 // the graphics hardware only (the caller checks).
 nds::WideAspect widescreen(const platform::Settings& settings);
