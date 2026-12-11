@@ -59,6 +59,7 @@ layout(set = 3, binding = 0) uniform Engine {
 const int kWidth = 256, kHeight = 192, kSide = 44;
 const uint kWhite = 0x3FFFFu;
 const uint kMark3D = 1u << 31;
+const uint kMarkRim = 2u << 24;  // nds::DisplayEngine::kMarkRim
 const uint kCaptureMiddle = 1u << 2;  // nds::Frame2D::kCaptureMiddle
 
 // The line's registers.
@@ -762,6 +763,13 @@ void main() {
     shown = result;
   }
   if (display_mode != 1u || u_engine.y != 0u) mark = 0u;
+  // At a side, only the backdrop where a background fixed to the screen
+  // covers it (side_cover()): marked for the rim light, also under the 3D
+  // layer (nds::DisplayEngine::with_rim(); compose.frag puts it in).
+  if (side && u_engine.y == 0u && display_mode == 1u && top.layer == 5u && side_cover(base) >= 0) {
+    if (mark == 0u) mark = kMarkRim;
+    else if ((mark & kMark3D) != 0u && ((mark >> 24) & 2u) == 0u) mark = (mark & ~(31u << 26)) | 31u << 26;
+  }
   uvec4 bytes = uvec4(eight_bits(shown), eight_bits(shown >> 6), eight_bits(shown >> 12), mark >> 24);
   if (is_3d_below(mark)) {
     // nds::DisplayEngine::for_hardware(): the 3D's weight in the low bits.

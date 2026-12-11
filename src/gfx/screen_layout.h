@@ -12,7 +12,7 @@
 //
 // With the graphics hardware's widescreen (app/hardware_3d.h), one screen,
 // the one with the 3D scene, is wider (LayoutOptions::wide_width DS pixels
-// across: 341 1/3 at 16:9, 307.2 at 16:10), its 256 columns in the middle; the other stays 4:3, and in a
+// across: 342 at 16:9, 308 at 16:10), its 256 columns in the middle; the other stays 4:3, and in a
 // stack it is centred over or under the wide one. Both are wide where the
 // 3D goes to each in turn and each shows it (the title).
 //
@@ -38,7 +38,7 @@ struct LayoutOptions {
   bool bottom_first = false;  // The touch screen above (or left of) the other.
   int wide_screen = -1;       // The screen shown wide: 0 the top, 1 the touch screen, 2 both, -1 neither.
   // A wide screen's width in DS pixels, at the DS's 192 lines
-  // (nds::WideAspect::ds_width(): 341 1/3 at 16:9, 307.2 at 16:10).
+  // (nds::WideAspect::ds_width(): 342 at 16:9, 308 at 16:10).
   double wide_width = kScreenWidth;
 };
 
@@ -94,6 +94,24 @@ int prescale_factor(double scale, int largest_texture);
 // window shows it at `scale` window pixels per DS pixel with `filter`
 // (smoothed but for Sharp). `made_at` when it is not enlarged.
 int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int made_at);
+
+// The rim light beside a picture of the DS's size on a wide screen (one
+// that cannot be widened: the second engine's, as a menu's list): each side
+// shows the picture's own colours near that edge, blurred and mirrored
+// out from it, darker towards the screen's edge, in place of black. A side
+// is a quad: its corners at the picture's edge (inner) and the screen's
+// (outer), top and bottom; u across the picture (0 to 1; mirrored, so the
+// inner edge takes the picture's edge), v down it; `light` what the colour
+// is multiplied by. Nothing where the picture fills the screen.
+struct RimCorner {
+  double x = 0, y = 0, u = 0, v = 0, light = 0;
+};
+struct RimSide {
+  RimCorner inner_top, inner_bottom, outer_top, outer_bottom;
+};
+// How light a side is at the picture's edge and at the screen's.
+inline constexpr double kRimInnerLight = 0.85, kRimOuterLight = 0.2;
+std::vector<RimSide> rim_light(const Rect& screen, const Rect& picture);
 
 // A place on a wide touch screen where the picture shows something moved
 // across (the widescreen HUD, nds::HudPlan::touches): x0 up to x1 and y0

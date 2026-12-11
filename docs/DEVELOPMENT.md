@@ -407,22 +407,25 @@ are drawn from the triangles' own pixels, as wide on every side and soft on
 their inner side, and the game's smoothing of polygon edges (anti-aliasing)
 is left out. *Widescreen (3D)* (Settings, Graphics: *Off*, the default,
 *16:9* or *16:10*; `--widescreen` for 16:9, `--widescreen 16:10` for
-16:10) shows the screen with the 3D scene at that aspect with the graphics
-hardware: the scene goes on a sixth of the DS's width further on each side
-at 16:9 (a third wider in all), a tenth at 16:10 (a fifth wider, for
-screens of 16:10 such as the Steam Deck's), the 2D picture stays 256 by 192
-in the middle, and the other screen stays 4:3; the stylus touches the
+16:10) shows the touch screen (the bottom screen) with the 3D scene at that
+aspect with the graphics hardware: the scene goes on 43 DS pixels further
+on each side at 16:9 (342 across), 26 at 16:10 (308 across, for screens
+of 16:10 such as the Steam Deck's), the 2D picture stays 256 by 192 in the
+middle, and the top screen always stays 4:3 (also when the game puts its
+3D scene there); the stylus touches the
 middle (and the HUD's moved icons, below). A settings file of an older
 version that has the setting `on` is read as 16:9.
 Every widened size and test comes from the one aspect value
-(`nds::WideAspect`): the picture's width at a scale (the exact width
-rounded up to an even number, so that the DS's 256 columns are its middle,
-pixel for pixel as at 4:3: at 16:9 342 at 1x and 1366 at 4x, at 16:10 308
-and 1230), a side's width in whole DS pixels (at 16:9 43 at 1x and 2x and
-42 above, at 16:10 26 and 25), the screen's width in the window (341 1/3
-and 307.2 DS pixels), and the views of the box test, the position test and
-the cut (an eighth past the picture: 3/2 of w at 16:9, 27/20 at 16:10; the
-picture shows 4/3 and 6/5). The processor draws 44 columns at each side,
+(`nds::WideAspect`): a side is a whole number of DS pixels at every scale
+(`side_columns`, the aspect's exact side rounded up: 43 at 16:9, 26 at
+16:10), so the picture is 256 plus two sides across times the scale (342
+and 1368 at 1x and 4x at 16:9, 308 and 1232 at 16:10), the DS's 256
+columns are its middle pixel for pixel as at 4:3, and an element at the
+DS screen's edge moved by a side is at the wide screen's edge exactly (an
+aspect a little wider than 16:9 and 16:10, by less than one DS pixel at
+each side); the views of the box test, the position test and the cut are
+an eighth past the picture (1539/1024 of w at 16:9, 693/512 at 16:10; the
+picture shows 171/128 and 77/64). The processor draws 44 columns at each side,
 as many as the widest aspect needs; 16:10 shows the 26 nearest the screen. Where the processor draws the 2D (battles), the
 2D goes on at the sides too: a battle's backdrop shows more of its picture
 (the game keeps all 512 columns of it in main memory and puts 256 of them in
@@ -468,9 +471,17 @@ the sides, and are ready before they come in; so does the position test
 when the game measures points against its view's planes (the people and
 objects of a town). The title shows its 3D on both screens in turn (each
 frame the main engine goes to the other screen and draws that screen's
-scene); there both screens are wide, each showing the last capture of its
+scene); only the touch screen is wide, showing the last capture of its
 scene with the capture's sides (see *Copy of a capture on the second
-engine*, below), and the stylus touches the touch screen's middle. Its
+engine*, below), and the stylus touches the touch screen's middle. The
+HUD moves only on the touch screen (with the main engine there).
+Beside a picture that cannot be wider (a menu whose fixed background covers
+the sides, a 4:3 picture in the wide place) a blurred rim light shows: the
+picture's edge mirrored out and blurred, lighter near the picture (0.85)
+and darker at the window's edge (0.2), not a copy of its pixels
+(`gfx::rim_light` and `GameScreen::draw_rim` for a picture drawn at 4:3;
+`DisplayEngine::kMarkRim` and `compose.frag`'s `rim_light()` for the
+sides where only the backdrop shows under a fixed background). Its
 limits: the view-plane test also moves people at the sides as if they were
 on screen, so they can stand in other places than on the DS; at 1x the
 polygon edges are not smoothed.
@@ -508,11 +519,11 @@ battle, from the frame log, the geometry commands and the scene):
 
 | Check | Where | What it tests | At the wide sides |
 | --- | --- | --- | --- |
-| Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 3/2 at 16:9, 27/20 at 16:10 (`WideAspect::box_times`) |
-| Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 3/2 at 16:9, 27/20 at 16:10 (`widened_view_planes`) |
+| Box test (BOXTEST) | field models and map pieces (the game's draw list at 0211E588, 0211ED58, 02114580) | a box against the view | widened to 1539/1024 at 16:9, 693/512 at 16:10 (`WideAspect::box_times`) |
+| Position test (POSTEST) through the view planes | town people and objects (overlay 337 at 02122930, 02122970, 0212404C, 021241C8, 02124514; 0203AFE4) | a point's distance to the four planes the game loads as its projection | the left and right planes moved out to 1539/1024 at 16:9, 693/512 at 16:10 (`widened_view_planes`) |
 | The game's own projection to pixels | 0203FB38 projects a point by the clip matrix that 0203FA9C keeps | a point within the DS's 256 by 192 | not widened: in a battle's start it runs twice, to place a menu item; it does not choose backdrop pieces (the backdrop is the streamed 2D picture), and nothing comes in late at the sides |
 | Clip matrix read (CLIPMTX_RESULT) at 020432E4 | skinned models | none: used to place vertices | nothing to widen |
-| The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 3/2 at 16:9, 27/20 at 16:10 (`add_wide_polygon`) |
+| The polygon cut to the view | every polygon | x, y and z within w | the wide frame's polygons are cut past the picture, at 1539/1024 at 16:9, 693/512 at 16:10 (`add_wide_polygon`) |
 | Far side | polygons past the far plane | z past w | the same as the DS (not a side check) |
 | Polygon and vertex room | 2048 polygons, 6144 vertices | the DS's limits | the wide frame keeps twice as many of its own (`kMostWidePolygons`) |
 
@@ -718,36 +729,38 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   scene is not drawn wider for it, and no edge column is repeated.
 - *Box test by a wider view* (`WideAspect::box_times`,
   `GeometryEngine::set_wide`): the DS tests boxes against its 4:3 view. For
-  widescreen: x within an eighth more than the wide picture shows, 3/2 of w
-  at 16:9 (the picture shows 4/3), 27/20 at 16:10 (the picture shows 6/5).
+  widescreen: x within an eighth more than the wide picture shows, 1539/1024
+  of w at 16:9 (the picture shows 171/128), 693/512 at 16:10 (the picture
+  shows 77/64).
   The game draws more models than it would.
 - *View planes by a wider view* (`GeometryEngine::widened_view_planes`):
   the game loads its view's four planes as a matrix and measures points
   against them with the position test. For widescreen: when a projection
   is such planes (left and right, top and bottom, square to each other, 4
   by 3), the position test uses one with the left and right planes moved
-  out to the box test's view (3/2 of w at 16:9, 27/20 at 16:10), each as
+  out to the box test's view (1539/1024 of w at 16:9, 693/512 at 16:10), each as
   long as before; any other matrix is used as it
   is. People and objects stay at the sides; it differs from the DS in that
   the game then moves the people there as if they were on screen.
 - *Wide polygons cut past the picture* (`GeometryEngine::add_wide_polygon`):
   a polygon with perspective in a wide frame is cut at the box test's view
-  (3/2 of w at 16:9, 27/20 at 16:10), not at the wide picture's edge (4/3,
-  6/5). A picture is a whole number of pixels (1366 at 4x for 1365 1/3 at
-  16:9, 1230 for 1228.8 at 16:10), and a cut at the edge left its last
-  column empty at 4x.
+  (1539/1024 of w at 16:9, 693/512 at 16:10), not at the wide picture's
+  edge (171/128, 77/64): a cut at the edge left its last column empty at
+  4x.
 - *Widescreen HUD* (`nds/wide_hud`; `engine2d.frag` and
   `DisplayEngine::draw_tiles_moved` for the 2D): the game places its HUD on
   the DS's 256 columns. For *Widescreen HUD: Wide*: each frame the HUD's
   elements are found by what they are on the screen (their place, size and
   layer: the flat 3D polygons of the menus' frames, sprites, the text
   background's tiles), and drawn at the wide edges by the side's width (at
-  16:9 43 DS pixels at 1x and 2x, 42 above; at 16:10 26 and 25;
+  16:9 43 DS pixels, at 16:10 26, at every scale, so an element at the
+  DS screen's edge is at the wide screen's edge exactly;
   `Hardware3D::side_shift`, `WideAspect::side_columns`). Boxes and
   icons move (the coins, a shop's price and item boxes, the status
   screen's box of a character's numbers with its portrait and Djinn icons,
-  the field's L, R, Y and X icons, the party's numbers, the battle log's
-  text); bars are made
+  the field's L, R, Y and X icons, the party's numbers and the acting
+  character's face beside them in a battle (a sprite 32 by 32, the only
+  one left of the numbers), the battle log's text); bars are made
   longer, their middle going on with its texture at the same rate and their
   ends moved (the help box and its B button, the ring of commands, whose
   icons past the DS's view come from the flat polygons the geometry engine
@@ -769,8 +782,11 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   It differs from the DS in that the HUD is further apart; elements not in
   the list stay centred (a dialogue's speech bubble, the characters and
   names in the status screen's line-up, the status screen's 3D model of a
-  character, the acting character's face in a battle, the menu's L and R
-  page bar).
+  character, the characters in the 3D scene). A trial: a menu's page bar
+  ("L Change Page R", the items) has its plate made longer to the sides
+  and its L and R buttons moved with its ends (3D pieces: a plate without
+  texture at 64..192, 32..48, and two buttons 32 by 16 on it, nothing else
+  in the region); the words between (sprites) stay in the middle.
 - *Battle effects, modern* (`Display::set_modern_effects`, `Hardware3D::modern_effects`,
   `compose.frag`'s `modern()`): on above 1x or in widescreen, off at 1x
   without it, where the DS's way draws as before (`bd_gpu_tests` keeps that

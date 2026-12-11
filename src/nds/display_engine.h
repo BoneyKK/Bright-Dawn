@@ -116,6 +116,30 @@ class DisplayEngine {
   static constexpr std::uint32_t kMark3DBelow = 1u << kMarkEffectShift;
   static constexpr unsigned kMarkBelowWeightShift = 18;
   static bool is_3d_below(std::uint32_t pixel) { return (pixel >> kMarkEffectShift & 0x83) == 1; }
+  // Widescreen: a pixel at a side where a background fixed to the screen
+  // that does not go on plain is at the screen's edge (find_side_covers()),
+  // so that only the backdrop shows: this mark (no kMark3D; its effect 2),
+  // where the graphics hardware puts the rim light (shaders/compose.frag:
+  // the screen's colours near that edge, blurred, mirrored out and darker
+  // towards the picture's edge) in place of the backdrop. Only with the
+  // marks (set_hardware_3d).
+  // Where the 3D layer is over that backdrop (as it or blended by its
+  // alpha, effect 0 or 1), its factor is kRimFactor (a real one is at most
+  // 16): the rim light where the scene has no pixel.
+  static constexpr std::uint32_t kMarkRim = 2u << kMarkEffectShift;
+  static constexpr std::uint32_t kRimFactor = 31;
+  static bool is_rim(std::uint32_t pixel) {
+    const std::uint32_t mark = pixel >> kMarkEffectShift;
+    return (mark & 0x83) == 2 || ((mark & 0x82) == 0x80 && (mark >> 2 & 31) == kRimFactor);
+  }
+  // `mark` with the rim light under it, where it can be: none, or the 3D
+  // layer's of effect 0 or 1 (else as it is).
+  static std::uint32_t with_rim(std::uint32_t mark) {
+    if (mark == 0) return kMarkRim;
+    if ((mark & kMark3D) != 0 && (mark >> kMarkEffectShift & 2) == 0)
+      return (mark & ~(31u << kMarkFactorShift)) | kRimFactor << kMarkFactorShift;
+    return mark;
+  }
   // A pixel of the screen as the graphics hardware takes it (red in the
   // lowest byte): six bits a part made eight, the marks as the alpha, and
   // the low bits that the marks need: kCapturedBelow as red's lowest bit,

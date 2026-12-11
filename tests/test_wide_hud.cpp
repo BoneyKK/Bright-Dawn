@@ -293,36 +293,36 @@ TEST(wide_hud_touch_on_a_moved_icon_maps_back) {
   }
 }
 
-// Every widened size comes from the aspect: the picture's width (an even
-// number, the exact width rounded up, the DS's columns in the middle), a
-// side in DS pixels, the screen's width, and the views of the box test and
-// the cut (an eighth past the picture's).
+// Every widened size comes from the aspect: a side in whole DS pixels (the
+// exact side rounded up), the picture's width at every scale (the DS's
+// columns in the middle, a side that many DS pixels at the scale), the
+// screen's width, and the views of the box test and the cut (an eighth
+// past the picture's). An element moved by a side from a screen edge
+// reaches the picture's edge exactly, at every scale.
 TEST(wide_aspect_sizes_come_from_one_value) {
   using bd::nds::kNotWide;
   using bd::nds::kWide16x10;
   using bd::nds::kWide16x9;
   CHECK(!kNotWide.wide() && kWide16x9.wide() && kWide16x10.wide());
-  // 16:9, as it was: 342 at 1x, 1366 at 4x.
-  const int widths_16x9[] = {342, 684, 1024, 1366, 1708, 2048, 2390, 2732};
-  // 16:10: 192 * 16 / 10 = 307.2 at 1x, rounded up to 308; 1230 at 4x.
-  const int widths_16x10[] = {308, 616, 922, 1230, 1536, 1844, 2152, 2458};
   for (int scale = 1; scale <= 8; ++scale) {
     CHECK(kNotWide.picture_width(scale) == 256 * scale);
-    CHECK(kWide16x9.picture_width(scale) == widths_16x9[scale - 1]);
-    CHECK(kWide16x10.picture_width(scale) == widths_16x10[scale - 1]);
+    // 16:9: 342 at 1x, 1368 at 4x; 16:10: 308 and 1232.
+    CHECK(kWide16x9.picture_width(scale) == 342 * scale);
+    CHECK(kWide16x10.picture_width(scale) == 308 * scale);
+    CHECK(kWide16x9.side_columns(scale) == 43 && kWide16x10.side_columns(scale) == 26);
     for (const bd::nds::WideAspect a : {kWide16x9, kWide16x10}) {
       const int w = a.picture_width(scale);
       const double exact = 192.0 * scale * a.across / a.down;
-      CHECK(w % 2 == 0 && w >= exact && w < exact + 2);
-      CHECK((w - 256 * scale) % 2 == 0);
+      // At most a DS pixel wider than the exact shape (a quarter of a
+      // percent), never narrower.
+      CHECK(w >= exact && w < exact + 2 * scale);
+      CHECK(w == (256 + 2 * a.side_columns(scale)) * scale);
     }
   }
-  CHECK(kWide16x9.side_columns(1) == 43 && kWide16x9.side_columns(2) == 43 && kWide16x9.side_columns(3) == 42 &&
-        kWide16x9.side_columns(4) == 42);
-  CHECK(kWide16x10.side_columns(1) == 26 && kWide16x10.side_columns(2) == 26 &&
-        kWide16x10.side_columns(3) == 25 && kWide16x10.side_columns(4) == 25);
   CHECK(kNotWide.side_columns(1) == 0);
-  CHECK(std::abs(kWide16x9.ds_width() - 1024.0 / 3) < 1e-9 && std::abs(kWide16x10.ds_width() - 307.2) < 1e-9);
+  CHECK(kWide16x9.ds_width() == 342 && kWide16x10.ds_width() == 308 && kNotWide.ds_width() == 256);
+  CHECK(kWide16x9.view_times() * 256 == 342 * kWide16x9.view_over());
+  CHECK(kWide16x10.view_times() * 256 == 308 * kWide16x10.view_over());
   // The box test's view: 9/8 of the picture's.
   CHECK(kWide16x9.box_times() * 8 * kWide16x9.view_over() == kWide16x9.box_over() * 9 * kWide16x9.view_times());
   CHECK(kWide16x10.box_times() * 8 * kWide16x10.view_over() == kWide16x10.box_over() * 9 * kWide16x10.view_times());
@@ -477,4 +477,89 @@ TEST(wide_hud_an_opening_ring_or_box_is_not_a_bubble) {
   hud.apply_3d(shop, out);
   CHECK(hud.bubbles().empty());
   CHECK(left_of(out, 0) == 192 + kShift);
+}
+
+namespace {
+
+// Sprite `n`: x, y, its shape (0 square, 1 wide) and size, as the attribute
+// memory holds them.
+void shaped_sprite(std::array<std::uint8_t, 0x400>& sprites, unsigned n, int x, int y, unsigned shape, unsigned size) {
+  sprites[n * 8] = static_cast<std::uint8_t>(y & 0xFF);
+  sprites[n * 8 + 1] = static_cast<std::uint8_t>(shape << 6);
+  sprites[n * 8 + 2] = static_cast<std::uint8_t>(x & 0xFF);
+  sprites[n * 8 + 3] = static_cast<std::uint8_t>(((x >> 8) & 1) | size << 6);
+}
+
+}  // namespace
+
+// The acting character's face in a battle (a sprite 32 by 32 at the top,
+// left of the party's numbers) moves with the numbers to the right side;
+// not where another sprite is by it, nor where the numbers stay.
+TEST(wide_hud_moves_a_battle_face_with_the_party_numbers) {
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(Frame{}, out);
+  bool numbers = true;
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  // The numbers' text at the top right, nothing left of them or under them.
+  screen.has_pixels = [&](unsigned layer, int x0, int y0, int, int) {
+    return numbers && layer == 1 && x0 == 150 && y0 == 0;
+  };
+  std::array<std::uint8_t, 0x400> sprites = no_sprites();
+  shaped_sprite(sprites, 1, 131, 0, 0, 2);  // 32 by 32.
+  shaped_sprite(sprites, 0, 230, 161, 0, 2);  // Elsewhere (the B button).
+  screen.sprites = sprites.data();
+  screen.sprites_on = true;
+  const HudPlan& plan = hud.plan_2d(screen);
+  CHECK(plan.on && plan.sprite_dx[1] == kShift && plan.sprite_dx[0] == 0);
+  CHECK(plan.source_x(1, 10, 200 + kShift) == 200);
+  // Another sprite by the face: not moved.
+  shaped_sprite(sprites, 2, 120, 8, 0, 0);
+  CHECK(hud.plan_2d(screen).sprite_dx[1] == 0);
+  // The numbers not there: not moved.
+  sprites = no_sprites();
+  shaped_sprite(sprites, 1, 131, 0, 0, 2);
+  numbers = false;
+  CHECK(hud.plan_2d(screen).sprite_dx[1] == 0);
+}
+
+// A menu's page bar ("L Change Page R"): a plate without texture, an L
+// button in its left half and an R button in its right half (3D pieces;
+// the words between are sprites). The plate's ends go to the sides and the
+// buttons with them; a touch on a moved button reaches it.
+TEST(wide_hud_spreads_a_menu_page_bar_to_the_sides) {
+  constexpr u32 kL = 0x30a30c80, kR = 0x30a30cc0;
+  Frame f;
+  rectangle(f, 64, 32, 192, 48, 0, 0, 0);
+  rectangle(f, 70, 32, 102, 48, 0, 512, kL);
+  rectangle(f, 166, 32, 198, 48, 0, 512, kR);
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(f, out);
+  REQUIRE(hud.found() == "page bar");
+  REQUIRE(out.polygons.size() == 3);
+  CHECK(left_of(out, 0) == 64 - kShift && right_of(out, 0) == 192 + kShift);
+  CHECK(left_of(out, 1) == 70 - kShift && right_of(out, 1) == 102 - kShift);
+  CHECK(left_of(out, 2) == 166 + kShift && right_of(out, 2) == 198 + kShift);
+  WideHud::Screen2D screen;
+  const HudPlan& plan = hud.plan_2d(screen);
+  CHECK(plan.touch_x(80 - kShift, 40) == 80);
+  CHECK(plan.touch_x(180 + kShift, 40) == 180);
+  CHECK(plan.touch_x(128, 40) == 128);
+
+  // Something else flat in its region (a box opening over it): as it is.
+  Frame more = f;
+  rectangle(more, 120, 20, 140, 40, 0, 0, 0);
+  hud.apply_3d(more, out);
+  CHECK(hud.found().empty());
+  CHECK(same_frames(out, more));
+  // A button missing: as it is.
+  Frame two = f;
+  two.polygons.pop_back();
+  hud.apply_3d(two, out);
+  CHECK(hud.found().empty());
+  CHECK(same_frames(out, two));
 }

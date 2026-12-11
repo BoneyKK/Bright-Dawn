@@ -295,7 +295,7 @@ class GeometryEngine {
   // game sees, its counts and its limits are finished()'s alone. The box
   // test (kBoxTest) finds a box in view by a view a little wider than the
   // wide picture's (box_times() / box_over() of w, an eighth more than P:
-  // 3/2 at 16:9, 27/20 at 16:10), past the wide picture's edge, so that
+  // 1539/1024 at 16:9, 693/512 at 16:10), past the wide picture's edge, so that
   // models just outside the picture are ready when they come in: the game
   // sees that, so it draws the models at the sides that it would leave out.
   void set_wide(WideAspect aspect) {

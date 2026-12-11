@@ -150,65 +150,66 @@ TEST(layout_finds_the_touch_screen_pixel_under_a_point) {
 
 TEST(layout_makes_one_screen_wide_and_centres_the_other) {
   using namespace bd::gfx;
-  // Widescreen on the touch screen, at 3 times: 1024 by 576 (16:9) under
-  // the top screen's 768 by 576, which is centred over it.
+  // Widescreen on the touch screen, at 3 times: 1026 by 576 (16:9, 342 DS
+  // pixels: a whole number at each side) under the top screen's 768 by
+  // 576, which is centred over it.
   LayoutOptions options;
   options.wide_screen = 1;
   options.wide_width = bd::nds::kWide16x9.ds_width();
-  CHECK(window_size(3, options).x == 1024 && window_size(3, options).y == 1152);
-  const ScreenLayout stacked = lay_out(1024, 1152, options);
+  CHECK(window_size(3, options).x == 1026 && window_size(3, options).y == 1152);
+  const ScreenLayout stacked = lay_out(1026, 1152, options);
   CHECK(stacked.scale == 3 && stacked.bottom_wide && !stacked.top_wide);
-  CHECK(same(stacked.top, 128, 0, 768, 576));
-  CHECK(same(stacked.bottom, 0, 576, 1024, 576));
+  CHECK(same(stacked.top, 129, 0, 768, 576));
+  CHECK(same(stacked.bottom, 0, 576, 1026, 576));
   // Side by side, the top screen wide.
   options.arrangement = Arrangement::SideBySide;
   options.wide_screen = 0;
-  CHECK(window_size(3, options).x == 1792 && window_size(3, options).y == 576);
-  const ScreenLayout beside = lay_out(1792, 576, options);
+  CHECK(window_size(3, options).x == 1794 && window_size(3, options).y == 576);
+  const ScreenLayout beside = lay_out(1794, 576, options);
   CHECK(beside.top_wide && !beside.bottom_wide);
-  CHECK(same(beside.top, 0, 0, 1024, 576));
-  CHECK(same(beside.bottom, 1024, 0, 768, 576));
+  CHECK(same(beside.top, 0, 0, 1026, 576));
+  CHECK(same(beside.bottom, 1026, 0, 768, 576));
   // The touch screen alone, wide.
   options.arrangement = Arrangement::BottomOnly;
   options.wide_screen = 1;
-  CHECK(window_size(3, options).x == 1024 && window_size(3, options).y == 576);
-  CHECK(same(lay_out(1024, 576, options).bottom, 0, 0, 1024, 576));
+  CHECK(window_size(3, options).x == 1026 && window_size(3, options).y == 576);
+  CHECK(same(lay_out(1026, 576, options).bottom, 0, 0, 1026, 576));
   // The top screen wide, with the touch screen alone shown: 4:3.
   options.wide_screen = 0;
-  const ScreenLayout alone = lay_out(1024, 576, options);
-  CHECK(!alone.top_wide && !alone.bottom_wide && same(alone.bottom, 128, 0, 768, 576));
-  // At 4x a wide screen is 1365.33 pixels across, in a window of 1365: still
-  // 4x, not 3x.
+  const ScreenLayout alone = lay_out(1026, 576, options);
+  CHECK(!alone.top_wide && !alone.bottom_wide && same(alone.bottom, 129, 0, 768, 576));
+  // At 4x a wide screen is 1368 pixels across: a window of 1368 is 4x, one
+  // a pixel narrower 3x.
   options.arrangement = Arrangement::Stacked;
-  CHECK(window_size(4, options).x == 1365);
-  CHECK(lay_out(1365, 1536, options).scale == 4);
-  CHECK(lay_out(1364, 1536, options).scale == 3);
+  options.wide_screen = 1;
+  CHECK(window_size(4, options).x == 1368);
+  CHECK(lay_out(1368, 1536, options).scale == 4);
+  CHECK(lay_out(1367, 1536, options).scale == 3);
 }
 
 TEST(layout_makes_a_16_10_screen) {
   using namespace bd::gfx;
-  // 16:10 on the touch screen: 307.2 DS pixels across, 921.6 at 3 times,
-  // under the top screen's 768, which is centred over it.
+  // 16:10 on the touch screen: 308 DS pixels across (26 at each side), 924
+  // at 3 times, under the top screen's 768, which is centred over it.
   LayoutOptions options;
   options.wide_screen = 1;
   options.wide_width = bd::nds::kWide16x10.ds_width();
-  CHECK(window_size(3, options).x == 922 && window_size(3, options).y == 1152);
-  const ScreenLayout stacked = lay_out(922, 1152, options);
+  CHECK(window_size(3, options).x == 924 && window_size(3, options).y == 1152);
+  const ScreenLayout stacked = lay_out(924, 1152, options);
   CHECK(stacked.scale == 3 && stacked.bottom_wide && !stacked.top_wide);
-  CHECK(std::abs(stacked.bottom.w - 921.6) < 1e-9 && std::abs(stacked.top.x - (922 - 768) / 2.0) < 1e-9);
-  CHECK(std::abs(stacked.wide_width - 307.2) < 1e-9);
-  // A window rounded down from the exact width by up to half a pixel is
-  // still at the whole scale, at every scale (7x: 2150.4 in 2150).
+  CHECK(same(stacked.bottom, 0, 576, 924, 576) && same(stacked.top, 78, 0, 768, 576));
+  CHECK(stacked.wide_width == 308);
+  // At every scale the window is the whole scale.
   for (int scale = 1; scale <= 8; ++scale) {
     const Point size = window_size(scale, options);
     const double whole = lay_out(size.x, size.y, options).scale;
     if (whole != scale) std::printf("    %d: %d by %d at %g\n", scale, size.x, size.y, whole);
-    CHECK(whole == scale);
+    CHECK(whole == scale && size.x == 308 * scale);
     CHECK(lay_out(size.x - 1, size.y, options).scale == scale - 1 || scale == 1);
   }
-  // A touch in the middle 768 window pixels of the 921.6 (0.2 in from the
+  // A touch in the middle 768 window pixels of the 924 (78 in from the
   // window's edge): the DS's columns.
-  const double left = stacked.bottom.x + (921.6 - 768) / 2;
+  const double left = 78;
   const auto first = touch_point(stacked, left + 0.1, 576);
   CHECK(first.has_value() && first->x == 0 && first->y == 0);
   const auto last = touch_point(stacked, left + 767.9, 1151.9);
@@ -221,16 +222,38 @@ TEST(touch_maps_onto_the_middle_of_a_wide_touch_screen) {
   LayoutOptions options;
   options.wide_screen = 1;
   options.wide_width = bd::nds::kWide16x9.ds_width();
-  const ScreenLayout layout = lay_out(1024, 1152, options);
-  // The DS's 256 columns are the middle 768 window pixels of the 1024.
-  CHECK(!touch_point(layout, 127.9, 600).has_value());
-  const auto first = touch_point(layout, 128, 576);
+  const ScreenLayout layout = lay_out(1026, 1152, options);
+  // The DS's 256 columns are the middle 768 window pixels of the 1026.
+  CHECK(!touch_point(layout, 128.9, 600).has_value());
+  const auto first = touch_point(layout, 129, 576);
   CHECK(first.has_value() && first->x == 0 && first->y == 0);
-  const auto middle = touch_point(layout, 512, 576 + 288);
+  const auto middle = touch_point(layout, 513, 576 + 288);
   CHECK(middle.has_value() && middle->x == 128 && middle->y == 96);
-  const auto last = touch_point(layout, 895.9, 1151.9);
+  const auto last = touch_point(layout, 896.9, 1151.9);
   CHECK(last.has_value() && last->x == 255 && last->y == 191);
-  CHECK(!touch_point(layout, 896, 600).has_value());
+  CHECK(!touch_point(layout, 897, 600).has_value());
+}
+
+// The rim light beside a 4:3 picture on a wide screen: a side each way,
+// from the picture's edge (lighter) to the screen's (darker), mirrored
+// into the picture as far as the side is wide; none where it fills it.
+TEST(rim_light_fills_the_sides_beside_a_narrower_picture) {
+  using namespace bd::gfx;
+  const Rect screen{0, 576, 1026, 576}, picture{129, 576, 768, 576};
+  const std::vector<RimSide> sides = rim_light(screen, picture);
+  REQUIRE(sides.size() == 2);
+  const RimSide& left = sides[0];
+  const RimSide& right = sides[1];
+  CHECK(left.inner_top.x == 129 && left.outer_top.x == 0 && left.inner_bottom.y == 1152 && left.outer_top.y == 576);
+  CHECK(left.inner_top.u == 0 && std::abs(left.outer_top.u - 129.0 / 768) < 1e-12);
+  CHECK(left.inner_top.v == 0 && left.inner_bottom.v == 1);
+  CHECK(left.inner_top.light == kRimInnerLight && left.outer_bottom.light == kRimOuterLight);
+  CHECK(kRimInnerLight > kRimOuterLight);
+  CHECK(right.inner_top.x == 897 && right.outer_top.x == 1026);
+  CHECK(right.inner_top.u == 1 && std::abs(right.outer_top.u - (1 - 129.0 / 768)) < 1e-12);
+  // Filled, or nothing to put it by: no sides.
+  CHECK(rim_light(picture, picture).empty());
+  CHECK(rim_light(screen, Rect{}).empty());
 }
 
 TEST(screen_image_makes_six_bits_eight) {

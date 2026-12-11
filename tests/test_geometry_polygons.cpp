@@ -707,15 +707,16 @@ TEST(polygons_a_wide_frame_reaches_a_third_further_with_perspective_only) {
   CHECK(ds.polygons[0].flat && wide.polygons[0].flat && !wide.polygons[1].flat && !wide.polygons[2].flat);
   CHECK(right_most(ds, 0) == 256 && right_most(wide, 0) == 256);
   CHECK(right_most(ds, 1) == 256);
-  // 3/2 of the way from the middle to the edge: 128 + 3 / 2 * 128, not
-  // wrapped to 9 bits; past the right side of a picture at 4x (1366
-  // pixels, 171 past the DS's screen on each side, so up to 256 + 171 / 4
-  // DS pixels), whose last column a cut at 4/3 left empty.
+  // 1539/1024 of the way from the middle to the edge: 128 + 1539 / 1024 *
+  // 128, not wrapped to 9 bits; past the right side of a picture at 4x
+  // (1368 pixels, 172 past the DS's screen on each side, so up to 256 +
+  // 172 / 4 DS pixels), whose last column a cut at the picture's edge
+  // could leave empty.
   CHECK(right_most(wide, 1) == 320);
   int fine_most = 0;
   for (unsigned i = 0; i < wide.polygons[1].size; ++i)
     fine_most = std::max(fine_most, wide.vertices[wide.polygons[1].first + i].fine_x);
-  CHECK(fine_most * 4 > (256 * 4 + 171) * 16);
+  CHECK(fine_most * 4 > (256 * 4 + 172) * 16);
   CHECK(right_most(wide, 2) == 288);
   // Each wide polygon has corners of its own, in the order they run.
   CHECK(wide.polygons[1].first == wide.polygons[0].first + wide.polygons[0].size && !wide.polygons[1].strip_order);
@@ -819,11 +820,11 @@ TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
   }
 }
 
-// At 16:10 the wide picture shows 6/5 of the DS's width (307.2 DS pixels,
-// 25.6 at each side): a polygon with perspective and a flat shape without a
-// texture are cut at the box test's view, 27/20 of w (128 + 27/20 * 128 =
-// 300.8), not at 16:9's 3/2 (320); a flat band across the screen is made
-// longer to the picture's edges, -25.6 and 281.6.
+// At 16:10 the wide picture shows 77/64 of the DS's width (308 DS pixels,
+// 26 at each side): a polygon with perspective and a flat shape without a
+// texture are cut at the box test's view, 693/512 of w (128 + 693/512 *
+// 128 = 301.25), not at 16:9's (320.375); a flat band across the screen is
+// made longer to the picture's edges, -26 and 282.
 TEST(polygons_a_16_10_frame_reaches_as_far_as_its_picture) {
   Fixture f;
   f.g.set_wide(bd::nds::kWide16x10);
@@ -861,17 +862,17 @@ TEST(polygons_a_16_10_frame_reaches_as_far_as_its_picture) {
   REQUIRE(wide.polygons.size() == 3);
   int least = 0, most = 0;
   span(wide, 0, least, most);
-  CHECK(least >= -26 && least <= -25 && most == 281);
+  CHECK(least == -26 && most == 282);
   span(wide, 1, least, most);
-  CHECK(most == 300);
+  CHECK(most == 301);
   span(wide, 2, least, most);
-  CHECK(most == 300);
-  // Past the right side of a picture at 4x (1230 pixels, 103 past the DS's
-  // screen on each side, so up to 256 + 103 / 4 DS pixels).
+  CHECK(most == 301);
+  // Past the right side of a picture at 4x (1232 pixels, 104 past the DS's
+  // screen on each side, so up to 256 + 104 / 4 DS pixels).
   int fine_most = 0;
   for (unsigned i = 0; i < wide.polygons[2].size; ++i)
     fine_most = std::max(fine_most, wide.vertices[wide.polygons[2].first + i].fine_x);
-  CHECK(fine_most * 4 > (256 * 4 + 103) * 16);
+  CHECK(fine_most * 4 > (256 * 4 + 104) * 16);
 }
 
 TEST(polygons_a_flat_picture_across_the_screen_goes_on_only_where_its_texture_does) {

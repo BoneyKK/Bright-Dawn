@@ -201,7 +201,9 @@ void Display::line_begins(unsigned line) {
         swaps_built_ = swaps;
         frame_log::Scope frame_log_scope(frame_log::kBuildScene);
         if (geometry_.wide() && hud_.on()) {
-          hud_.apply_3d(geometry_.wide_finished(), hud_frame_);
+          // Only the touch screen is wide: with the scene on the top screen,
+          // the HUD stays where the game puts it.
+          hud_.apply_3d(geometry_.wide_finished(), hud_frame_, (power_control_ & kMainOnTop) == 0);
           renderer_.build_scene(hud_frame_, video_, true);
         } else if (geometry_.wide()) {
           renderer_.build_scene(geometry_.wide_finished(), video_, true);
@@ -254,9 +256,10 @@ void Display::line_begins(unsigned line) {
 void Display::plan_hud() {
   // The widescreen HUD's moves for this frame's 2D picture, from its
   // registers and sprites as it begins, and the elements of the scene it
-  // shows. Only with the graphics hardware's wide scene.
+  // shows. Only with the graphics hardware's wide scene, and on the touch
+  // screen (the only one that is wide).
   const HudPlan* plan = nullptr;
-  if (hud_.on() && scene_this_frame_ && have_scene_ && geometry_.wide()) {
+  if (hud_.on() && scene_this_frame_ && have_scene_ && geometry_.wide() && (power_control_ & kMainOnTop) == 0) {
     WideHud::Screen2D screen;
     const u32 control = main_.control();
     screen.sprites = sprites_;

@@ -41,9 +41,9 @@ ScreenLayout lay_out(int width, int height, const LayoutOptions& options) {
   const double fit = std::min(static_cast<double>(width) / size.x, static_cast<double>(height) / size.y);
   double scale = fit;
   if (options.scaling == Scaling::WholeNumbers) {
-    // Up to half a pixel short of a whole number counts as it, each way: a
-    // wide screen is up to half a pixel wider than the window window_size
-    // gives (16:9 at 4x, 1365 1/3 in 1365; 16:10 at 1x, 307.2 in 307).
+    // Up to half a pixel short of a whole number counts as it, each way (a
+    // window a pixel smaller than window_size gives, as a window system can
+    // make it).
     const double whole = std::floor(std::min((width + 0.5) / size.x, (height + 0.5) / size.y));
     if (whole >= 1) scale = whole;
   }
@@ -137,6 +137,25 @@ int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int m
   const int most = largest_texture / kScreenWidth / made_at * made_at;
   if (factor > most) factor = most;
   return factor < made_at ? made_at : factor;
+}
+
+std::vector<RimSide> rim_light(const Rect& screen, const Rect& picture) {
+  std::vector<RimSide> sides;
+  if (picture.w <= 0 || picture.h <= 0) return sides;
+  const double top = picture.y, bottom = picture.y + picture.h;
+  const auto side = [&](double inner, double outer, double inner_u) {
+    if (std::abs(outer - inner) < 0.5) return;  // Less than half a pixel.
+    // Mirrored: as far into the picture as the side is wide.
+    const double reach = std::min(std::abs(outer - inner) / picture.w, 1.0);
+    const double outer_u = inner_u == 0 ? reach : 1 - reach;
+    sides.push_back(RimSide{{inner, top, inner_u, 0, kRimInnerLight},
+                            {inner, bottom, inner_u, 1, kRimInnerLight},
+                            {outer, top, outer_u, 0, kRimOuterLight},
+                            {outer, bottom, outer_u, 1, kRimOuterLight}});
+  };
+  side(picture.x, screen.x, 0);
+  side(picture.x + picture.w, screen.x + screen.w, 1);
+  return sides;
 }
 
 }  // namespace bd::gfx

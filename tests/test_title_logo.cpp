@@ -201,51 +201,53 @@ TEST(title_check_needs_the_3d_in_turn_and_the_logo_on_the_top_screen) {
 
 TEST(layout_makes_both_screens_wide_with_touches_in_the_middle) {
   using namespace bd::gfx;
-  // Both wide, stacked, at 3 times: 1024 by 1152, each 1024 by 576.
+  // Both wide (the layout can; the game shows only the touch screen wide),
+  // stacked, at 3 times: 1026 by 1152, each 1026 by 576.
   LayoutOptions options;
   options.wide_screen = 2;
   options.wide_width = bd::nds::kWide16x9.ds_width();
-  CHECK(window_size(3, options).x == 1024 && window_size(3, options).y == 1152);
-  const ScreenLayout stacked = lay_out(1024, 1152, options);
+  CHECK(window_size(3, options).x == 1026 && window_size(3, options).y == 1152);
+  const ScreenLayout stacked = lay_out(1026, 1152, options);
   CHECK(stacked.scale == 3 && stacked.top_wide && stacked.bottom_wide);
-  CHECK(stacked.top.x == 0 && stacked.top.y == 0 && stacked.top.w == 1024 && stacked.top.h == 576);
-  CHECK(stacked.bottom.x == 0 && stacked.bottom.y == 576 && stacked.bottom.w == 1024 && stacked.bottom.h == 576);
+  CHECK(stacked.top.x == 0 && stacked.top.y == 0 && stacked.top.w == 1026 && stacked.top.h == 576);
+  CHECK(stacked.bottom.x == 0 && stacked.bottom.y == 576 && stacked.bottom.w == 1026 && stacked.bottom.h == 576);
   // Touches: the DS's 256 columns are the middle 768 pixels of the touch
-  // screen's 1024; the sides are not the DS's.
-  CHECK(!touch_point(stacked, 127.9, 600).has_value());
-  const auto first = touch_point(stacked, 128, 576);
+  // screen's 1026; the sides are not the DS's.
+  CHECK(!touch_point(stacked, 128.9, 600).has_value());
+  const auto first = touch_point(stacked, 129, 576);
   CHECK(first.has_value() && first->x == 0 && first->y == 0);
-  const auto middle = touch_point(stacked, 512, 576 + 288);
+  const auto middle = touch_point(stacked, 513, 576 + 288);
   CHECK(middle.has_value() && middle->x == 128 && middle->y == 96);
-  const auto last = touch_point(stacked, 895.9, 1151.9);
+  const auto last = touch_point(stacked, 896.9, 1151.9);
   CHECK(last.has_value() && last->x == 255 && last->y == 191);
-  CHECK(!touch_point(stacked, 896, 600).has_value());
+  CHECK(!touch_point(stacked, 897, 600).has_value());
   // Nothing on the top screen is a touch.
   CHECK(!touch_point(stacked, 512, 300).has_value());
-  // At 4x, both 1365 across; the window as for one wide screen.
+  // At 4x, both 1368 across; the window as for one wide screen.
   options.wide_screen = 1;
   const Point one_wide = window_size(4, options);
   options.wide_screen = 2;
   CHECK(window_size(4, options).x == one_wide.x && window_size(4, options).y == one_wide.y);
-  CHECK(lay_out(1365, 1536, options).scale == 4);
+  CHECK(lay_out(1368, 1536, options).scale == 4);
   // Side by side: both wide next to each other.
   options.arrangement = Arrangement::SideBySide;
-  CHECK(window_size(3, options).x == 2048 && window_size(3, options).y == 576);
+  CHECK(window_size(3, options).x == 2052 && window_size(3, options).y == 576);
   // The touch screen alone, wide, with the touches in its middle.
   options.arrangement = Arrangement::BottomOnly;
-  const ScreenLayout alone = lay_out(1024, 576, options);
-  CHECK(alone.bottom_wide && !alone.top_wide && alone.bottom.w == 1024 && alone.bottom.h == 576);
-  const auto touch = touch_point(alone, 512, 288);
+  const ScreenLayout alone = lay_out(1026, 576, options);
+  CHECK(alone.bottom_wide && !alone.top_wide && alone.bottom.w == 1026 && alone.bottom.h == 576);
+  const auto touch = touch_point(alone, 513, 288);
   CHECK(touch.has_value() && touch->x == 128 && touch->y == 96);
   CHECK(!touch_point(alone, 100, 288).has_value());
-  // 16:10: both 307.2 DS pixels across, stacked at 4 times: 1228.8 in a
-  // window of 1229, the DS's 1024 pixels in the middle of each.
+  // 16:10: both 308 DS pixels across, stacked at 4 times: 1232, the DS's
+  // 1024 pixels in the middle of each.
   options.arrangement = Arrangement::Stacked;
   options.wide_width = bd::nds::kWide16x10.ds_width();
-  CHECK(window_size(4, options).x == 1229 && window_size(4, options).y == 1536);
-  const ScreenLayout narrower = lay_out(1229, 1536, options);
+  CHECK(window_size(4, options).x == 1232 && window_size(4, options).y == 1536);
+  const ScreenLayout narrower = lay_out(1232, 1536, options);
   CHECK(narrower.scale == 4 && narrower.top_wide && narrower.bottom_wide);
   const double left = narrower.bottom.x + (narrower.bottom.w - 1024) / 2;
+  CHECK(left == 104);
   const auto first16x10 = touch_point(narrower, left + 0.1, 768.1);
   CHECK(first16x10.has_value() && first16x10->x == 0 && first16x10->y == 0);
   CHECK(!touch_point(narrower, left - 0.1, 800).has_value());

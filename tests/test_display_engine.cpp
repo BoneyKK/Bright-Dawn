@@ -1325,3 +1325,19 @@ TEST(engine_with_an_empty_hud_plan_draws_as_without_one) {
   f.draw(191);
   CHECK(f.engine.screen() == screen && f.engine.side_mixed() == sides);
 }
+
+// The rim light's mark at a side: alone, or under the 3D layer (where its
+// factor, else not used, says so); a 3D pixel made brighter or darker
+// keeps its own mark.
+TEST(display_engine_rim_mark_is_kept_apart_from_the_3d_marks) {
+  using E = bd::nds::DisplayEngine;
+  CHECK(E::with_rim(0) == E::kMarkRim);
+  CHECK(E::is_rim(E::kMarkRim | 0x12345));
+  CHECK(!E::is_3d_below(E::kMarkRim));
+  const std::uint32_t over = E::with_rim(E::kMark3D);
+  CHECK(E::is_rim(over) && (over & E::kMark3D) != 0);
+  CHECK(E::is_rim(E::with_rim(E::kMark3D | 1u << E::kMarkEffectShift)));
+  const std::uint32_t brighter = E::kMark3D | 2u << E::kMarkEffectShift | 8u << E::kMarkFactorShift;
+  CHECK(E::with_rim(brighter) == brighter && !E::is_rim(brighter));
+  CHECK(!E::is_rim(0) && !E::is_rim(E::kMark3D) && !E::is_rim(E::kMark3DBelow));
+}

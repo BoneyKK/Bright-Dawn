@@ -1241,10 +1241,10 @@ TEST(hardware_2d_sides_as_the_processor_draws_them) {
 TEST(hardware_draws_a_wide_scene_with_the_screen_in_the_middle) {
   Hardware3D& h = hardware();
   CHECK(Hardware3D::picture_width(1, bd::nds::kWide16x9) == 342 &&
-        Hardware3D::picture_width(3, bd::nds::kWide16x9) == 1024 &&
+        Hardware3D::picture_width(3, bd::nds::kWide16x9) == 1026 &&
         Hardware3D::picture_width(4, bd::nds::kNotWide) == 1024);
   CHECK(Hardware3D::picture_width(1, bd::nds::kWide16x10) == 308 &&
-        Hardware3D::picture_width(4, bd::nds::kWide16x10) == 1230);
+        Hardware3D::picture_width(4, bd::nds::kWide16x10) == 1232);
   Frame f;
   // Red with perspective from past the left edge to the middle of the DS's
   // screen, at w = 2 (so not flat).

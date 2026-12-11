@@ -553,16 +553,17 @@ TEST(geometry_registers) {
 
 TEST(geometry_box_test_in_a_wide_frame_finds_the_wide_view) {
   // With identity matrices the DS's view is x from -1 to 1; a wide frame's
-  // picture (set_wide) at 16:9 from -4/3 to 4/3, and its box test's a
-  // little more (an eighth), from -3/2 to 3/2. A box from 1.0625 to 1.125
+  // picture (set_wide) at 16:9 from -171/128 to 171/128 (342 DS pixels for
+  // 256), and its box test's a little more (an eighth), from -1539/1024 to
+  // 1539/1024 (about 1.503). A box from 1.0625 to 1.125
   // across is in the wide view only; one from 1.375 to 1.4375 just past the
   // wide picture, in the box test's view still; one from 1.5625 to 1.625 in
   // none.
   using bd::nds::kNotWide;
   using bd::nds::kWide16x10;
   using bd::nds::kWide16x9;
-  CHECK(kWide16x9.box_times() == 3 && kWide16x9.box_over() == 2);
-  CHECK(kWide16x9.view_times() == 4 && kWide16x9.view_over() == 3);
+  CHECK(kWide16x9.box_times() == 1539 && kWide16x9.box_over() == 1024);
+  CHECK(kWide16x9.view_times() == 171 && kWide16x9.view_over() == 128);
   const auto box = [](bd::nds::WideAspect aspect, std::uint32_t x, std::uint32_t across) {
     Fixture f;
     f.g.set_wide(aspect);
@@ -579,12 +580,12 @@ TEST(geometry_box_test_in_a_wide_frame_finds_the_wide_view) {
   CHECK(!box(kNotWide, 0xEE00, 0x100));
   CHECK(box(kWide16x9, 0xE900, 0x100));
   CHECK(!box(kWide16x9, 0xE600, 0x100));
-  // At 16:10 the picture is from -6/5 to 6/5, the box test's view from
-  // -27/20 to 27/20: a box from 1.0625 to 1.125 is in it, one from 1.25 to
+  // At 16:10 the picture is from -77/64 to 77/64 (308 DS pixels), the box
+  // test's view from -693/512 to 693/512 (about 1.354): a box from 1.0625 to 1.125 is in it, one from 1.25 to
   // 1.3125 (past the picture) too, one from 1.375 to 1.4375 not (it is at
   // 16:9). No wider than needed past the view.
-  CHECK(kWide16x10.view_times() == 6 && kWide16x10.view_over() == 5);
-  CHECK(kWide16x10.box_times() == 27 && kWide16x10.box_over() == 20);
+  CHECK(kWide16x10.view_times() == 77 && kWide16x10.view_over() == 64);
+  CHECK(kWide16x10.box_times() == 693 && kWide16x10.box_over() == 512);
   CHECK(box(kWide16x10, 0x1100, 0x100));
   CHECK(box(kWide16x10, 0x1400, 0x100));
   CHECK(!box(kWide16x10, 0x1600, 0x100));
@@ -630,10 +631,10 @@ TEST(geometry_view_planes_are_found_and_widened) {
   const std::optional<Matrix> wide = GeometryEngine::widened_view_planes(view_planes(), bd::nds::kWide16x9);
   CHECK(wide.has_value());
   if (!wide) return;
-  // The sides at x = ±3/2 z (16:9's box_times() / box_over()), each as long as
-  // before (4096·√2): (∓4096, 0, -6144) times 0.7845.
-  CHECK((*wide)[0 * 4 + 0] == 3213 && (*wide)[2 * 4 + 0] == -4820 && (*wide)[1 * 4 + 0] == 0);
-  CHECK((*wide)[0 * 4 + 1] == -3213 && (*wide)[2 * 4 + 1] == -4820 && (*wide)[3 * 4 + 1] == 0);
+  // The sides at x = ±1539/1024 z (16:9's box_times() / box_over()), each as
+  // long as before (4096·√2): (∓4096, 0, -6156) times 0.7834.
+  CHECK((*wide)[0 * 4 + 0] == 3209 && (*wide)[2 * 4 + 0] == -4823 && (*wide)[1 * 4 + 0] == 0);
+  CHECK((*wide)[0 * 4 + 1] == -3209 && (*wide)[2 * 4 + 1] == -4823 && (*wide)[3 * 4 + 1] == 0);
   // Top and bottom as they were.
   for (int row = 0; row < 4; ++row)
     for (int c = 2; c < 4; ++c) CHECK((*wide)[row * 4 + c] == view_planes()[row * 4 + c]);
@@ -648,13 +649,13 @@ TEST(geometry_view_planes_are_found_and_widened) {
   square[2 * 4 + 2] = square[2 * 4 + 3] = -4096;
   CHECK(!GeometryEngine::widened_view_planes(square, bd::nds::kWide16x9));
 
-  // At 16:10 the sides at x = ±27/20 z: (∓4096, 0, -5530) times 0.8418, as
-  // long as before; and without widescreen, nothing.
+  // At 16:10 the sides at x = ±693/512 z: (∓4096, 0, -5544) times 0.8404,
+  // as long as before; and without widescreen, nothing.
   const std::optional<Matrix> narrower = GeometryEngine::widened_view_planes(view_planes(), bd::nds::kWide16x10);
   CHECK(narrower.has_value());
   if (narrower) {
-    CHECK((*narrower)[0 * 4 + 0] == 3448 && (*narrower)[2 * 4 + 0] == -4655);
-    CHECK((*narrower)[0 * 4 + 1] == -3448 && (*narrower)[2 * 4 + 1] == -4655);
+    CHECK((*narrower)[0 * 4 + 0] == 3442 && (*narrower)[2 * 4 + 0] == -4659);
+    CHECK((*narrower)[0 * 4 + 1] == -3442 && (*narrower)[2 * 4 + 1] == -4659);
   }
   CHECK(!GeometryEngine::widened_view_planes(view_planes(), bd::nds::kNotWide));
 }

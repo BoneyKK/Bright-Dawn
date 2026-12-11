@@ -102,7 +102,10 @@ class WideHud {
   // longer; the polygons kept for the HUD past the DS's view
   // (GeometryEngine::Polygon::beyond) used in a longer bar of commands,
   // else left out. Remembers which elements were found, for plan_2d().
-  void apply_3d(const GeometryEngine::Frame& frame, GeometryEngine::Frame& out);
+  // Without `moves` (the scene is on the top screen, which is never wide:
+  // its sides are not shown), nothing moves and the polygons past the DS's
+  // view are left out.
+  void apply_3d(const GeometryEngine::Frame& frame, GeometryEngine::Frame& out, bool moves = true);
 
   // The 2D part, as a frame begins: what the main engine's picture moves,
   // from the elements found in the 3D and what is in the 2D layers.
@@ -154,7 +157,7 @@ class WideHud {
     float cut_left = 0, cut_right = 0;      // A bar: where its ends begin.
     float frame_y0 = 0;                     // A bar: the top of its frame (the B button can reach higher).
   };
-  enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kStatus, kElements };
+  enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kStatus, kPageBar, kElements };
   std::array<Found, kElements> found_{};
   bool flat_over_stats_ = false;  // A flat polygon where the party's numbers are (a speech bubble).
   // The bubbles of the newest scene, and those of the scenes before, each

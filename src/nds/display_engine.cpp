@@ -393,8 +393,12 @@ void DisplayEngine::draw_line(int line) {
       columns_ = kSideColumns;
       draw_layers(line, true);
       const std::size_t first = (static_cast<std::size_t>(line) * 2 + static_cast<std::size_t>(side)) * kSideColumns;
+      // Only the backdrop where a fixed background covers this side: the
+      // rim light there (with the marks, as those of the 3D).
+      const bool covered = hardware_3d_ && side_cover_[side] >= 0 && ((control_ >> kDisplayModeShift) & 3) == 1;
       for (std::size_t x = 0; x < static_cast<std::size_t>(kSideColumns); ++x) {
-        const u32 mark = marked_ ? marks_[x] : 0;
+        u32 mark = marked_ ? marks_[x] : 0;
+        if (covered && top_[x].layer == 5) mark = with_rim(mark);
         u32 shown = top_[x].colour;
         if ((direction == 1 || direction == 2) && factor != 0 && !is_3d_below(mark)) {
           u32 result = 0;

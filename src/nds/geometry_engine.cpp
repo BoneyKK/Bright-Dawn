@@ -103,8 +103,8 @@ bool out_of_view(const Vertex* v, std::size_t size) {
 
 // A polygon without perspective, cut to the view, that reaches both sides of
 // the screen (x = -w and w): the corners on them moved on to the sides of the
-// wide picture (x = -P w and P w, P = times / over: 4/3 at 16:9, 6/5 at
-// 16:10; nds::WideAspect::view_times), with their depth, colours
+// wide picture (x = -P w and P w, P = times / over: 171/128 at 16:9, 77/64
+// at 16:10; nds::WideAspect::view_times), with their depth, colours
 // and texture coordinates carried on as they change across the polygon (a
 // texture goes on, not stretched). A texture that does not repeat and has
 // detail across (half a texel a pixel or more) goes on only as far as it
@@ -1250,11 +1250,9 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   // but one across the whole screen (a box behind a message) goes on to
   // the wider picture's sides.
   // With perspective it is cut a little past the wide picture's edge (at
-  // the box test's view, 3/2 at 16:9 for the picture's 4/3): a picture is a
-  // whole number of pixels, up to two of them wider than the exact width
-  // (1366 at 4x for 1365 1/3 at 16:9, 1230 for 1228.8 at 16:10), and a side
-  // cut at the exact edge lands in sixteenths of a DS pixel rounded down,
-  // which at 4x is the last column's middle, so that column was left empty.
+  // the box test's view, an eighth further than the picture's): a side cut
+  // at the exact edge lands in sixteenths of a DS pixel rounded down, which
+  // above 1x can be inside the last column, so that column was left empty.
   // A flat polygon without a texture is a shape drawn over the scene (the
   // rays of light at a battle's start), not a part of a HUD or menu, which
   // are textured: it too goes as far as the wide picture shows, so the

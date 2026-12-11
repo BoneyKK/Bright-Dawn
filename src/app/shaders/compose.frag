@@ -327,6 +327,35 @@ bool side_pixel(vec2 at, out vec4 pixel) {
   return true;
 }
 
+// The rim light at `at`, past the screen's sides (x outside 0 to 1), where
+// the side shows only the backdrop because a background fixed to the
+// screen covers it there (nds::DisplayEngine::kMarkRim): the screen's
+// colours near that edge, mirrored out from it and blurred (5 by 5 points
+// kRimStep of its pixels apart, each between its pixels), as light as kRimInner at the screen's edge down
+// to kRimOuter at the picture's (gfx::kRimInnerLight, kRimOuterLight).
+const float kRimStep = 4.0, kRimInner = 0.85, kRimOuter = 0.2;
+vec3 rim_light(vec2 at) {
+  const float past = at.x < 0.0 ? -at.x : at.x - 1.0;
+  const float side = max(u_wide.y / u_wide.z, 1.0 / 256.0);
+  const float mirrored = at.x < 0.0 ? -at.x : 2.0 - at.x;
+  vec3 sum = vec3(0.0);
+  for (int i = -2; i <= 2; ++i)
+    for (int j = -2; j <= 2; ++j) {
+      // Between the screen's pixels (as smooth as linear filtering).
+      const vec2 p = vec2(mirrored + float(i) * kRimStep / 256.0, at.y + float(j) * kRimStep / 192.0) *
+                         vec2(256.0, 192.0) - 0.5;
+      const ivec2 a = ivec2(floor(p));
+      const vec2 f = p - vec2(a);
+      const ivec2 most = ivec2(255, 191);
+      const vec3 c00 = texelFetch(u_screen, clamp(a, ivec2(0), most), 0).rgb;
+      const vec3 c10 = texelFetch(u_screen, clamp(a + ivec2(1, 0), ivec2(0), most), 0).rgb;
+      const vec3 c01 = texelFetch(u_screen, clamp(a + ivec2(0, 1), ivec2(0), most), 0).rgb;
+      const vec3 c11 = texelFetch(u_screen, clamp(a + ivec2(1, 1), ivec2(0), most), 0).rgb;
+      sum += mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+    }
+  return sum / 25.0 * mix(kRimInner, kRimOuter, clamp(past / side, 0.0, 1.0));
+}
+
 // A kept capture's pixel at `bank` where it stands for a bitmap the game
 // changed (u_put_sides): blurred and lightened as the game did, smoothly
 // above the DS's resolution when modern (mode 2).
@@ -436,7 +465,19 @@ void main() {
       const vec2 at = vec2((v_place.x - u_wide.y) / u_wide.z, v_place.y);
       vec4 pixel;
       if (at.x >= 0.0 && at.x < 1.0) o_colour.rgb = composed(at, v_place, true);
-      else if (u_put_info.w != 0u && side_pixel(at, pixel)) o_colour.rgb = composed_from(pixel, at, v_place, true, true);
+      else if (u_put_info.w != 0u && side_pixel(at, pixel)) {
+        const uvec4 bytes = uvec4(pixel * 255.0 + 0.5);
+        // The rim light, where only the backdrop is (no kept capture shown):
+        // under the 3D layer (its factor kRimFactor, effect 0 or 1) where
+        // the scene has no pixel.
+        const bool rim_under_3d = (bytes.a & 0x82u) == 0x80u && ((bytes.a >> 2) & 31u) == 31u;
+        vec2 moved = v_place;
+        const bool no_scene = !rim_under_3d || !scrolled(moved, at.y) || scene_at(moved).a < 0.5 / 63.0;
+        if (((bytes.a & 0x83u) == 2u || (rim_under_3d && no_scene)) && (bytes.r & 1u) == 0u)
+          o_colour.rgb = brightened(rim_light(at), uint(u_brightness.x + 0.5) + 1u, u_brightness.y);
+        else
+          o_colour.rgb = composed_from(pixel, at, v_place, true, true);
+      }
       else o_colour.rgb = side(at, v_place, true);
       return;
     }

@@ -123,6 +123,25 @@ constexpr float kLogMarkSize = 16;
 constexpr Box kStatsArea{150, 0, 256, 34};
 constexpr Box kStatsLeftOf{138, 0, 150, 34}, kStatsUnder{150, 34, 256, 42};
 
+// The acting character's face in a battle: a sprite 32 by 32 at the top,
+// left of the party's numbers. Part of the HUD: it moves with the numbers
+// (to the right side), if they move, and if it is the only sprite in
+// kPortraitRegion.
+constexpr Box kPortraitRegion{112, -8, 176, 40};
+constexpr float kPortraitSize = 32;
+
+// The bar under the top of a menu that changes its page ("L Change Page
+// R", the items): three flat pieces wholly in kPageBarRegion, and nothing
+// else flat partly in it: a plate without texture where kPageBarPlate is,
+// and two buttons of kPageBarButtonWidth by kPageBarButtonHeight on it, L
+// in its left half and R in its right half (each can bob a pixel). The
+// words between are sprites. The plate's ends move to the sides and the
+// buttons with them (as the L and R buttons are at the controller's
+// sides); the words stay in the middle.
+constexpr Box kPageBarRegion{48, 24, 208, 56};
+constexpr Box kPageBarPlate{64, 32, 192, 48};
+constexpr float kPageBarButtonWidth = 32, kPageBarButtonHeight = 16, kPageBarSlack = 0.5f;
+
 // The field's shortcuts (sprites, on the touch screen): L at the top left,
 // R at the top right, the map (Y) at the bottom left, the compass and
 // settings (X) at the bottom right. A shortcut is the sprites wholly in its
@@ -282,7 +301,7 @@ void HudPlan::add_touch(int x0, int y0, int x1, int y1, int dx) {
 
 // --- WideHud
 
-void WideHud::apply_3d(const Frame& frame, Frame& out) {
+void WideHud::apply_3d(const Frame& frame, Frame& out, bool moving) {
   out.vertices.clear();
   out.polygons.clear();
   out.swap_parameter = frame.swap_parameter;
@@ -290,7 +309,7 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
   found_ = {};
   flat_over_stats_ = false;
   const std::size_t n = frame.polygons.size();
-  const int d = shift_;
+  const int d = moving ? shift_ : 0;
 
   std::vector<Box> box(n);
   std::vector<int> owner(n, -1);
@@ -437,6 +456,41 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
   const Polygon* ring_frame = find_bar(kCommandRing, true);
   const Polygon* help_frame = find_bar(kHelpBar, false);
 
+  // The page bar: its plate and two buttons, and nothing else in its region.
+  {
+    std::vector<std::size_t> list;
+    bool other = false;
+    for (std::size_t i = 0; i < n; ++i) {
+      const Polygon& p = frame.polygons[i];
+      if (!p.flat || p.beyond || p.size == 0 || !box[i].overlaps(kPageBarRegion)) continue;
+      if (owner[i] >= 0 || !box[i].inside(kPageBarRegion)) other = true;
+      else list.push_back(i);
+    }
+    int plate = -1, left = -1, right = -1;
+    if (!other && list.size() == 3)
+      for (std::size_t i : list) {
+        const Box& b = box[i];
+        const bool textured = ((frame.polygons[i].texture >> 26) & 7) != 0;
+        if (!textured && b.near(kPageBarPlate, kPageBarSlack)) {
+          plate = static_cast<int>(i);
+        } else if (textured && std::abs(b.x1 - b.x0 - kPageBarButtonWidth) <= kPageBarSlack &&
+                   std::abs(b.y1 - b.y0 - kPageBarButtonHeight) <= kPageBarSlack && b.inside(kPageBarRegion)) {
+          const float middle = (b.x0 + b.x1) / 2;
+          if (middle < (kPageBarPlate.x0 + kPageBarPlate.x1) / 2) left = static_cast<int>(i);
+          else right = static_cast<int>(i);
+        }
+      }
+    if (plate >= 0 && left >= 0 && right >= 0) {
+      Found& f = found_[kPageBar];
+      const Box& l = box[static_cast<std::size_t>(left)];
+      const Box& r = box[static_cast<std::size_t>(right)];
+      f.on = true;
+      f.x0 = l.x0, f.x1 = r.x1, f.y0 = std::min(l.y0, r.y0), f.y1 = std::max(l.y1, r.y1);
+      f.cut_left = l.x1, f.cut_right = r.x0;
+      for (std::size_t i : list) owner[i] = static_cast<int>(kPageBar);
+    }
+  }
+
   // Speech bubbles: framed boxes of flat pieces that no element has. An
   // element whose words would move from where a bubble is stays where it
   // is, and so does the bubble with all on it.
@@ -530,7 +584,7 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
     const Polygon& p = frame.polygons[i];
     if (p.beyond) {
       // Past the DS's view: in the longer ring, an icon (not its frame).
-      if (ring_frame == nullptr || same_texture(p, *ring_frame) || !p.flat) continue;
+      if (d == 0 || ring_frame == nullptr || same_texture(p, *ring_frame) || !p.flat) continue;
       const bool paired = i > 0 && frame.polygons[i - 1].has_beyond;
       if (paired ? owner[i - 1] != static_cast<int>(kCommandRing) : !box_of(frame, p).inside(kRingBeyondRegion)) continue;
       put(p, nullptr);
@@ -568,6 +622,18 @@ void WideHud::apply_3d(const Frame& frame, Frame& out) {
         } else if (!(p.has_beyond && i + 1 < n && frame.polygons[i + 1].beyond)) {
           put(p, nullptr);  // An icon or the light on the chosen one: as it is (else its wider self, next).
         }
+        break;
+      }
+      case kPageBar: {
+        // The plate's ends to the sides, each button with its end.
+        const float middle = (kPageBarPlate.x0 + kPageBarPlate.x1) / 2;
+        if (box[i].x0 < middle && box[i].x1 > middle) {
+          for (std::size_t k = 0; k < size; ++k)
+            dx[k] = static_cast<float>(frame.vertices[p.first + k].fine_x) / 16.0f < middle ? -d : d;
+        } else {
+          std::fill(dx, dx + size, box[i].x1 <= middle ? -d : d);
+        }
+        put(p, dx);
         break;
       }
       case kHelpBar: {
@@ -691,11 +757,29 @@ const HudPlan& WideHud::plan_2d(const Screen2D& screen) {
     move_sprites(Box{-64, f.y0, 256, 192}, -d, false);
   }
   // The party's numbers: to the right side. Not with a bubble near: its
-  // words could be where the numbers are.
+  // words could be where the numbers are. The acting character's face
+  // with them.
   if (!flat_over_stats_ && !near_bubble(kStatsArea.x0, kStatsArea.y0, kStatsArea.x1, kStatsArea.y1, kBubbleMargin) &&
-      has(kStatsArea) && !has(kStatsLeftOf) && !has(kStatsUnder))
+      has(kStatsArea) && !has(kStatsLeftOf) && !has(kStatsUnder)) {
     plan_.add_area(static_cast<int>(kStatsArea.x0), static_cast<int>(kStatsArea.y0), static_cast<int>(kStatsArea.x1),
                    static_cast<int>(kStatsArea.y1), d, text_bit);
+    unsigned near_face = 0;
+    bool face = false;
+    for (const Sprite& sp : sprites) {
+      if (!sp.on || !sp.box.overlaps(kPortraitRegion, 0)) continue;
+      ++near_face;
+      face = sp.box.inside(kPortraitRegion, 0) && sp.box.x1 - sp.box.x0 == kPortraitSize &&
+             sp.box.y1 - sp.box.y0 == kPortraitSize;
+    }
+    if (near_face == 1 && face) move_sprites(kPortraitRegion, d, true);
+  }
+  // The page bar's buttons (3D pieces): touched where they are drawn.
+  if (const Found& f = found_[kPageBar]; f.on) {
+    plan_.add_touch(static_cast<int>(f.x0), static_cast<int>(f.y0), static_cast<int>(std::ceil(f.cut_left)),
+                    static_cast<int>(std::ceil(f.y1)), -d);
+    plan_.add_touch(static_cast<int>(f.cut_right), static_cast<int>(f.y0), static_cast<int>(std::ceil(f.x1)),
+                    static_cast<int>(std::ceil(f.y1)), d);
+  }
   // The field's shortcuts: only where at least kLeastShortcuts of the four
   // are there (one sprite in a corner alone can be part of something else,
   // a bubble's name or a button of another screen), and none near a bubble.
@@ -729,7 +813,7 @@ bool WideHud::near_bubble(float x0, float y0, float x1, float y1, float margin) 
 
 std::string WideHud::found() const {
   static const char* const kNames[kElements] = {"coins",          "price", "item info", "command ring", "help bar",
-                                                "battle message", "label", "status box"};
+                                                "battle message", "label", "status box", "page bar"};
   std::string text;
   for (unsigned e = 0; e < kElements; ++e)
     if (found_[e].on) text += (text.empty() ? "" : ", ") + std::string(kNames[e]);

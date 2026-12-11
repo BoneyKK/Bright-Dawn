@@ -65,6 +65,8 @@ GameScreen::~GameScreen() {
   if (bottom_ != nullptr) SDL_DestroyTexture(bottom_);
   for (SDL_Texture* t : enlarged_)
     if (t != nullptr) SDL_DestroyTexture(t);
+  for (SDL_Texture* t : rim_chain_)
+    if (t != nullptr) SDL_DestroyTexture(t);
   if (logo_texture_ != nullptr) SDL_DestroyTexture(logo_texture_);
 }
 
@@ -367,7 +369,9 @@ void GameScreen::apply_settings(bool first) {
   hardware_.set_wide(aspect_);
   console_->geometry().set_wide(aspect_);
   console_->display().set_sides(wide_);
-  layout_.wide_screen = wide_ ? main_screen() : -1;
+  // Only the touch screen is ever wide: the top screen stays 4:3, also
+  // where it shows the main engine's wide picture (its middle).
+  layout_.wide_screen = wide_ ? 1 : -1;
   layout_.wide_width = aspect_.ds_width();
   // The widescreen HUD: at the wide screen's edges, or centred as the game
   // puts it (nds::WideHud).
@@ -1288,6 +1292,7 @@ void GameScreen::draw_screen(int i, const Between* between) {
   // graphics hardware from its lines (nds/frame_2d.h), with nothing put in
   // where nothing is.
   shown_3d_[n] = nullptr;
+  narrow_[n] = false;
   const nds::Display::ScreenFill& fill = *view.fills[n];
   const nds::Frame2D& lines = *view.lines[n];
   const gfx::Rect& place = i == 0 ? screens_.top : screens_.bottom;
@@ -1324,6 +1329,11 @@ void GameScreen::draw_screen(int i, const Between* between) {
       if (t != nullptr)
         SDL_SetTextureScaleMode(t, filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
       shown_3d_[n] = t;
+      // Nothing at its sides (no scene, no capture, no 2D drawn there: the
+      // second engine's, as a menu's list): shown as the DS's screen, with
+      // the rim light beside it.
+      narrow_[n] = scene == nullptr && capture == 0 &&
+                   (lines.by_hardware ? lines.second_engine : picture.sides == nullptr);
     }
   }
   if (shown_3d_[n] == nullptr) upload(i == 0 ? top_ : bottom_, *view.screens[n]);
@@ -1570,30 +1580,66 @@ SDL_Texture* GameScreen::enlarged(int i, SDL_Texture* source, int made_at, int f
   return t;
 }
 
-// Pictures the main engine stays on one screen before that one is wide.
-constexpr int kSteadyPictures = 30;
+void GameScreen::draw_rim(SDL_Texture* picture, const SDL_FRect& from, const gfx::Rect& screen, const SDL_FRect& at) {
+  const std::vector<gfx::RimSide> sides =
+      gfx::rim_light(screen, gfx::Rect{at.x, at.y, at.w, at.h});
+  if (sides.empty() || rim_failed_) return;
+  // The blur: made smaller by halves, each step averaging two by two
+  // (linear, at exactly half), to 16 by 12: a texel about 16 DS pixels
+  // across, spread smoothly over the side.
+  if (rim_chain_[0] == nullptr) {
+    for (std::size_t k = 0; k < rim_chain_.size(); ++k) {
+      rim_chain_[k] = SDL_CreateTexture(app_.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET,
+                                        gfx::kScreenWidth >> k, gfx::kScreenHeight >> k);
+      if (rim_chain_[k] == nullptr) {
+        log::warning("window", std::string("cannot make the rim light, so the sides stay black: ") + SDL_GetError());
+        rim_failed_ = true;
+        return;
+      }
+      SDL_SetTextureScaleMode(rim_chain_[k], SDL_SCALEMODE_LINEAR);
+      SDL_SetTextureBlendMode(rim_chain_[k], SDL_BLENDMODE_NONE);
+    }
+  }
+  constexpr std::size_t kUsed = 4;  // 16 by 12.
+  SDL_ScaleMode mode = SDL_SCALEMODE_NEAREST;
+  SDL_GetTextureScaleMode(picture, &mode);
+  SDL_SetTextureScaleMode(picture, SDL_SCALEMODE_LINEAR);
+  SDL_SetRenderTarget(app_.renderer, rim_chain_[0]);
+  SDL_RenderTexture(app_.renderer, picture, &from, nullptr);
+  SDL_SetTextureScaleMode(picture, mode);
+  for (std::size_t k = 1; k <= kUsed; ++k) {
+    SDL_SetRenderTarget(app_.renderer, rim_chain_[k]);
+    SDL_RenderTexture(app_.renderer, rim_chain_[k - 1], nullptr, nullptr);
+  }
+  SDL_SetRenderTarget(app_.renderer, nullptr);
+  // Each side's two triangles; its texels' middles only (no colour from
+  // past the texture's edge).
+  SDL_Texture* small = rim_chain_[kUsed];
+  const float half_u = 0.5f / static_cast<float>(gfx::kScreenWidth >> kUsed),
+              half_v = 0.5f / static_cast<float>(gfx::kScreenHeight >> kUsed);
+  const auto vertex = [&](const gfx::RimCorner& c) {
+    const float light = static_cast<float>(c.light);
+    return SDL_Vertex{{static_cast<float>(c.x), static_cast<float>(c.y)},
+                      {light, light, light, 1.0f},
+                      {std::clamp(static_cast<float>(c.u), half_u, 1.0f - half_u),
+                       std::clamp(static_cast<float>(c.v), half_v, 1.0f - half_v)}};
+  };
+  for (const gfx::RimSide& side : sides) {
+    const SDL_Vertex v[4] = {vertex(side.inner_top), vertex(side.inner_bottom), vertex(side.outer_top),
+                             vertex(side.outer_bottom)};
+    const int order[6] = {0, 1, 2, 2, 1, 3};
+    SDL_RenderGeometry(app_.renderer, small, v, 4, order, 6);
+  }
+}
 
 void GameScreen::draw() {
   int width = 0, height = 0;
   SDL_GetCurrentRenderOutputSize(app_.renderer, &width, &height);
-  // With widescreen, the main engine's screen is the wide one, once it has
-  // stayed there half a second: a game that shows 3D on both screens moves
-  // it every frame, and both are then 4:3.
-  const int main = main_screen();
-  if (main != main_screen_seen_) {
-    main_screen_seen_ = main;
-    main_screen_pictures_ = 0;
-  } else if (main_screen_pictures_ < kSteadyPictures) {
-    ++main_screen_pictures_;
-  }
   if (view_.frame != title_frame_) {
     title_frame_ = view_.frame;
     update_title();
   }
-  layout_.wide_screen = !wide_                                  ? -1
-                        : main_screen_pictures_ >= kSteadyPictures ? main
-                        : both_wide_                               ? 2
-                                                                   : -1;
+  // With widescreen, the touch screen is the wide one, always (apply_settings).
   screens_ = gfx::lay_out(width, height, layout_);
   // Each screen: the graphics hardware's picture where it made one (at a
   // whole multiple of the DS screen's size), else the console's own. For
@@ -1627,17 +1673,24 @@ void GameScreen::draw() {
     float w = 0, h = 0;
     SDL_GetTextureSize(texture, &w, &h);
     const float middle = h * gfx::kScreenWidth / gfx::kScreenHeight;  // The DS's screen's width in the picture.
-    const bool wide_picture = w > middle + 0.5f;
+    bool wide_picture = w > middle + 0.5f;
     SDL_FRect to{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
     SDL_FRect from{0, 0, w, h};
+    // A wide picture with nothing at its sides: its middle, as the DS's.
+    if (wide_picture && shown_3d_[i] != nullptr && narrow_[i]) {
+      from.x = (w - middle) / 2;
+      from.w = middle;
+      wide_picture = false;
+    }
     if (wide_screen && !wide_picture) {
       const float across = to.w * static_cast<float>(gfx::kScreenWidth / screens_.wide_width);
       to.x += (to.w - across) / 2;
       to.w = across;
+      // Its sides: the rim light, not black.
+      draw_rim(texture, from, r, to);
     } else if (wide_screen && wide_picture) {
-      // A whole number of pixels, up to a little wider than the screen's
-      // exact width (nds::WideAspect::picture_width): the part as wide as
-      // the screen, so that the DS's columns in the middle fill its middle.
+      // As wide as the screen (nds::WideAspect::picture_width); a picture
+      // made for another width, its middle as wide as the screen.
       const float exact = static_cast<float>(h * screens_.wide_width / gfx::kScreenHeight);
       if (exact < w) {
         from.x = (w - exact) / 2;
@@ -1684,12 +1737,7 @@ void GameScreen::update_title() {
     }
   }
   const nds::Display::ScreenFill* top = view_.fills[0];
-  const nds::Display::ScreenFill* bottom = view_.fills[1];
   title_check_.frame(main, view_.capture, has_logo, top != nullptr ? top->capture : 0);
-  // Widescreen: both wide while each shows a kept capture, which has its
-  // sides (nds::Display::shown_capture() finds the second engine's copy).
-  both_wide_ = title_check_.turning() && top != nullptr && bottom != nullptr && top->fill == nds::Display::Fill::kCapture &&
-               bottom->fill == nds::Display::Fill::kCapture;
   const bool shown = title_check_.title() && !logo_.empty();
   if (shown != title_shown_) {
     title_shown_ = shown;

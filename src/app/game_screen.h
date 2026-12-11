@@ -186,6 +186,10 @@ class GameScreen {
   // `source` (made at `made_at` times the DS's resolution) enlarged `factor`
   // / `made_at` times, for screen `i`.
   SDL_Texture* enlarged(int i, SDL_Texture* source, int made_at, int factor);
+  // Beside a picture of the DS's size on the wide touch screen (`screen`,
+  // the picture at `at`, from `from` of `picture`): the rim light
+  // (gfx::rim_light), from the picture made small (blurred).
+  void draw_rim(SDL_Texture* picture, const SDL_FRect& from, const gfx::Rect& screen, const SDL_FRect& at);
   // The screen the main engine shows (0 the top, 1 the touch screen): the
   // one that is wide with widescreen on.
   int main_screen() const;
@@ -257,6 +261,14 @@ class GameScreen {
   std::array<int, 2> enlarged_width_{};
   std::array<bool, 2> enlarged_stale_{true, true};
   bool enlarging_failed_ = false;
+  // The rim light's blur: the picture at 256 by 192, then each half the
+  // size of the last, down to 8 by 6 (render targets); nothing made yet or
+  // it cannot be (then the sides stay black).
+  std::array<SDL_Texture*, 6> rim_chain_{};
+  // Each screen's graphics hardware picture has nothing at its sides (it is
+  // drawn as the DS's screen, with the rim light beside it).
+  std::array<bool, 2> narrow_{};
+  bool rim_failed_ = false;
   int largest_texture_ = 4096;
   // The 3D scenes by the graphics hardware (Settings, Graphics): tried once
   // when first asked for; the main engine's screen as it made it, for the
@@ -266,20 +278,14 @@ class GameScreen {
   bool wide_ = false;  // Widescreen, with the graphics hardware (Hardware3D::set_wide).
   nds::WideAspect aspect_ = nds::kNotWide;  // Its aspect (16:9 or 16:10); kNotWide when off.
   bool wide_hud_ = false;  // And its HUD at the wide screen's edges (nds::WideHud).
-  // The screen the main engine was last on, and for how many pictures in a
-  // row: the wide one only once it stays (the 3D on both screens, as the
-  // title has it, switches it every frame).
-  int main_screen_seen_ = -1, main_screen_pictures_ = 0;
-  // The title (nds/title_logo.h): the frame last looked at; the check;
-  // both screens wide (widescreen, the 3D on both in turn and each showing
-  // a kept capture); the logo found in the top screen's scene, the first
+  // The title (nds/title_logo.h): the frame last looked at; the check; the
+  // logo found in the top screen's scene, the first
   // line of the touch screen's own text, and the logo as a texture, with
   // the master brightness it was made with.
   bool title_logo_ = true;  // The setting.
   std::uint64_t title_frame_ = 0;
   nds::TitleCheck title_check_;
   bool title_shown_ = false;
-  bool both_wide_ = false;
   nds::TitleLogo logo_;
   int text_top_ = nds::TitleLogo::kHeight;
   SDL_Texture* logo_texture_ = nullptr;
