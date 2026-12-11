@@ -72,7 +72,47 @@ Display::Display(VideoMemory& video, const std::uint8_t* palette, const std::uin
       main_(DisplayEngine::kMain, video, palette, sprites),
       second_(DisplayEngine::kSub, video, palette + 0x400, sprites + DisplayEngine::kSpriteMemorySize),
       top_(static_cast<std::size_t>(kWidth) * kHeight, 0x3FFFF),
-      bottom_(top_) {}
+      bottom_(top_) {
+  renderer_.find_capture = [this](unsigned format, u32 address, HardwareScene::Texture& texture) {
+    find_captured(format, address, texture);
+  };
+}
+
+void Display::find_captured(unsigned format, u32 address, HardwareScene::Texture& texture) {
+  // Direct colours, two bytes a texel, as a capture writes them, in one of
+  // banks A to D.
+  if (!modern_ || format != 7) return;
+  VideoMemory::Bank bank;
+  u32 offset = 0;
+  if (!video_.locate_texture(address, bank, offset) || bank > VideoMemory::kD || (offset & 1) != 0) return;
+  const std::vector<std::uint8_t>& memory = video_.contents(bank);
+  const u32 first = offset / 2;
+  // The texture can go on into the next bank; a capture wraps in its own.
+  const u32 texels = std::min<u32>(static_cast<u32>(texture.width * texture.height), 0x10000 - first);
+  const Kept* best = nullptr;
+  u32 most = 0;
+  for (const Kept& kept : kept_) {
+    // Finished, and in this bank.
+    if (kept.number == 0 || kept.bank != static_cast<unsigned>(bank) || kept.pixels.size() != 0x10000) continue;
+    // The texels from the first that it wrote and that are as it wrote
+    // them (the game has not changed them since).
+    u32 n = 0;
+    while (n < texels) {
+      const u32 at = first + n;
+      const u32 pixel = kept.pixels[at];
+      if (pixel == kNotCaptured || six_bits_each(memory[at * 2] | u32{memory[at * 2 + 1]} << 8) != pixel) break;
+      ++n;
+    }
+    if (n > most || (n == most && n != 0 && kept.number > best->number)) {
+      best = &kept;
+      most = n;
+    }
+  }
+  if (best == nullptr) return;
+  texture.capture = best->number;
+  texture.capture_start = first;
+  texture.captured = most;
+}
 
 void Display::attach(Arm9Io& io) {
   main_.attach(io);

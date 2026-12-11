@@ -183,6 +183,11 @@ class PolygonRenderer {
   // dump. While it is set, the display makes a scene of every frame drawn
   // by the processor too, for its textures (nds/display.cpp).
   std::function<void(int width, int height, const std::vector<std::uint32_t>& rgba)> on_new_texture;
+  // Called with each texture of a scene build_scene() makes (not
+  // build_between()): its format (1 to 7), where it is in texture memory
+  // and the texture, to mark it where it is a display capture
+  // (HardwareScene::Texture::capture; nds/display.cpp).
+  std::function<void(unsigned format, std::uint32_t address, HardwareScene::Texture& texture)> find_capture;
   const HardwareScene& scene() const { return scene_; }
   // How many threads draw() splits the lines between (the Worker threads
   // setting): 1, the calling thread alone. The picture is the same with any.

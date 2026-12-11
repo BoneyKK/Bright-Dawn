@@ -30,6 +30,13 @@ struct SceneUniforms {
   float options[4];  // The alpha under which nothing is drawn; 1 for highlight; 1 for opaque; 1 for depth by w.
   float edge[4];     // x: how many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge);
                      // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1).
+  // The textures read from a kept capture (Scene::Texture::capture), by
+  // their index in kCapturedShift's bits less 1: the pixel of the bank
+  // that texel (0, 0) is in, and how many texels are the capture's.
+  std::uint32_t captured[Hardware3D::kMostCaptured][4];
+  // x: how many of the kept capture's pixels a pixel of its bank is, each
+  // way; y: where its bank's 256 columns start (as wide as the scene).
+  float kept[4];
 };
 constexpr std::uint32_t kBankBytes = 256 * 256 * 4;
 static_assert(sizeof(Scene::Raster::Corner) == 24 && sizeof(Scene::Raster::Polygon) == 32,
@@ -187,7 +194,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   SDL_GPUShader* scene_vertex = make_shader(device, shaders::kSceneVert, sizeof shaders::kSceneVert,
                                             SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
   SDL_GPUShader* scene_fragment = make_shader(device, shaders::kSceneFrag, sizeof shaders::kSceneFrag,
-                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1, 1);
+                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
   SDL_GPUShader* compose_vertex = make_shader(device, shaders::kComposeVert, sizeof shaders::kComposeVert,
                                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
   SDL_GPUShader* compose_fragment = make_shader(device, shaders::kComposeFrag, sizeof shaders::kComposeFrag,
@@ -968,6 +975,42 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     }
   }
 
+  // Above 1x, the textures that are a kept capture (a display capture the
+  // game reads back as a texture) are read from that capture, at its
+  // resolution: those of one capture, the first found, as many as the
+  // scene's uniforms hold. Their texels are in the atlas too, for their
+  // alpha and where the capture is not kept.
+  // A scene made between two of the game's (Frame rate; its serial's top
+  // bit, nds::PolygonRenderer::build_between) is not marked: its textures
+  // take the marks the same texture (by its key) had in the game's last.
+  const Kept* captured_from = nullptr;
+  std::vector<std::uint32_t> captured_slots;
+  SceneUniforms scene_uniforms{};
+  const bool between = (scene.serial >> 63) != 0;
+  if (new_scene && !between) {
+    capture_marks_.clear();
+    for (const Scene::Texture& t : scene.textures)
+      if (t.capture != 0) capture_marks_[t.key] = {t.capture, t.capture_start, t.captured};
+  }
+  if (new_scene && scale_ > 1) {
+    std::uint32_t count = 0;
+    for (std::size_t i = 0; i < scene.textures.size() && count < kMostCaptured; ++i) {
+      const Scene::Texture& t = scene.textures[i];
+      CaptureMark mark{t.capture, t.capture_start, t.captured};
+      if (mark.capture == 0 && between)
+        if (const auto it = capture_marks_.find(t.key); it != capture_marks_.end()) mark = it->second;
+      if (mark.capture == 0 || mark.captured == 0 || !placed[i]) continue;
+      const Kept* k = kept(mark.capture);
+      if (k == nullptr || k->texture == nullptr || (captured_from != nullptr && k != captured_from)) continue;
+      captured_from = k;
+      if (captured_slots.empty()) captured_slots.assign(scene.textures.size(), 0);
+      scene_uniforms.captured[count][0] = mark.start & 0xFFFFu;
+      scene_uniforms.captured[count][1] = mark.captured;
+      captured_slots[i] = ++count;
+    }
+    frame_log::state().counts.capture_textures += count;
+  }
+
   // What goes up: the screen, the vertices, the rasterizer's polygons and
   // the new textures.
   const std::uint32_t vertex_bytes = new_scene ? static_cast<std::uint32_t>(scene.vertices.size() * sizeof(Scene::Vertex)) : 0;
@@ -1121,6 +1164,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         const std::uint32_t t = v.info[0];
         if (t < places.size() && placed[t]) v.info[0] = places[t].x | std::uint32_t{places[t].y} << 16;
         else v.info[2] &= ~Scene::kTextured;
+        if (t < captured_slots.size()) v.info[2] |= captured_slots[t] << Scene::kCapturedShift;
       }
       std::memcpy(&out[i], &v, sizeof v);
     }
@@ -1329,10 +1373,15 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     if (!scene.runs.empty()) {
       const SDL_GPUBufferBinding binding{vertices_, 0};
       SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-      const SDL_GPUTextureSamplerBinding atlas{atlas_, nearest_};
-      SDL_BindGPUFragmentSamplers(pass, 0, &atlas, 1);
+      // The atlas, and the kept capture textures are read from (the atlas
+      // again where there is none).
+      const std::array<SDL_GPUTextureSamplerBinding, 2> textures{
+          {{atlas_, nearest_}, {captured_from != nullptr ? captured_from->texture : atlas_, nearest_}}};
+      SDL_BindGPUFragmentSamplers(pass, 0, textures.data(), static_cast<Uint32>(textures.size()));
       SDL_BindGPUFragmentStorageBuffers(pass, 0, &seams_, 1);
-      SceneUniforms uniforms{};
+      SceneUniforms& uniforms = scene_uniforms;
+      uniforms.kept[0] = static_cast<float>(scale_);
+      uniforms.kept[1] = static_cast<float>((width_ - kScreenWidth * scale_) / 2);
       for (std::size_t i = 0; i < scene.toon.size(); ++i) std::memcpy(uniforms.toon[i], scene.toon[i].data(), sizeof uniforms.toon[i]);
       uniforms.options[0] = scene.alpha_threshold;
       uniforms.options[1] = scene.highlight ? 1.0f : 0.0f;

@@ -2070,3 +2070,188 @@ TEST(hardware_2d_sides_leave_the_ds_s_columns_as_at_4_3) {
     }
   }
 }
+
+namespace {
+
+// A scene the graphics hardware has not drawn yet: a copy of `scene` with a
+// serial of its own.
+bd::nds::HardwareScene unseen(const bd::nds::HardwareScene& scene) {
+  static std::uint64_t serial = std::uint64_t{1} << 40;
+  bd::nds::HardwareScene copy = scene;
+  copy.serial = ++serial;
+  return copy;
+}
+
+// A display capture the game reads back as a texture (a battle's effects):
+// captured by the graphics hardware at `scale`, of a red triangle on blue
+// whose sloped side is finer than the DS's pixels, into a bank of 256 by
+// 256 (lines 0 to 191; the game's green below them); its DS pixels in bank
+// A, as texture memory. Then a quad over the DS's screen textured with it
+// (direct colours, 256 by 256, at 0; the texture word's repeat and flip
+// bits `repeat_flip`; s and t from `s0` and `t0` texels, one a DS pixel),
+// with the texture marked as that capture (Texture::capture) if `marked`.
+// Gives the picture of the quad and (`kept`) the capture as a screen shows
+// its bank (display mode 2), both picture_width() by 192 * scale; and
+// (`between`) the quad's picture again from a scene made between two of
+// the game's (Frame rate), its texture not marked.
+struct CapturedTexture {
+  bd::nds::WideAspect aspect = bd::nds::kNotWide;
+  int scale = 4;
+  bool marked = true;
+  u32 repeat_flip = 0;
+  int s0 = 0, t0 = 0;
+};
+constexpr u32 kGameGreen = 0x8000 | 31u << 5;
+
+std::vector<u32> textured_by_capture(const CapturedTexture& c, std::vector<u32>* kept = nullptr,
+                                     std::vector<u32>* between = nullptr) {
+  Hardware3D& h = hardware();
+  h.set_wide(c.aspect);
+  const bool wide = c.aspect.wide();
+  static std::uint64_t capture = 600;
+  const std::uint64_t kept_number = ++capture;
+  Frame picture;
+  picture.io.write(PolygonRenderer::kClearColour, 4, 31u << 10 | 31u << 16);
+  picture.polygon({Frame::vertex(0, 0, 63, 0x400000), Frame::vertex(256, 192, 63, 0x400000),
+                   Frame::vertex(0, 192, 63, 0x400000)},
+                  kOpaque | number(1));
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  REQUIRE(h.capture(unseen(picture.r.build_scene(picture.frame, picture.video, wide)), bd::nds::CaptureRecipe{}, screen,
+                    kept_number, c.scale, {kept_number, 0, 0, 0}));
+  if (kept != nullptr) {
+    bd::nds::CaptureLines lines;
+    for (int y = 0; y < kHeight; ++y) {
+      lines.lines[static_cast<std::size_t>(y)].on = true;
+      lines.lines[static_cast<std::size_t>(y)].y0 = y * 256;
+    }
+    const std::vector<u32> shown(screen.size(), bd::nds::DisplayEngine::kCapturedBelow);
+    bool failed = false;
+    REQUIRE(h.draw(0, shown, nullptr, kept_number, &lines, 0, c.scale, failed) != nullptr && !failed);
+    REQUIRE(h.read_screen(0, *kept));
+  }
+
+  // The capture's DS pixels, as video memory keeps them.
+  const std::vector<u32> ds = picture.processor();
+  Frame f;
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+  for (u32 i = 0; i < 0x10000; ++i) {
+    u32 colour = kGameGreen;
+    if (i < ds.size()) {
+      const u32 six = ds[i];
+      colour = 0x8000 | ((six >> 1) & 31) | ((six >> 7) & 31) << 5 | ((six >> 13) & 31) << 10;
+    }
+    f.video.write(0x06800000 + i * 2, 2, colour);
+  }
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+  f.control(PolygonRenderer::kTextures);
+  const auto corner = [&](int x, int y) {
+    Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x400000);
+    v.s = static_cast<std::int16_t>((c.s0 + x) * 16);
+    v.t = static_cast<std::int16_t>((c.t0 + y) * 16);
+    return v;
+  };
+  const Vertex quad[4] = {corner(0, 0), corner(0, 192), corner(256, 192), corner(256, 0)};
+  f.polygon(quad, 4, kOpaque | number(1), 7u << 26 | 5u << 20 | 5u << 23 | c.repeat_flip, 0);
+  int found = 0;
+  if (c.marked)
+    f.r.find_capture = [&](unsigned format, u32 address, bd::nds::HardwareScene::Texture& t) {
+      ++found;
+      CHECK(format == 7 && address == 0 && t.width == 256 && t.height == 256);
+      t.capture = kept_number;
+      t.capture_start = address / 2;
+      t.captured = 256 * 192;
+    };
+  const bd::nds::HardwareScene scene = unseen(f.r.build_scene(f.frame, f.video, wide));
+  CHECK(found == (c.marked ? 1 : 0));
+  bool failed = false;
+  REQUIRE(h.draw(0, screen, &scene, 0, nullptr, 0, c.scale, failed) != nullptr && !failed);
+  std::vector<u32> pixels;
+  REQUIRE(h.read_screen(0, pixels));
+  if (between != nullptr) {
+    bd::nds::HardwareScene unmarked = unseen(scene);
+    unmarked.serial |= std::uint64_t{1} << 63;
+    for (bd::nds::HardwareScene::Texture& t : unmarked.textures) t.capture = 0;
+    REQUIRE(h.draw(0, screen, &unmarked, 0, nullptr, 0, c.scale, failed) != nullptr && !failed);
+    REQUIRE(h.read_screen(0, *between));
+  }
+  h.set_wide(bd::nds::kNotWide);
+  return pixels;
+}
+
+// How many pixels of the DS's columns of `a` (picture_width(scale,
+// aspect) across) are not those of `b`, give or take two of 255 a part:
+// `b` read mirrored across if `mirrored`, and from `t0` DS lines down (the
+// game's green wanted past its line 191).
+int differing(const std::vector<u32>& a, const std::vector<u32>& b, int scale, bd::nds::WideAspect aspect,
+              bool mirrored = false, int t0 = 0) {
+  const int width = Hardware3D::picture_width(scale, aspect), left = (width - kWidth * scale) / 2;
+  int differ = 0;
+  for (int y = 0; y < kHeight * scale; ++y)
+    for (int x = 0; x < kWidth * scale; ++x) {
+      const u32 got = a[static_cast<std::size_t>(y) * width + left + x];
+      u32 want = 0;
+      const int row = y + t0 * scale;
+      if (row >= kHeight * scale) {
+        want = 0x00FF00;  // The game's green, as a texel: five bits made six (63), then eight.
+      } else {
+        const int from = mirrored ? kWidth * scale - 1 - x : x;
+        want = b[static_cast<std::size_t>(row) * width + left + from];
+      }
+      for (int k = 0; k < 24; k += 8)
+        if (std::abs(static_cast<int>((got >> k) & 255) - static_cast<int>((want >> k) & 255)) > 2) {
+          if (differ++ < 4) std::printf("    (%d, %d): %06x, not %06x\n", x, y, got & 0xFFFFFF, want & 0xFFFFFF);
+          break;
+        }
+    }
+  return differ;
+}
+
+}  // namespace
+
+// Above 1x, a texture that is a kept display capture is read from the
+// capture at its resolution: a quad that shows it pixel for pixel is the
+// capture as the screen shows it, its sloped edge as fine; read from the
+// DS's pixels, it is not. In widescreen too; and in a scene made between
+// the game's (Frame rate), by the mark of the game's.
+TEST(hardware_reads_a_texture_that_is_a_kept_capture_at_its_resolution) {
+  hardware();
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9, bd::nds::kWide16x10}) {
+    const int scale = aspect.wide() ? 2 : 4;
+    std::vector<u32> kept, between;
+    const std::vector<u32> sharp = textured_by_capture({aspect, scale, true}, &kept, &between);
+    CHECK(differing(sharp, kept, scale, aspect) == 0);
+    // A scene between the game's takes the mark its texture had.
+    CHECK(between == sharp);
+    std::vector<u32> kept_again;
+    const std::vector<u32> blocky = textured_by_capture({aspect, scale, false}, &kept_again);
+    // The DS's pixels along the triangle's side differ.
+    const int coarse = differing(blocky, kept_again, scale, aspect);
+    std::printf("    %d pixels differ from the DS's\n", coarse);
+    CHECK(coarse > 100 * scale);
+  }
+}
+
+// At 1x the texture is read from the DS's pixels, as before, marked or not.
+TEST(hardware_reads_a_texture_that_is_a_kept_capture_as_before_at_1x) {
+  hardware();
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9}) {
+    const std::vector<u32> marked = textured_by_capture({aspect, 1, true});
+    const std::vector<u32> unmarked = textured_by_capture({aspect, 1, false});
+    CHECK(marked == unmarked);
+  }
+}
+
+// Repeated and mirrored as the texture word says, each pixel of the
+// capture with it; held at the edge; and the texels past those the capture
+// wrote (Texture::captured) are the DS's, from video memory.
+TEST(hardware_reads_a_kept_capture_texture_with_its_wrapping) {
+  hardware();
+  std::vector<u32> kept;
+  // s from 256 to 512: the texture mirrored (repeat and flip across).
+  const std::vector<u32> mirrored = textured_by_capture({bd::nds::kNotWide, 3, true, 1u << 16 | 1u << 18, 256, 0}, &kept);
+  CHECK(differing(mirrored, kept, 3, bd::nds::kNotWide, true) == 0);
+  // t from 128: the capture's lines 128 to 191, then the game's green
+  // (lines 192 to 255, then held at the last).
+  const std::vector<u32> lower = textured_by_capture({bd::nds::kNotWide, 3, true, 0, 0, 128}, &kept);
+  CHECK(differing(lower, kept, 3, bd::nds::kNotWide, false, 128) == 0);
+}

@@ -75,6 +75,10 @@ struct HardwareScene {
   // With kSmooth: three texels mixed, not four (PolygonRenderer::
   // TextureFilter::ThreePoint).
   static constexpr std::uint32_t kThreePoint = 1u << 11;
+  // Set by the drawing side (app/hardware_3d.h), not here: from this bit,
+  // four bits, 1 plus which of the scene's textures that are a kept
+  // display capture (Texture::capture) the texture is; 0 for none.
+  static constexpr std::uint32_t kCapturedShift = 12;
 
   // A side of a smoothed polygon that no other polygon goes on from (a seam,
   // PolygonRenderer::find_seams), in its texture: the texels wholly on its
@@ -127,6 +131,15 @@ struct HardwareScene {
     std::uint64_t key = 0;
     int width = 0, height = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> pixels;
+    // Where its texels are a display capture the graphics hardware keeps
+    // (marked by nds::Display, as the game reads a capture back as a
+    // texture): the capture's number, 0 for none; the pixel of its bank
+    // (256 by 256, as CaptureRecipe lays a bank out) that texel (0, 0) is
+    // in; and how many of its texels, from the first, row after row, are
+    // the capture's, as it is still in video memory. The graphics hardware
+    // can then read those from the capture at its own resolution.
+    std::uint64_t capture = 0;
+    std::uint32_t capture_start = 0, captured = 0;
   };
 
   std::uint64_t serial = 0;  // One more for each scene made.

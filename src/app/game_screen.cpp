@@ -862,6 +862,7 @@ void GameScreen::finish_row(FramePacket& packet) {
   counts.video_bytes += m.video_bytes;
   counts.gpu_captures += m.gpu_captures;
   counts.pictures += m.pictures;
+  counts.capture_textures += m.capture_textures;
   counts.targets_made += m.targets_made;
   counts.capture_made = counts.capture_made || m.capture_made;
   counts.raster_ran = counts.raster_ran || m.raster_ran;
@@ -926,7 +927,7 @@ void GameScreen::write_row(const Row& row) {
     for (const char* n : {"arm9_instructions", "interpreted_instructions", "polygons", "vertices", "gpu_vertices", "scene_draws",
                           "scene_textures", "textures_decoded", "decoded_bytes", "textures_uploaded", "texture_bytes",
                           "screen_bytes", "video_bytes", "vertex_bytes", "bank_bytes", "raster_bytes", "gpu_captures", "pictures",
-                          "timer_switches", "shown", "gpu_3d", "3d_top", "3d_bottom", "capture_made", "capture_shown",
+                          "capture_textures", "timer_switches", "shown", "gpu_3d", "3d_top", "3d_bottom", "capture_made", "capture_shown",
                           "raster_ran", "edge_marking", "anti_aliasing", "fog", "scale", "main_on_top",
                           "main_thread_us", "emulation_thread_us", "late"})
       names.emplace_back(n);
@@ -978,7 +979,7 @@ void GameScreen::write_row(const Row& row) {
   for (std::uint64_t n : {all - std::min(all, by_interpreter), by_interpreter, c.polygons, c.vertices, c.gpu_vertices, c.scene_draws,
                           c.scene_textures, c.textures_decoded, c.decoded_bytes, c.textures_uploaded, c.texture_bytes,
                           c.screen_bytes, c.video_bytes, c.vertex_bytes, c.bank_bytes, c.raster_bytes, c.gpu_captures, c.pictures,
-                          row.switches})
+                          c.capture_textures, row.switches})
     v.push_back(static_cast<double>(n));
   const FrameView& view = view_;
   const bool main_on_top = (view.power_control & nds::Display::kMainOnTop) != 0;

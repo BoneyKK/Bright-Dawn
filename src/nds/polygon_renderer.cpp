@@ -288,6 +288,7 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
   }
   found->second.last_used = scene_.serial;
   building_->textures.push_back({hash, found->second.width, found->second.height, found->second.pixels});
+  if (find_capture && building_ == &scene_) find_capture(shape.format, shape.texture_address, building_->textures.back());
   const auto index = static_cast<std::uint32_t>(building_->textures.size() - 1);
   scene_textures_.emplace(words, index);
   return index;

@@ -31,7 +31,9 @@
 // drawn with it put in at its resolution, under the scene, as each line's
 // map says (nds::CaptureLines): shown as its bank is, or as a bitmap
 // background turned and made larger or smaller. A capture's first source
-// can have one put in too.
+// can have one put in too. Above 1x, a texture of the scene that is a kept
+// capture (nds::HardwareScene::Texture::capture: the game reads a capture
+// back as a texture) is read from it at its resolution (shaders/scene.frag).
 //
 // Widescreen (set_wide): the scene, from the geometry engine's wide frame
 // (nds::HardwareScene::wide), is drawn wider than the DS's screen, as the
@@ -71,6 +73,10 @@ class Hardware3D {
   // The captures the console keeps (nds::Display::kKept); one more is kept
   // here, the one being made.
   static constexpr std::size_t kConsoleKept = 4;
+  // Above 1x, at most this many of a scene's textures are read from a kept
+  // capture at its resolution (nds::HardwareScene::Texture::capture), all
+  // from one capture; the others from the DS's pixels in the atlas.
+  static constexpr std::uint32_t kMostCaptured = 8;
 
   Hardware3D() = default;
   Hardware3D(const Hardware3D&) = delete;
@@ -184,6 +190,7 @@ class Hardware3D {
   void forget_captures() {
     for (Kept& k : kept_) k.number = 0;
     for (Kept& k : chain_) k.number = 0;
+    capture_marks_.clear();
   }
   // For tests and checks: the last scene as the compute shaders drew it, as
   // the processor would (six bits each of red, green, blue and alpha, plus
@@ -403,6 +410,15 @@ class Hardware3D {
   SDL_GPUTexture* blurred_across_ = nullptr;
   std::uint64_t blurred_from_ = 0;
   std::uint32_t blurred_by_ = 0;
+
+  // The textures of the game's last scene drawn that are a kept capture
+  // (nds::HardwareScene::Texture::capture), by key: for the scenes made
+  // between the game's (Frame rate), which are not marked.
+  struct CaptureMark {
+    std::uint64_t capture = 0;
+    std::uint32_t start = 0, captured = 0;
+  };
+  std::unordered_map<std::uint64_t, CaptureMark> capture_marks_;
 
   // The atlas: textures by key, placed on shelves from the top down.
   std::unordered_map<std::uint64_t, Place> placed_;

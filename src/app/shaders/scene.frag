@@ -13,6 +13,13 @@
 // whichever is the nearer way (as a side crosses the DS pixel whose middle
 // is that near): not at the cuts between the triangles of one polygon, nor
 // where two polygons go through each other.
+//
+// Above 1x, a texture that is a display capture the graphics hardware keeps
+// (nds::HardwareScene::Texture::capture; the game reads a capture back as
+// a texture) takes its colours from that capture, at its resolution, not
+// from the DS's texels: each texel is the capture's pixels that its bank's
+// pixel stands for, the part of it the point is in. Its alpha is the
+// texel's, as are the texels the capture did not write.
 #version 450
 
 layout(location = 0) in vec2 v_texel;
@@ -27,11 +34,15 @@ layout(location = 1) out vec4 o_fog;
 layout(location = 2) out vec4 o_number;  // r: the polygon number / 63; g: 1 on its edge; a: 1.
 
 layout(set = 2, binding = 0) uniform sampler2D u_atlas;
+// The kept capture textures are read from (app/hardware_3d.h): its bank
+// laid out as 256 by 256 pixels, u_kept.x times as large, the bank's
+// columns from u_kept.y on.
+layout(set = 2, binding = 1) uniform sampler2D u_capture;
 // The sides of smoothed polygons that no other polygon goes on from
 // (nds::HardwareScene::Seam): x, y the way into the polygon; z, w a corner
 // of the side, in sixteenths of a texel. A polygon's are in v_info.w: how
 // many from bit 13 (four bits), the first from bit 17.
-layout(std430, set = 2, binding = 1) readonly buffer Seams { ivec4 seams[]; };
+layout(std430, set = 2, binding = 2) readonly buffer Seams { ivec4 seams[]; };
 layout(set = 3, binding = 0) uniform Scene {
   vec4 u_toon[32];
   // x: the alpha under which nothing is drawn; y: 1 for highlight; z: which
@@ -43,6 +54,13 @@ layout(set = 3, binding = 0) uniform Scene {
   // x: how many pixels a DS pixel is wide; y: for a polygon drawn where it
   // is as near, how much further it may be (the DS's margin, 0 to 1).
   vec4 u_edge;
+  // The textures read from u_capture, by v_info.z from bit 12 (four bits)
+  // less 1: x, the pixel of its bank that texel (0, 0) is in; y, how many
+  // of its texels, from the first, row after row, are the capture's.
+  uvec4 u_captured[8];
+  // x: how many of u_capture's pixels a pixel of its bank is, each way;
+  // y: where the bank's columns start in it.
+  vec4 u_kept;
 };
 
 // A texel coordinate inside a texture `size` texels wide: repeated (every
@@ -59,6 +77,56 @@ vec4 atlas_texel(ivec2 st, ivec2 place, ivec2 size, uint flags) {
   st.x = wrapped(st.x, size.x, (flags & 8u) != 0u, (flags & 32u) != 0u);
   st.y = wrapped(st.y, size.y, (flags & 16u) != 0u, (flags & 64u) != 0u);
   return texelFetch(u_atlas, place + st, 0);
+}
+
+// Of a texture read from u_capture (`captured`, an entry of u_captured):
+// the colour at `sub` (0 to u_kept.x - 1 each way) of texel `st`, before it
+// is wrapped as `flags` say (in a mirrored repeat, `sub` is mirrored too;
+// held at an edge, the edge's side of the texel); `otherwise` where the
+// texel is not the capture's.
+vec3 captured_colour(ivec2 st, ivec2 sub, ivec2 size, uint flags, uvec4 captured, vec3 otherwise) {
+  const int k = int(u_kept.x + 0.5);
+  for (int a = 0; a < 2; ++a) {
+    const bool repeat = (flags & (8u << uint(a))) != 0u, flip = (flags & (32u << uint(a))) != 0u;
+    if (!repeat) {
+      if (st[a] < 0) sub[a] = 0;
+      else if (st[a] >= size[a]) sub[a] = k - 1;
+      st[a] = clamp(st[a], 0, size[a] - 1);
+    } else {
+      if (flip && (st[a] & size[a]) != 0) {
+        st[a] = -1 - st[a];
+        sub[a] = k - 1 - sub[a];
+      }
+      st[a] &= size[a] - 1;
+    }
+  }
+  const uint i = uint(st.y * size.x + st.x);
+  if (i >= captured.y) return otherwise;
+  const uint p = (captured.x + i) & 0xFFFFu;
+  return texelFetch(u_capture, ivec2(int(p & 255u) * k + sub.x + int(u_kept.y), int(p >> 8u) * k + sub.y), 0).rgb;
+}
+
+// The colour of a texture read from u_capture at `fine`, the texel
+// coordinates of this pixel (not moved to its DS pixel's corner), where the
+// DS takes texel `st`: the part of that texel the point is in. Smoothed
+// (flag 256): blended between the four nearest of the capture's pixels.
+vec3 captured_texel(vec2 fine, ivec2 st, ivec2 size, uint flags, uvec4 captured, vec3 otherwise) {
+  const int k = int(u_kept.x + 0.5);
+  if ((flags & 256u) == 0u) {
+    const ivec2 sub = clamp(ivec2(floor(fract(fine) * float(k))), ivec2(0), ivec2(k - 1));
+    return captured_colour(st, sub, size, flags, captured, otherwise);
+  }
+  const vec2 p = fine * float(k) - 0.5;
+  const ivec2 first = ivec2(floor(p));
+  const vec2 f = p - vec2(first);
+  vec3 c[4];
+  for (int n = 0; n < 4; ++n) {
+    const ivec2 q = first + ivec2(n & 1, n >> 1);
+    // Its texel, and where in it, rounding down.
+    const ivec2 texel = ivec2(floor(vec2(q) / float(k)));
+    c[n] = captured_colour(texel, q - texel * k, size, flags, captured, otherwise);
+  }
+  return mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
 }
 
 // Whether texel `st`, before it is repeated or held, is the polygon's: not
@@ -155,6 +223,9 @@ void main() {
     }
     vec4 texel = (flags & 256u) != 0u ? smoothed_texel(at, place, size, flags)
                                       : atlas_texel(ivec2(floor(at)), place, size, flags);
+    const uint captured = (flags >> 12) & 15u;
+    if (captured != 0u && texel.a > 0.0)
+      texel.rgb = captured_texel(v_texel, ivec2(floor(at)), size, flags, u_captured[captured - 1u], texel.rgb);
     if (mode == 0u) {
       colour = texel * v_colour;
     } else if (mode == 1u) {

@@ -117,11 +117,12 @@ class Display {
   // bitmap background turned and made larger or smaller, as the start of a
   // battle and a menu show the field) is marked where it does, with each
   // line's map (CaptureLines), for the graphics hardware to put it in at
-  // its resolution; and so is a capture's first source that shows one. A
-  // capture that reads a bank holding one of the graphics hardware's reads
-  // that one, so that a capture blended with the last (a trail behind what
-  // moves) keeps the resolution. One a picture still shows is kept while it
-  // is in video memory.
+  // its resolution; and so is a capture's first source that shows one, and,
+  // with the modern effects, a texture of the scene that is one
+  // (find_captured()). A capture that reads a bank holding one of the
+  // graphics hardware's reads that one, so that a capture blended with the
+  // last (a trail behind what moves) keeps the resolution. One a picture
+  // still shows is kept while it is in video memory.
   void set_hardware_3d(bool on) {
     hardware_3d_ = hardware_wanted_ = on;
     fallback_.clear();
@@ -306,6 +307,14 @@ class Display {
 
  private:
   void capture_line(unsigned line);
+  // With the modern effects: marks `texture` of the scene being made, of
+  // `format` at `address` of texture memory, where its texels are those
+  // of a kept capture still in video memory (HardwareScene::Texture::
+  // capture): from its first texel, as far as they are. The game reads a
+  // capture back as a texture (a battle's effects); the graphics hardware
+  // then reads its own capture, at its resolution, in place of the 256 by
+  // 192 pixels of video memory.
+  void find_captured(unsigned format, std::uint32_t address, HardwareScene::Texture& texture);
   // Marks `screen` where `engine` shows a capture of the graphics hardware
   // still in video memory, and says so in `fill` (with the scene already
   // in `fill`, where the scene does not go).

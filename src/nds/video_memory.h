@@ -121,6 +121,9 @@ class VideoMemory {
   // Which bank `address` (0x06000000 to 0x06FFFFFF) is in, and where in it.
   // False where there is none, or more than one.
   bool locate(std::uint32_t address, Bank& bank, std::uint32_t& offset) const;
+  // The same for an address of texture memory (0 to 0x7FFFF, as texture()
+  // reads it).
+  bool locate_texture(std::uint32_t address, Bank& bank, std::uint32_t& offset) const;
 
   // A bank's own contents, wherever it is placed.
   const std::vector<std::uint8_t>& contents(Bank bank) const { return banks_[bank]; }
@@ -167,6 +170,8 @@ class VideoMemory {
   }
 
   void place_banks();
+  // Which bank `page` holds the byte `address` of (within the page) in, and where.
+  static bool locate_in(const Page& page, std::uint32_t address, Bank& bank, std::uint32_t& offset);
   Page& page_at(std::uint32_t address);
   const Page& page_at(std::uint32_t address) const { return const_cast<VideoMemory*>(this)->page_at(address); }
 

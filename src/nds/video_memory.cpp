@@ -164,7 +164,14 @@ std::uint32_t VideoMemory::read(std::uint32_t address, unsigned size) {
 }
 
 bool VideoMemory::locate(std::uint32_t address, Bank& bank, std::uint32_t& offset) const {
-  const Page& page = page_at(address);
+  return locate_in(page_at(address), address, bank, offset);
+}
+
+bool VideoMemory::locate_texture(std::uint32_t address, Bank& bank, std::uint32_t& offset) const {
+  return locate_in(textures_[(address & (kTextureSize - 1)) / kPageSize], address, bank, offset);
+}
+
+bool VideoMemory::locate_in(const Page& page, std::uint32_t address, Bank& bank, std::uint32_t& offset) {
   if (page.count != 1) return false;
   const std::uint32_t at = page.all_at[0] + (address & (kPageSize - 1));
   for (unsigned b = 0; b < kBanks; ++b) {

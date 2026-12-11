@@ -780,6 +780,35 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   steps of a DS pixel or of five bits. At 4x in widescreen a battle's frame
   costs as much as before (llvmpipe, waiting for the graphics hardware:
   39.7 ms against 40.4 ms, frames 1000 to 1600 of the cave save).
+- *A capture read back as a texture* (`Display::find_captured`,
+  `HardwareScene::Texture::capture`, `scene.frag`'s `captured_texel`): a
+  game can map a bank that a display capture wrote as texture memory and
+  draw it on polygons; on the DS that texture is the capture's 256 by 192
+  pixels. Above 1x: when a scene is made, a texture of direct colours
+  (format 7) in banks A to D is compared, texel for texel from its first,
+  with each kept capture in that bank, up to the first texel the capture
+  did not write or the bank no longer holds as written (changed since by
+  the program or a DMA); the texture is marked with the capture, where its
+  first texel is in the bank and how many texels are the capture's. The
+  scene pass then takes each of those texels' colour from the kept capture
+  at its resolution: the part of the capture's pixel the point is in
+  (mirrored with the texel where the texture word mirrors it, the edge's
+  side where it holds), blended between four of its pixels where textures
+  are smoothed; the alpha and the texels past the capture's are the DS's,
+  from the atlas. At most 8 such textures a scene, from one capture (one
+  more texture bound); others are drawn from the DS's pixels. A scene made
+  between two of the game's (Frame rate) takes the marks of the game's
+  scene by texture. At 1x it is not used (the picture is the DS's), in
+  widescreen the bank's columns are the middle of the wide kept capture.
+  The frame log counts the textures so read (`capture_textures`). Where the
+  game does it: in none of the scenes tried (the cave save's field, menu
+  and battles with attacks and Psynergy and their start; the Saha Town
+  save's town, shop, world map and a battle with djinn unleashed; the title
+  and the opening of a new game): no texture of direct colours larger than
+  16 by 16 was used, and every capture is shown as a background (display
+  mode 2 or a bitmap), which is put in at the capture's resolution already.
+  `bd_gpu_tests` checks a quad textured with a capture at 4x, at 2x in
+  16:9 and 16:10, mirrored and past the capture's lines.
 - *The capture's mark alone in red's lowest bit*
   (`DisplayEngine::for_hardware`, `engine2d.frag`): a 2D picture handed to
   the graphics hardware with the marks carries, in red's lowest bit, whether

@@ -751,3 +751,61 @@ TEST(display_engine_backgrounds_at_the_sides) {
   CHECK(!DisplayEngine::bitmap_line_of(words(2 | shown(4), 0, 0, 0x4287, 0).data(), 0).on);
   CHECK(DisplayEngine::bitmap_line_of(words(3 | shown(8), 0, 0, 0, 0x4287).data(), 1).on);
 }
+
+// With the modern effects, a texture of the graphics hardware's scene that
+// is a kept capture (the game reads one back as a texture, as its battles
+// do) is marked as that capture, for the graphics hardware to read at its
+// resolution: from its first texel as far as video memory still holds
+// what the capture put there. Not where the texture is another format, nor
+// without the modern effects.
+TEST(display_marks_a_texture_that_is_a_kept_capture) {
+  Fixture f;
+  f.display.set_hardware_3d(true);
+  f.display.set_modern_effects(true);
+  f.send_triangle();
+  f.io.write(0x04000000, 4, kPicture | DisplayEngine::kBackground0Is3D | 1u << 8);
+  f.frame();
+  // Captured into bank B, 256 by 192.
+  f.io.write(Display::kCaptureControl, 4, Display::kCaptureOn | 3u << 20 | 1u << 16);
+  f.frame();
+  const std::uint64_t kept = f.display.frame_capture();
+  REQUIRE(kept != 0);
+  // Bank B as texture memory (slot 0), and a quad over the screen textured
+  // with it: 256 by 256 at 0, of the format `format`.
+  f.video.set_control(VideoMemory::kB, VideoMemory::kEnable | 3);
+  f.io.write(PolygonRenderer::kControl, 2, PolygonRenderer::kTextures);
+  const auto quad = [&](u32 format) {
+    f.io.write(0x04000480, 4, 0x7FFF);  // White.
+    f.io.write(0x040004A4, 4, 0x001F00C0);
+    f.io.write(0x040004A8, 4, format << 26 | 5u << 20 | 5u << 23);
+    f.io.write(0x04000500, 4, 1);
+    const u32 corners[4][2] = {{0x3C0, 0x040}, {0x040, 0x040}, {0x040, 0x3C0}, {0x3C0, 0x3C0}};
+    const u32 texels[4][2] = {{0, 0}, {256, 0}, {256, 192}, {0, 192}};
+    for (int i = 0; i < 4; ++i) {
+      f.io.write(0x04000488, 4, (texels[i][0] * 16) | (texels[i][1] * 16) << 16);
+      f.io.write(0x04000490, 4, corners[i][0] | corners[i][1] << 10);
+    }
+    f.io.write(0x04000540, 4, 0);
+    // Swapped in at the vertical blank; its scene made as the next frame
+    // begins.
+    f.frame();
+    f.frame();
+    const auto& textures = f.renderer.scene().textures;
+    REQUIRE(textures.size() == 1);
+    return textures[0];
+  };
+  bd::nds::HardwareScene::Texture t = quad(7);
+  CHECK(t.capture == kept && t.capture_start == 0 && t.captured == 256 * 192);
+  // Another format: not marked.
+  CHECK(quad(3).capture == 0);
+  // The game changes a texel on line 10: the texels before it are still
+  // the capture's.
+  f.video.set_control(VideoMemory::kB, VideoMemory::kEnable);
+  f.video.write(0x06820000 + (10 * 256 + 7) * 2, 2, f.bank_b(7, 10) ^ 0x1F);
+  f.video.set_control(VideoMemory::kB, VideoMemory::kEnable | 3);
+  t = quad(7);
+  CHECK(t.capture == kept && t.captured == 10 * 256 + 7);
+  // Without the modern effects, none is.
+  f.display.set_modern_effects(false);
+  CHECK(quad(7).capture == 0);
+}
