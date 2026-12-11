@@ -112,7 +112,7 @@ struct RimSide {
   RimCorner inner_top, inner_bottom, outer_top, outer_bottom;
 };
 inline constexpr int kRimStrips = 8;
-inline constexpr double kRimNearLight = 0.4;
+inline constexpr double kRimNearLight = 0.55;
 double rim_fade(double past);  // The light at `past` (0 at the picture to 1 at the screen's edge).
 std::vector<RimSide> rim_light(const Rect& screen, const Rect& picture);
 

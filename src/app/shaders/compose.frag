@@ -335,7 +335,7 @@ bool side_pixel(vec2 at, out vec4 pixel) {
 // to the edge and kSpillDown up and down, each between its pixels), fading
 // from kSpillNear at the screen's edge to nothing at the picture's
 // (gfx::rim_fade, gfx::kRimNearLight).
-const float kSpillAcross = 80.0, kSpillDown = 96.0, kSpillNear = 0.4;
+const float kSpillAcross = 80.0, kSpillDown = 96.0, kSpillNear = 0.55;
 vec3 rim_light(vec2 at) {
   const float past = at.x < 0.0 ? -at.x : at.x - 1.0;
   const float side = max(u_wide.y / u_wide.z, 1.0 / 256.0);

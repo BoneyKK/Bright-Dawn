@@ -478,7 +478,7 @@ HUD moves only on the touch screen (with the main engine there).
 Beside a picture that cannot be wider (a menu whose fixed background covers
 the sides, a 4:3 picture in the wide place) a rim light shows, as a video site's
 ambient light: a little of the colour near the picture's edge, blurred far
-past any detail, spilt onto the black, 0.4 as light as the picture next to
+past any detail, spilt onto the black, 0.55 as light as the picture next to
 it and fading as a square to nothing at the window's edge; no detail is
 mirrored or copied (`gfx::rim_light` and `GameScreen::draw_rim`, from the
 picture made 8 by 6, for a picture drawn at 4:3; `DisplayEngine::kMarkRim`
@@ -785,7 +785,7 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   It differs from the DS in that the HUD is further apart; elements not in
   the list stay centred (a dialogue's speech bubble, the characters and
   names in the status screen's line-up, the status screen's 3D model of a
-  character, the characters in the 3D scene). A trial: a menu's page bar
+  character, the characters in the 3D scene). A menu's page bar
   ("L Change Page R", the items) has its plate made longer to the sides
   and its L and R buttons moved with its ends (3D pieces: a plate without
   texture at 64..192, 32..48, and two buttons 32 by 16 on it, nothing else
