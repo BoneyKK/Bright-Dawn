@@ -925,6 +925,35 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   lost where its depth differed a little from the ground's, as in a scene
   drawn between two of the game's (*Frame rate*): the cave's glow went dark
   for a picture.
+- *Hidden pixels left out* (`scene.frag`, `scene.vert`,
+  `Hardware3D::make_scene_pipelines`, `HardwareScene::Run::whole`): the
+  graphics hardware tests a pixel's depth before its colour is worked out,
+  so what lies behind something drawn earlier costs next to nothing. For
+  that, the depth is the hardware's own, not one the shader writes. Depths
+  by w do not go in proportion across the screen, so they are kept as 1 / w,
+  the nearest the largest, in a floating point depth buffer (without one,
+  the shader writes them as before). And a run of opaque polygons whose
+  textures have no see-through texel (`whole`) has a shader that never
+  leaves a pixel out: with one that may, some devices test the depth only
+  at the end. Polygons drawn where they are as near (above) still write
+  their depth, with MSAA less how far it slopes in half a pixel, so that a
+  glow on steep ground is not broken up. The order drawn is the DS's: what
+  is drawn from far to near is not left out. Measured on made-up scenes of 1
+  to 4 sheets over the whole picture, 4x, llvmpipe, sync mode, the median of
+  the 3D pass (the lower of two runs, before and after; two runs differ by
+  up to about 15%):
+
+  | Scene (depths by z) | Sharp textures | Smooth textures |
+  | --- | --- | --- |
+  | 1 sheet (nothing hidden) | 9.4 to 7.2 ms | 16.9 to 16.9 ms |
+  | 4, the nearest first | 23.9 to 12.1 ms | 61.7 to 21.4 ms |
+  | 4, in mixed order | 45.8 to 37.9 ms | 81.2 to 51.7 ms |
+  | 4, the farthest first | 22.3 to 22.6 ms | 60.3 to 58.0 ms |
+  | 4, the nearest first, cut-out textures | 22.4 to 23.2 ms | 55.9 to 57.6 ms |
+
+  Depths by w gain as much. The pictures are the same, pixel for pixel; with
+  MSAA, but for where polygons go through each other: those cuts are
+  smoothed too. Not measured yet: the game's own scenes, and a graphics card.
 - *Smooth 3D textures* (`scene.frag`, `raster.comp`,
   `PolygonRenderer::smoothed_texel`, `nds/texture_filter.h`): the DS takes
   one texel. For *Textures in 3D scenes: Smooth*, four texels mixed (bilinear);

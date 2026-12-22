@@ -29,7 +29,8 @@ struct SceneUniforms {
   float toon[32][4];
   float options[4];  // The alpha under which nothing is drawn; 1 for highlight; 1 for opaque; 1 for depth by w.
   float edge[4];     // x: how many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge);
-                     // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1).
+                     // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1);
+                     // z: 1 where the depth buffer holds 1 / w; w: 1 for MSAA.
   // The textures read from a kept capture (Scene::Texture::capture), by
   // their index in kCapturedShift's bits less 1: the pixel of the bank
   // that texel (0, 0) is in, and how many texels are the capture's.
@@ -164,7 +165,7 @@ Hardware3D::~Hardware3D() {
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
   for (SDL_GPUGraphicsPipeline* p : msaa_pipelines_)
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
-  for (SDL_GPUShader* sh : {scene_vertex_shader_, scene_fragment_shader_})
+  for (SDL_GPUShader* sh : {scene_vertex_shader_, scene_fragment_shader_, scene_depth_shader_, scene_whole_shader_})
     if (sh != nullptr) SDL_ReleaseGPUShader(device_, sh);
   if (compose_pipeline_ != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, compose_pipeline_);
   for (SDL_GPUGraphicsPipeline* p :
@@ -183,7 +184,7 @@ Hardware3D::~Hardware3D() {
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
 }
 
-bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[16]) {
+bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines]) {
   bool made = true;
   SDL_GPUVertexBufferDescription buffer{};
   buffer.slot = 0;
@@ -198,7 +199,13 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
   for (int index = 0; index < static_cast<int>(std::size(out)); ++index) {
     using Kind = Scene::Kind;
     // The pixels of full alpha of a translucent polygon are drawn as opaque ones.
-    const auto kind = static_cast<Kind>(index / 2) == Kind::Solid ? Kind::Opaque : static_cast<Kind>(index / 2);
+    const bool by_w = index >= kScenePipelines / 2;
+    const int which = index % (kScenePipelines / 2);
+    const bool whole = which == kWholePipeline, as_near = !whole && which % 2 != 0;
+    const auto drawn_as = whole ? Kind::Opaque : static_cast<Kind>(which / 2);
+    const auto kind = drawn_as == Kind::Solid ? Kind::Opaque : drawn_as;
+    // Depths by w kept as 1 / w: the nearest is the largest.
+    const bool inverse = by_w && keeps_inverse_w();
     const bool coloured = kind == Kind::Opaque || kind == Kind::Translucent || kind == Kind::Overlay || kind == Kind::Shadow;
     // The colour, and the depths and fog marks (the depth where the
     // polygon keeps its depth, the mark times the polygon's: kept where
@@ -243,7 +250,11 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     }
     SDL_GPUGraphicsPipelineCreateInfo info{};
     info.vertex_shader = scene_vertex_shader_;
-    info.fragment_shader = scene_fragment_shader_;
+    // The graphics hardware's own depth, tested before the shader runs, but
+    // where the shader has to work it out.
+    info.fragment_shader = as_near || (by_w && !inverse) ? scene_depth_shader_
+                           : whole                       ? scene_whole_shader_
+                                                         : scene_fragment_shader_;
     info.vertex_input_state.vertex_buffer_descriptions = &buffer;
     info.vertex_input_state.num_vertex_buffers = 1;
     info.vertex_input_state.vertex_attributes = attributes.data();
@@ -254,7 +265,9 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     info.depth_stencil_state.enable_depth_test = kind != Kind::ShadowClear && kind != Kind::ShadowGuard;
     info.depth_stencil_state.enable_depth_write = kind == Kind::Opaque || kind == Kind::Translucent;
-    info.depth_stencil_state.compare_op = index % 2 != 0 ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_LESS;
+    info.depth_stencil_state.compare_op =
+        inverse ? (as_near ? SDL_GPU_COMPAREOP_GREATER_OR_EQUAL : SDL_GPU_COMPAREOP_GREATER)
+                : (as_near ? SDL_GPU_COMPAREOP_LESS_OR_EQUAL : SDL_GPU_COMPAREOP_LESS);
     if (stencil_) {
       // A byte for each pixel (stencil_reference() gives what is written):
       // the low six bits, the number of the last polygon drawn on it; 64,
@@ -328,6 +341,10 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
                                             SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
   SDL_GPUShader* scene_fragment = make_shader(device, shaders::kSceneFrag, sizeof shaders::kSceneFrag,
                                               SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+  SDL_GPUShader* scene_depth = make_shader(device, shaders::kSceneDepthFrag, sizeof shaders::kSceneDepthFrag,
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+  SDL_GPUShader* scene_whole = make_shader(device, shaders::kSceneWholeFrag, sizeof shaders::kSceneWholeFrag,
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
   SDL_GPUShader* compose_vertex = make_shader(device, shaders::kComposeVert, sizeof shaders::kComposeVert,
                                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
   SDL_GPUShader* compose_fragment = make_shader(device, shaders::kComposeFrag, sizeof shaders::kComposeFrag,
@@ -344,7 +361,8 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
   SDL_GPUShader* blur_fragment = make_shader(device, shaders::kBlurFrag, sizeof shaders::kBlurFrag,
                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-  const bool shaders_made = scene_vertex && scene_fragment && compose_vertex && compose_fragment && engine2d_fragment &&
+  const bool shaders_made = scene_vertex && scene_fragment && scene_depth && scene_whole && compose_vertex &&
+                            compose_fragment && engine2d_fragment &&
                             edges_fragment && nearby_fragment && outline_fragment && resolve_fragment && blur_fragment;
 
   // The depth buffer: the most exact format the device has, with a stencil
@@ -362,6 +380,8 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   if (shaders_made) {
     scene_vertex_shader_ = scene_vertex;
     scene_fragment_shader_ = scene_fragment;
+    scene_depth_shader_ = scene_depth;
+    scene_whole_shader_ = scene_whole;
     make_scene_pipelines(SDL_GPU_SAMPLECOUNT_1, scene_pipelines_);
     SDL_GPUColorTargetDescription target{};
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -1447,7 +1467,12 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     colours[2].clear_color = {static_cast<float>(scene.clear_number & 63) / 63.0f, 0.0f, 0.0f, 0.0f};
     SDL_GPUDepthStencilTargetInfo depth{};
     depth.texture = depth_;
-    depth.clear_depth = scene.clear_depth;
+    // Depths by w as 1 / w (keeps_inverse_w), of 24 bits.
+    const bool inverse_w = scene.depth_is_w && keeps_inverse_w();
+    // The farthest clear depth is behind every polygon.
+    depth.clear_depth = !inverse_w                  ? scene.clear_depth
+                        : scene.clear_depth >= 1.0f ? 0.0f
+                                                    : 1.0f / std::max(scene.clear_depth * 16777216.0f, 1.0f);
     depth.load_op = SDL_GPU_LOADOP_CLEAR;
     depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
     depth.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
@@ -1455,7 +1480,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     depth.cycle = true;
     // The scene's runs, through `pipelines` (one point a pixel, or MSAA's).
-    const auto draw_runs = [&](SDL_GPURenderPass* pass, SDL_GPUGraphicsPipeline* const* pipelines) {
+    const auto draw_runs = [&](SDL_GPURenderPass* pass, SDL_GPUGraphicsPipeline* const* pipelines, bool msaa) {
     if (!scene.runs.empty()) {
       const SDL_GPUBufferBinding binding{vertices_, 0};
       SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
@@ -1473,9 +1498,12 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       uniforms.options[1] = scene.highlight ? 1.0f : 0.0f;
       uniforms.options[3] = scene.depth_is_w ? 1.0f : 0.0f;
       uniforms.edge[0] = static_cast<float>(scale_);
+      uniforms.edge[2] = inverse_w ? 1.0f : 0.0f;
+      uniforms.edge[3] = msaa ? 1.0f : 0.0f;
       // x times this: the DS's screen in the middle of a wide picture. The
       // triangle over all of it for a shadow mask stays as it is.
-      const float across[4] = {static_cast<float>(kScreenWidth * scale_) / static_cast<float>(width_), 0, 0, 0};
+      const float across[4] = {static_cast<float>(kScreenWidth * scale_) / static_cast<float>(width_),
+                               inverse_w ? 1.0f : 0.0f, 0, 0};
       const float whole[4] = {1, 0, 0, 0};
       for (const Scene::Run& run : scene.runs) {
         if (!stencil_ && run.kind >= Scene::Kind::ShadowClear) continue;
@@ -1487,7 +1515,10 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         // (a glow on the ground) is lost where their depths differ a little,
         // as in a scene drawn between two of the game's.
         uniforms.edge[1] = run.depth_equal ? (scene.depth_is_w ? 255.0f : 512.0f) / 16777216.0f : 0.0f;
-        SDL_BindGPUGraphicsPipeline(pass, pipelines[static_cast<int>(run.kind) * 2 + (run.depth_equal ? 1 : 0)]);
+        SDL_BindGPUGraphicsPipeline(pass, pipelines[(scene.depth_is_w ? kScenePipelines / 2 : 0) +
+                                                    (run.whole && !run.depth_equal
+                                                         ? kWholePipeline
+                                                         : static_cast<int>(run.kind) * 2 + (run.depth_equal ? 1 : 0))]);
         if (stencil_) SDL_SetGPUStencilReference(pass, stencil_reference(run));
         SDL_PushGPUFragmentUniformData(commands, 0, &uniforms, sizeof uniforms);
         SDL_DrawGPUPrimitives(pass, run.count, 1, run.first, 0);
@@ -1496,7 +1527,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     };
     SDL_GPURenderPass* pass =
         SDL_BeginGPURenderPass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth);
-    draw_runs(pass, scene_pipelines_);
+    draw_runs(pass, scene_pipelines_, false);
     SDL_EndGPURenderPass(pass);
     // MSAA (above 1x, or wide: else the DS's own smoothing): the colour
     // again, with msaa_samples_ points a pixel, resolved into scene_target_;
@@ -1524,7 +1555,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       many_depth.texture = msaa_depth_;
       many_depth.cycle = false;
       pass = SDL_BeginGPURenderPass(commands, many.data(), static_cast<Uint32>(many.size()), &many_depth);
-      draw_runs(pass, msaa_pipelines_);
+      draw_runs(pass, msaa_pipelines_, true);
       SDL_EndGPURenderPass(pass);
       covered_now_ = true;
     }

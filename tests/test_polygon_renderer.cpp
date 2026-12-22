@@ -810,6 +810,39 @@ TEST(renderer_smoothing_keeps_outlines_and_mixes_alpha) {
   CHECK(f.at(1, 0) == rgba(44, 19, 0, 45));
 }
 
+// The runs nothing of which is left out: opaque polygons whose textures have
+// no see-through texel. The graphics hardware can leave out what is behind
+// them before it works out its colour.
+TEST(renderer_scene_marks_the_runs_drawn_whole) {
+  using Scene = bd::nds::HardwareScene;
+  Fixture f;
+  f.control(PolygonRenderer::kTextures | PolygonRenderer::kAlphaBlending);
+  const auto one_run = [&](bool whole, Scene::Kind kind) {
+    const Scene& scene = f.r.build_scene(f.frame, f.video);
+    CHECK(!scene.runs.empty() && scene.runs[0].whole == whole && scene.runs[0].kind == kind);
+  };
+  f.rectangle(0, 0, 16, 16, kWhite, kOpaque | number(1));
+  one_run(true, Scene::Kind::Opaque);
+  // Every texel there; then all but one.
+  for (const bool hole : {false, true}) {
+    f.clear();
+    f.fill_textures();
+    for (u32 i = 0; i < 64; ++i) f.texture_word(i * 2, hole && i == 9 ? 0 : 0x8000 | 31);
+    f.hand_over_textures();
+    f.textured_square(8, format(7));
+    one_run(!hole, Scene::Kind::Opaque);
+  }
+  // Translucent, and with an alpha test that leaves out all there is.
+  f.clear();
+  f.rectangle(0, 0, 16, 16, kWhite, alpha(15) | number(1));
+  one_run(false, Scene::Kind::Overlay);
+  f.clear();
+  f.rectangle(0, 0, 16, 16, kWhite, kOpaque | number(1));
+  f.control(PolygonRenderer::kAlphaTest);
+  f.io.write(PolygonRenderer::kAlphaTestReference, 2, 31);
+  one_run(false, Scene::Kind::Opaque);
+}
+
 TEST(renderer_scene_has_shadows_for_the_graphics_hardware) {
   using Scene = bd::nds::HardwareScene;
   using Kind = Scene::Kind;

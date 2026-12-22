@@ -284,10 +284,12 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
     ++frame_log::state().counts.textures_decoded;
     frame_log::state().counts.decoded_bytes += std::size_t{texels} * 4;
     if (on_new_texture) on_new_texture(shape.size_s, shape.size_t_, *pixels);
-    found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0}).first;
+    const bool whole = std::all_of(pixels->begin(), pixels->end(), [](u32 p) { return p >> 24 == 0xFF; });
+    found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0, whole}).first;
   }
   found->second.last_used = scene_.serial;
-  building_->textures.push_back({hash, found->second.width, found->second.height, found->second.pixels});
+  building_->textures.push_back({hash, found->second.width, found->second.height, found->second.pixels,
+                                 found->second.whole});
   if (find_capture && building_ == &scene_) find_capture(shape.format, shape.texture_address, building_->textures.back());
   const auto index = static_cast<std::uint32_t>(building_->textures.size() - 1);
   scene_textures_.emplace(words, index);
@@ -491,10 +493,13 @@ const HardwareScene& PolygonRenderer::build_into(HardwareScene& scene, const Geo
           }
         }
       };
+      // The alpha test's largest reference leaves out even full alpha.
+      const bool whole = kind == Kind::Opaque && scene.alpha_threshold <= 1.0f &&
+                         ((info[2] & HardwareScene::kTextured) == 0 || scene.textures[info[0]].whole);
       const auto put = [&](Kind k) {
         if (scene.runs.empty() || scene.runs.back().kind != k || scene.runs.back().depth_equal != shape.depth_equal ||
-            scene.runs.back().number != number)
-          scene.runs.push_back({static_cast<u32>(scene.vertices.size()), 0, k, shape.depth_equal, number});
+            scene.runs.back().number != number || scene.runs.back().whole != whole)
+          scene.runs.push_back({static_cast<u32>(scene.vertices.size()), 0, k, shape.depth_equal, number, whole});
         fan();
         scene.runs.back().count += 3 * (polygon.size - 2);
       };

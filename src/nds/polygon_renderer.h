@@ -350,6 +350,7 @@ class PolygonRenderer {
     std::shared_ptr<const std::vector<std::uint32_t>> pixels;
     int width = 0, height = 0;
     std::uint64_t last_used = 0;
+    bool whole = false;  // HardwareScene::Texture::whole.
   };
   const HardwareScene& build_into(HardwareScene& scene, const GeometryEngine::Frame& frame, const VideoMemory& video,
                                   bool wide);

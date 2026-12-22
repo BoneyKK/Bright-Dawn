@@ -4,6 +4,11 @@
 // pixel is (nds::HardwareScene::kCornerShift): 1 at the corner of each part,
 // 0 on the side across from it, in proportion across the screen. And where
 // on the DS's screen, in its pixels.
+//
+// u_across.y: 1 where the depth buffer holds 1 / w, the nearest the largest
+// (app/hardware_3d.h): that goes in proportion across the screen, as the
+// graphics hardware takes depths, and w does not. So the hardware has each
+// pixel's depth before scene.frag runs, and leaves out those behind.
 #version 450
 
 layout(location = 0) in vec4 a_position;
@@ -22,6 +27,8 @@ layout(set = 1, binding = 0) uniform Scene { vec4 u_across; };
 
 void main() {
   gl_Position = vec4(a_position.x * u_across.x, a_position.yzw);
+  // w is in 4096ths, and at most 24 bits of them, as scene.frag has it.
+  if (u_across.y > 0.5) gl_Position.z = max(1.0 / 4096.0, a_position.w / 16777215.0);
   v_texel = a_texel;
   v_colour = a_colour;
   v_info = a_info;

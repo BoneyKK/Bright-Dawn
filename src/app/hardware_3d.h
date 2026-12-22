@@ -329,17 +329,27 @@ class Hardware3D {
   // for a fragment shader, or (`both`) for either.
   bool ensure_storage(SDL_GPUBuffer*& buffer, std::uint32_t& size, std::uint32_t bytes, bool graphics = false,
                       bool both = false);
-  // The scene pipelines (by kind, and depth equal) drawing with `samples`
-  // points a pixel into `out`. False if one could not be made.
-  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[16]);
+  // The scene pipelines drawing with `samples` points a pixel into `out`: by
+  // nds::HardwareScene::Kind, times two (nearer only, or as near too), then
+  // one for opaque runs nothing of which is left out (Run::whole; nearer
+  // only), and the same again from kScenePipelines / 2 on for scenes with
+  // depths by w. False if one could not be made.
+  static constexpr int kScenePipelines = 34, kWholePipeline = 16;
+  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines]);
+  // Whether depths by w are kept as 1 / w, the nearest the largest: they go
+  // in proportion across the screen, so the graphics hardware has them
+  // before the scene shader runs and need not run it for a pixel behind
+  // what is drawn. Only floating point holds them exactly enough.
+  bool keeps_inverse_w() const {
+    return depth_format_ == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT || depth_format_ == SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+  }
   // Copies `bytes` from `texture` (its whole, `width` by `height`) or from
   // `buffer` into `out`, waiting for the graphics hardware.
   bool download(SDL_GPUTexture* texture, int width, int height, SDL_GPUBuffer* buffer, std::uint32_t bytes, void* out);
 
   SDL_Renderer* renderer_ = nullptr;
   SDL_GPUDevice* device_ = nullptr;
-  // By nds::HardwareScene::Kind, times two: nearer only, or as near too.
-  SDL_GPUGraphicsPipeline* scene_pipelines_[16] = {};  // By kind, and depth equal.
+  SDL_GPUGraphicsPipeline* scene_pipelines_[kScenePipelines] = {};  // make_scene_pipelines
   // The depth buffer has a stencil buffer, for polygon numbers and shadows
   // (without it, shadow polygons are left out).
   bool stencil_ = false;
@@ -355,7 +365,9 @@ class Hardware3D {
   // Kept for the MSAA pipelines, made when asked for (set_anti_aliasing).
   SDL_GPUShader* scene_vertex_shader_ = nullptr;
   SDL_GPUShader* scene_fragment_shader_ = nullptr;
-  SDL_GPUGraphicsPipeline* msaa_pipelines_[16] = {};  // As scene_pipelines_, with msaa_samples_ points.
+  SDL_GPUShader* scene_depth_shader_ = nullptr;  // The same, working out the depth itself.
+  SDL_GPUShader* scene_whole_shader_ = nullptr;  // The same, leaving no pixel out.
+  SDL_GPUGraphicsPipeline* msaa_pipelines_[kScenePipelines] = {};  // As scene_pipelines_, with msaa_samples_ points.
   int msaa_samples_ = 1;
   SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the

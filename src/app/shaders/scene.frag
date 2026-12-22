@@ -20,6 +20,17 @@
 // from the DS's texels: each texel is the capture's pixels that its bank's
 // pixel stands for, the part of it the point is in. Its alpha is the
 // texel's, as are the texels the capture did not write.
+//
+// Compiled three times (tools/shaders/compile.py):
+// - With WHOLE, for opaque polygons nothing of which is left out
+//   (nds::HardwareScene::Run::whole): the graphics hardware tests and keeps
+//   the depth first, and does not run this for a pixel behind what is drawn.
+// - As it is, the depth is the graphics hardware's too, but whether a pixel
+//   is drawn is known only at the end: some devices then test it only there.
+// - With WRITES_DEPTH, it works out the depth itself, and is run for every
+//   pixel: for polygons drawn where they are as near, within the DS's
+//   margin, and where the depth buffer cannot hold depths by w
+//   (app/hardware_3d.h).
 #version 450
 
 layout(location = 0) in vec2 v_texel;
@@ -52,7 +63,8 @@ layout(set = 3, binding = 0) uniform Scene {
   // (nds::HardwareScene::depth_is_w).
   vec4 u_options;
   // x: how many pixels a DS pixel is wide; y: for a polygon drawn where it
-  // is as near, how much further it may be (the DS's margin, 0 to 1).
+  // is as near, how much further it may be (the DS's margin, 0 to 1); z: 1
+  // where the depth buffer holds 1 / w (scene.vert); w: 1 for MSAA.
   vec4 u_edge;
   // The textures read from u_capture, by v_info.z from bit 12 (four bits)
   // less 1: x, the pixel of its bank that texel (0, 0) is in; y, how many
@@ -199,6 +211,9 @@ float on_edge() {
 void main() {
   // Before anything is discarded, while the pixels around are there.
   const float edge = on_edge();
+#ifdef WRITES_DEPTH
+  const float slope = 0.5 * (u_options.w > 0.5 ? fwidth(v_w_depth) : fwidth(gl_FragCoord.z));
+#endif
   // Without perspective (nds::HardwareScene::kFlat), the texel coordinates
   // at the top left corner of this DS pixel, where the DS takes them: how
   // they change for a DS pixel across and down, back from here.
@@ -238,18 +253,27 @@ void main() {
   } else if (mode == 2u) {
     colour.rgb = highlight ? min(v_colour.rgb + toon, 1.0) : toon;
   }
+#ifdef WHOLE
+  colour.a = 1.0;
+#else
   if (colour.a < u_options.x) discard;
   int which = int(u_options.z + 0.5);
   bool full = colour.a >= 1.0 - 0.5 / 63.0;
   if ((which == 2 && full) || (which == 3 && !full)) discard;
   if (which == 1 || which == 3) colour.a = 1.0;
+#endif
   o_colour = vec4(colour.rgb * colour.a, colour.a);
   // Depth by z goes in proportion across the screen, as the graphics
   // hardware takes it; depth by w with perspective.
   float d = clamp(u_options.w > 0.5 ? v_w_depth : gl_FragCoord.z, 0.0, 1.0);
+#ifdef WRITES_DEPTH
   // Tested (as near or nearer) less the margin; the depth kept is the same
-  // within it.
-  gl_FragDepth = max(d - u_edge.y, 0.0);
+  // within it. With MSAA, what is below has a depth for each point of the
+  // pixel and this has one for all: less how far it goes to the farthest.
+  const float kept = max(d - u_edge.y - (u_edge.w > 0.5 ? slope : 0.0), 0.0);
+  const float kNearest = 1.0 / 16777216.0;
+  gl_FragDepth = u_edge.z > 0.5 ? kNearest / max(kept, kNearest) : kept;
+#endif
   uint depth = uint(d * 16777215.0 + 0.5);
   o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 0.0, 1.0);
   o_fog = vec4(vec3(uvec3(depth >> 16, (depth >> 8) & 255u, depth & 255u)) / 255.0, (flags & 128u) != 0u ? 1.0 : 0.0);

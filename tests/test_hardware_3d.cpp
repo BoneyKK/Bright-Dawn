@@ -540,6 +540,70 @@ TEST(hardware_msaa_smooths_slanting_edges_and_keeps_the_rest) {
     }
 }
 
+// The graphics hardware leaves out a pixel behind what is drawn before it
+// works out its colour (scene.frag's WHOLE). What is shown does not depend
+// on it: sheets that slant through one another are the same picture whichever
+// is drawn first, by z and by w, and the nearer one is on top.
+TEST(hardware_shows_the_nearest_polygon_whichever_is_drawn_first) {
+  constexpr int kScale = 4;
+  constexpr u32 kColours[3] = {63, 63 << 6, 63 << 12};
+  for (const bool by_w : {false, true}) {
+    // The depth at the left and at the right side of each sheet, in units.
+    constexpr int kSides[3][2] = {{10, 90}, {60, 30}, {45, 50}};
+    const auto draw = [&](std::array<int, 3> order) {
+      Frame f;
+      f.frame.depth_is_w = by_w;
+      f.control(0);
+      for (int k : order) {
+        const auto at = [&](int x, int y, int side) {
+          const int depth = kSides[k][side];
+          return Frame::vertex(x, y, kColours[k], by_w ? 0x123456 : depth * 0x20000, by_w ? depth * 0x1000 : kOne);
+        };
+        f.polygon({at(0, 0, 0), at(0, 192, 0), at(256, 192, 1), at(256, 0, 1)}, kOpaque | number(static_cast<u32>(k + 1)));
+      }
+      return f.graphics_hardware(kScale);
+    };
+    const std::vector<u32> first = draw({0, 1, 2});
+    CHECK(first == draw({2, 1, 0}));
+    CHECK(first == draw({1, 0, 2}));
+    const auto shown_at = [&](int x) { return first[static_cast<std::size_t>(96 * kScale * kWidth * kScale + x * kScale)] & 0xFFFFFF; };
+    CHECK(shown_at(4) == 0x0000FF);    // Left: the first is the nearest.
+    CHECK(shown_at(250) == 0x00FF00);  // Right: the second.
+  }
+}
+
+// A polygon drawn where it is as near (a glow on the ground) covers what it
+// lies on, however steep that is, by z and by w. With MSAA the ground has a
+// depth for each point of a pixel, and the glow one for all of them.
+TEST(hardware_draws_a_polygon_as_near_whole_on_steep_ground) {
+  constexpr int kScale = 4, kRow = kWidth * kScale;
+  Hardware3D& h = hardware();
+  int samples = 1;
+  for (const int asked : {1, 4})
+    for (const bool by_w : {false, true}) {
+      h.set_anti_aliasing(asked);
+      samples = h.msaa_samples();
+      Frame f;
+      f.frame.depth_is_w = by_w;
+      f.control(0);
+      for (const bool glow : {false, true}) {
+        const auto at = [&](int x, int y, int depth) {
+          return Frame::vertex(x, y, glow ? 63 : 63 << 12, by_w ? 0x123456 : depth * 0x10000, by_w ? depth * 0x1000 : kOne);
+        };
+        f.polygon({at(20, 20, 10), at(20, 170, 100), at(60, 170, 120), at(60, 20, 30)},
+                  kOpaque | number(1) | (glow ? 1u << 14 : 0u));
+      }
+      const std::vector<u32> pixels = f.graphics_hardware(kScale);
+      int missing = 0;
+      for (int y = 22 * kScale; y < 168 * kScale; ++y)
+        for (int x = 22 * kScale; x < 58 * kScale; ++x)
+          missing += (pixels[static_cast<std::size_t>(y * kRow + x)] & 0xFFFFFF) != 0x0000FF ? 1 : 0;
+      if (missing != 0) std::printf("    MSAA %dx, by %c: %d pixels of the ground show\n", samples, by_w ? 'w' : 'z', missing);
+      CHECK(missing == 0);
+    }
+  h.set_anti_aliasing(1);
+}
+
 // Above 1x, outlines are as thick on every side: one DS pixel (4 pixels at
 // 4x) across a straight edge and across a slanting one, measured square to
 // the edge, soft on the inner side; none along an edge two polygons of one

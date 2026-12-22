@@ -123,6 +123,10 @@ struct HardwareScene {
     // polygon drawn on it, and whether that one is translucent: a
     // translucent run is not drawn over translucent pixels of its number.
     std::uint8_t number = 0;
+    // Opaque, and nothing of its polygons is left out: no texel of their
+    // textures is see-through. The graphics hardware can then settle each
+    // pixel's depth before its colour is worked out.
+    bool whole = false;
   };
 
   // A texture as red, green, blue and alpha bytes, row after row. The key
@@ -131,6 +135,7 @@ struct HardwareScene {
     std::uint64_t key = 0;
     int width = 0, height = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> pixels;
+    bool whole = false;  // Every texel is of full alpha.
     // Where its texels are a display capture the graphics hardware keeps
     // (marked by nds::Display, as the game reads a capture back as a
     // texture): the capture's number, 0 for none; the pixel of its bank
