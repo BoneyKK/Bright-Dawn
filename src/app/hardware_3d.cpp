@@ -166,7 +166,10 @@ Hardware3D::~Hardware3D() {
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
   for (SDL_GPUGraphicsPipeline* p : msaa_pipelines_)
     if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
-  for (SDL_GPUShader* sh : {scene_vertex_shader_, scene_fragment_shader_, scene_depth_shader_, scene_whole_shader_})
+  for (SDL_GPUGraphicsPipeline* p : marks_pipelines_)
+    if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+  for (SDL_GPUShader* sh : {scene_vertex_shader_, scene_fragment_shader_, scene_depth_shader_, scene_whole_shader_,
+                            marks_fragment_shader_, marks_depth_shader_, marks_whole_shader_})
     if (sh != nullptr) SDL_ReleaseGPUShader(device_, sh);
   if (compose_pipeline_ != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, compose_pipeline_);
   for (SDL_GPUGraphicsPipeline* p :
@@ -185,7 +188,8 @@ Hardware3D::~Hardware3D() {
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
 }
 
-bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines]) {
+bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines],
+                                      bool colour) {
   bool made = true;
   SDL_GPUVertexBufferDescription buffer{};
   buffer.slot = 0;
@@ -253,9 +257,9 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     info.vertex_shader = scene_vertex_shader_;
     // The graphics hardware's own depth, tested before the shader runs, but
     // where the shader has to work it out.
-    info.fragment_shader = as_near || (by_w && !inverse) ? scene_depth_shader_
-                           : whole                       ? scene_whole_shader_
-                                                         : scene_fragment_shader_;
+    info.fragment_shader = as_near || (by_w && !inverse) ? (colour ? scene_depth_shader_ : marks_depth_shader_)
+                           : whole                       ? (colour ? scene_whole_shader_ : marks_whole_shader_)
+                                                         : (colour ? scene_fragment_shader_ : marks_fragment_shader_);
     info.vertex_input_state.vertex_buffer_descriptions = &buffer;
     info.vertex_input_state.num_vertex_buffers = 1;
     info.vertex_input_state.vertex_attributes = attributes.data();
@@ -310,8 +314,9 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
       info.depth_stencil_state.write_mask = write;
       info.depth_stencil_state.enable_stencil_test = true;
     }
-    info.target_info.color_target_descriptions = targets.data();
-    info.target_info.num_color_targets = static_cast<Uint32>(targets.size());
+    const std::size_t first_target = colour ? 0 : 1;
+    info.target_info.color_target_descriptions = targets.data() + first_target;
+    info.target_info.num_color_targets = static_cast<Uint32>(targets.size() - first_target);
     info.target_info.depth_stencil_format = depth_format_;
     info.target_info.has_depth_stencil_target = true;
     info.multisample_state.sample_count = samples;
@@ -362,7 +367,14 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
                                                 SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
   SDL_GPUShader* blur_fragment = make_shader(device, shaders::kBlurFrag, sizeof shaders::kBlurFrag,
                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-  const bool shaders_made = scene_vertex && scene_fragment && scene_depth && scene_whole && compose_vertex &&
+  SDL_GPUShader* marks_fragment = make_shader(device, shaders::kSceneMarksFrag, sizeof shaders::kSceneMarksFrag,
+                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+  SDL_GPUShader* marks_depth = make_shader(device, shaders::kSceneMarksDepthFrag, sizeof shaders::kSceneMarksDepthFrag,
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+  SDL_GPUShader* marks_whole = make_shader(device, shaders::kSceneMarksWholeFrag, sizeof shaders::kSceneMarksWholeFrag,
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+  const bool shaders_made = scene_vertex && scene_fragment && scene_depth && scene_whole && marks_fragment && marks_depth &&
+                            marks_whole && compose_vertex &&
                             compose_fragment && engine2d_fragment &&
                             edges_fragment && nearby_fragment && outline_fragment && resolve_fragment && blur_fragment;
 
@@ -383,6 +395,9 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     scene_fragment_shader_ = scene_fragment;
     scene_depth_shader_ = scene_depth;
     scene_whole_shader_ = scene_whole;
+    marks_fragment_shader_ = marks_fragment;
+    marks_depth_shader_ = marks_depth;
+    marks_whole_shader_ = marks_whole;
     make_scene_pipelines(SDL_GPU_SAMPLECOUNT_1, scene_pipelines_);
     SDL_GPUColorTargetDescription target{};
     target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -520,17 +535,19 @@ void Hardware3D::set_anti_aliasing(int samples) {
   }
   if (chosen == msaa_samples_) return;
   wait_in_flight(0);
-  for (SDL_GPUGraphicsPipeline*& p : msaa_pipelines_) {
-    if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
-    p = nullptr;
-  }
-  if (chosen > 1 && !make_scene_pipelines(sample_count(chosen), msaa_pipelines_)) {
+  const auto release = [&] {
+    for (auto* pipelines : {&msaa_pipelines_, &marks_pipelines_})
+      for (SDL_GPUGraphicsPipeline*& p : *pipelines) {
+        if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+        p = nullptr;
+      }
+  };
+  release();
+  if (chosen > 1 && !(make_scene_pipelines(sample_count(chosen), msaa_pipelines_) &&
+                      make_scene_pipelines(SDL_GPU_SAMPLECOUNT_1, marks_pipelines_, false))) {
     log::writef(log::Level::Warning, "3d", "cannot make the pipelines for MSAA %dx, so it is off: %s", chosen,
                 SDL_GetError());
-    for (SDL_GPUGraphicsPipeline*& p : msaa_pipelines_) {
-      if (p != nullptr) SDL_ReleaseGPUGraphicsPipeline(device_, p);
-      p = nullptr;
-    }
+    release();
     chosen = 1;
   }
   if (chosen != samples)
@@ -1170,6 +1187,17 @@ bool Hardware3D::read_2d(std::vector<std::uint32_t>& pixels) {
   return download(screen_, kScreenWidth, kScreenHeight, nullptr, kScreenBytes, pixels.data());
 }
 
+bool Hardware3D::read_marks(std::vector<std::uint32_t>& depths, std::vector<std::uint32_t>& numbers) {
+  if (scene_drawn_ == 0) return false;
+  const int height = kScreenHeight * scale_;
+  const std::size_t pixels = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height);
+  depths.resize(pixels);
+  numbers.resize(pixels);
+  const auto bytes = static_cast<std::uint32_t>(pixels * 4);
+  return download(fog_marks_, width_, height, nullptr, bytes, depths.data()) &&
+         download(numbers_, width_, height, nullptr, bytes, numbers.data());
+}
+
 bool Hardware3D::read_sides(std::vector<std::uint32_t>& pixels) {
   if (sides_ == nullptr) return false;
   constexpr int kAcross = 2 * nds::DisplayEngine::kSideColumns;
@@ -1732,23 +1760,26 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       }
     }
     };
-    SDL_GPURenderPass* pass =
-        begin_pass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth, picture_pixels);
-    draw_runs(pass, scene_pipelines_, false);
+    // MSAA (above 1x, or wide: else the DS's own smoothing): the colour is
+    // drawn in a pass of its own, with msaa_samples_ points a pixel,
+    // resolved into scene_target_; the first pass then draws the rest alone:
+    // the depths and numbers stay as one point a pixel draws them.
+    const bool msaa = msaa_samples_ > 1 && msaa_colour_ != nullptr && (scale_ > 1 || wide_);
+    const std::size_t first_target = msaa ? 1 : 0;
+    SDL_GPURenderPass* pass = begin_pass(commands, colours.data() + first_target,
+                                         static_cast<Uint32>(colours.size() - first_target), &depth, picture_pixels);
+    draw_runs(pass, msaa ? marks_pipelines_ : scene_pipelines_, false);
     SDL_EndGPURenderPass(pass);
-    // MSAA (above 1x, or wide: else the DS's own smoothing): the colour
-    // again, with msaa_samples_ points a pixel, resolved into scene_target_;
-    // the depths and numbers above stay as one point a pixel draws them.
     // The numbers' alpha (1 where an opaque polygon is drawn, 0 cleared) is
     // resolved into coverage_: how much of each pixel they cover.
     covered_now_ = false;
-    if (msaa_samples_ > 1 && msaa_colour_ != nullptr && (scale_ > 1 || wide_)) {
+    if (msaa) {
       std::array<SDL_GPUColorTargetInfo, 3> many = colours;
       many[0].texture = msaa_colour_;
       many[0].store_op = SDL_GPU_STOREOP_RESOLVE;
       many[0].resolve_texture = scene_target_;
       many[0].cycle = false;
-      many[0].cycle_resolve_texture = false;
+      many[0].cycle_resolve_texture = true;
       many[1].texture = msaa_fog_;
       many[2].texture = msaa_numbers_;
       for (std::size_t k = 1; k < many.size(); ++k) {

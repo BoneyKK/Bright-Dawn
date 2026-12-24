@@ -3013,3 +3013,56 @@ TEST(hardware_s_small_pictures_look_the_same_in_the_window) {
   std::printf("    %d windows compared\n", compared);
   CHECK(compared > 80);
 }
+
+// With MSAA, the pass before its own draws all but the colour, by shaders
+// that do not work it out (scene.frag, NO_COLOUR): the depths, fog marks,
+// numbers and edges are the very ones the pass with the colour draws, which
+// shows too which pixels each polygon was drawn on (alpha test, stencil).
+TEST(hardware_msaa_s_first_pass_draws_all_but_the_colour_as_without_msaa) {
+  Hardware3D& h = hardware();
+  h.set_anti_aliasing(4);
+  const int samples = h.msaa_samples();
+  h.set_anti_aliasing(1);
+  if (samples == 1) SKIP("the graphics device has no MSAA");
+  std::mt19937 random(20261224);
+  const PolygonRenderer::TextureFilter filters[] = {PolygonRenderer::TextureFilter::Nearest, PolygonRenderer::TextureFilter::Bilinear,
+                                                    PolygonRenderer::TextureFilter::ThreePoint};
+  constexpr int kScenes = 36;
+  int same = 0, in_part = 0;
+  for (int round = 0; round < kScenes; ++round) {
+    const bool wide = round % 4 == 3;
+    const int scale = 1 + (round % 3) + (wide ? 0 : 1);
+    h.set_wide(wide ? bd::nds::kWide16x9 : bd::nds::kNotWide);
+    Frame f;
+    f.r.set_texture_filter(filters[round / 4 % 3]);
+    random_scene(f, random, 0);
+    ScreenInputs s;
+    s.scale = scale;
+    s.pixels.assign(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+    std::vector<u32> depths[2], numbers[2];
+    std::uint64_t drawn[2]{};
+    const bd::nds::HardwareScene scene = f.fresh_scene(wide);
+    for (const int k : {0, 1}) {
+      h.set_anti_aliasing(k == 0 ? 1 : 4);
+      bd::nds::HardwareScene again = scene;
+      again.serial = f.fresh_scene(wide).serial;
+      s.scene = &again;
+      const std::uint64_t before = pixels_drawn();
+      CHECK(s.draw());
+      drawn[k] = pixels_drawn() - before;
+      REQUIRE(h.read_marks(depths[k], numbers[k]));
+    }
+    // One target less in the first pass, and MSAA's three of many points.
+    const std::uint64_t pixels = depths[0].size();
+    CHECK(drawn[1] - drawn[0] == pixels * static_cast<unsigned>(3 * samples - 1));
+    same += depths[0] == depths[1] && numbers[0] == numbers[1] ? 1 : 0;
+    // Not the clear plane's alone.
+    const auto covered = std::count_if(numbers[0].begin(), numbers[0].end(), [](u32 n) { return n >> 24 != 0; });
+    in_part += covered > 0 && static_cast<std::uint64_t>(covered) < pixels ? 1 : 0;
+  }
+  h.set_anti_aliasing(1);
+  h.set_wide(bd::nds::kNotWide);
+  std::printf("    %d of %d scenes the same\n", same, kScenes);
+  CHECK(same == kScenes);
+  CHECK(in_part > kScenes / 2);
+}

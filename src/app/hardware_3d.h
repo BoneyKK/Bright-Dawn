@@ -234,6 +234,10 @@ class Hardware3D {
   // uploaded, as red, green, blue and the mark (bits 24 to 31 of nds::
   // DisplayEngine's colours) bytes, red lowest, 256 by 192.
   bool read_2d(std::vector<std::uint32_t>& pixels);
+  // For tests and checks: what the last scene drawn holds for each pixel
+  // but its colour, as large as its pictures: its depth and whether it takes
+  // fog, and its opaque polygon's number and edge (shaders/scene.frag).
+  bool read_marks(std::vector<std::uint32_t>& depths, std::vector<std::uint32_t>& numbers);
   // For tests and checks, widescreen: the main engine's sides as the last
   // picture with its lines drew them (engine2d.frag), as read_2d() has the
   // screen: of each line nds::DisplayEngine::kSideColumns left of the
@@ -417,9 +421,10 @@ class Hardware3D {
   // nds::HardwareScene::Kind, times two (nearer only, or as near too), then
   // one for opaque runs nothing of which is left out (Run::whole; nearer
   // only), and the same again from kScenePipelines / 2 on for scenes with
-  // depths by w. False if one could not be made.
+  // depths by w. Without `colour`, they draw into the fog marks and the
+  // numbers alone. False if one could not be made.
   static constexpr int kScenePipelines = 34, kWholePipeline = 16;
-  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines]);
+  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines], bool colour = true);
   // Whether depths by w are kept as 1 / w, the nearest the largest: they go
   // in proportion across the screen, so the graphics hardware has them
   // before the scene shader runs and need not run it for a pixel behind
@@ -447,11 +452,18 @@ class Hardware3D {
   SDL_GPUGraphicsPipeline* resolve_pipeline_ = nullptr;   // shaders/resolve.frag
   SDL_GPUGraphicsPipeline* blur_pipeline_ = nullptr;      // shaders/blur.frag
   // Kept for the MSAA pipelines, made when asked for (set_anti_aliasing).
+  // The last three do not work out the colour.
   SDL_GPUShader* scene_vertex_shader_ = nullptr;
   SDL_GPUShader* scene_fragment_shader_ = nullptr;
   SDL_GPUShader* scene_depth_shader_ = nullptr;  // The same, working out the depth itself.
   SDL_GPUShader* scene_whole_shader_ = nullptr;  // The same, leaving no pixel out.
+  SDL_GPUShader* marks_fragment_shader_ = nullptr;
+  SDL_GPUShader* marks_depth_shader_ = nullptr;
+  SDL_GPUShader* marks_whole_shader_ = nullptr;
   SDL_GPUGraphicsPipeline* msaa_pipelines_[kScenePipelines] = {};  // As scene_pipelines_, with msaa_samples_ points.
+  // For the pass before those: as scene_pipelines_, without the colour,
+  // which theirs is taken for.
+  SDL_GPUGraphicsPipeline* marks_pipelines_[kScenePipelines] = {};
   int msaa_samples_ = 1;
   SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the

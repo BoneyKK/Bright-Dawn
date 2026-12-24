@@ -15,16 +15,22 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SHADERS = ROOT / "src" / "app" / "shaders"
 HEADER = ROOT / "src" / "app" / "hardware_shaders.h"
-NAMES = ["scene.vert", "scene.frag", "scene_depth.frag", "scene_whole.frag", "compose.vert", "compose.frag", "raster.comp", "finish.comp", "engine2d.frag", "edges.frag", "nearby.frag", "outline.frag", "resolve.frag", "blur.frag"]
-# Those made from another one's source, with a name defined.
-VARIANTS = {"scene_depth.frag": ("scene.frag", "WRITES_DEPTH"), "scene_whole.frag": ("scene.frag", "WHOLE")}
+NAMES = ["scene.vert", "scene.frag", "scene_depth.frag", "scene_whole.frag", "scene_marks.frag", "scene_marks_depth.frag", "scene_marks_whole.frag", "compose.vert", "compose.frag", "raster.comp", "finish.comp", "engine2d.frag", "edges.frag", "nearby.frag", "outline.frag", "resolve.frag", "blur.frag"]
+# Those made from another one's source, with names defined.
+VARIANTS = {
+    "scene_depth.frag": ("scene.frag", ["WRITES_DEPTH"]),
+    "scene_whole.frag": ("scene.frag", ["WHOLE"]),
+    "scene_marks.frag": ("scene.frag", ["NO_COLOUR"]),
+    "scene_marks_depth.frag": ("scene.frag", ["NO_COLOUR", "WRITES_DEPTH"]),
+    "scene_marks_whole.frag": ("scene.frag", ["NO_COLOUR", "WHOLE"]),
+}
 
 
 def compiled(name: str) -> bytes:
     with tempfile.TemporaryDirectory() as scratch:
         out = pathlib.Path(scratch) / "shader.spv"
-        source, define = VARIANTS.get(name, (name, None))
-        defines = [f"-D{define}"] if define else []
+        source, names = VARIANTS.get(name, (name, []))
+        defines = [f"-D{n}" for n in names]
         subprocess.run(["glslangValidator", "-V", "--quiet", *defines, str(SHADERS / source), "-o", str(out)], check=True)
         return out.read_bytes()
 

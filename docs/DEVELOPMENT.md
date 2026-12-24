@@ -413,11 +413,12 @@ the DS blends a polygon's edge pixels by how much of them it covers) is
 left out. *Anti-aliasing* (Settings, Graphics; `--anti-aliasing`: `off`,
 the default, `msaa2`, `msaa4` or `msaa8`) smooths those edges in its place
 with MSAA, above 1x and in widescreen (at 1x without widescreen the DS's own
-smoothing is drawn, as the game asks): the scene's colours are drawn a
-second time into targets with 2, 4 or 8 points a pixel (`msaa_colour_` and
-the rest in `hardware_3d.h`), and resolved (averaged) into the scene's
-colour target. The depths and polygon numbers stay as one point a pixel
-draws them, so fog and outlines are as without it. The numbers' alpha (1
+smoothing is drawn, as the game asks): the scene is drawn a second time,
+into targets with 2, 4 or 8 points a pixel (`msaa_colour_` and the rest in
+`hardware_3d.h`), whose colours are resolved (averaged) into the scene's
+colour target. The depths and polygon numbers stay as the first pass draws
+them, one point a pixel, so fog and outlines are as without it; that pass
+leaves out the colour (`scene.frag` with `NO_COLOUR`). The numbers' alpha (1
 where an opaque polygon is drawn) is resolved too, into `coverage_`: how
 much of each pixel opaque polygons cover. Compose puts such a pixel over
 the 2D below it by that much (`covers()` in `compose.frag`), where the DS's
@@ -1308,6 +1309,17 @@ of a pixel with MSAA) and `screens_reused`.
   blit, asked to clear and to cycle its target, clears one texture and
   draws into another. `tests/test_hardware_3d.cpp` compares these with the
   pictures composed at the full size, and what a window shows of them.
+
+- **With MSAA, the first pass of a scene leaves out the colour.** MSAA's
+  own pass draws all of the scene again and its colours replace the
+  first's. The first pass now has two targets, not three (the depths with
+  the fog marks, and the numbers): one write less for each pixel, and
+  786,432 pixels of a target less at 4x. Its shaders (`scene.frag` with
+  `NO_COLOUR`) work out only the alpha, by the same sums, as it says which
+  pixels are drawn: no toon table or kept capture is read, and no texture
+  at all for a decal or for a run nothing of which is left out (`whole`).
+  The depths, marks and numbers are the same, bit for bit
+  (`tests/test_hardware_3d.cpp`, 36 random scenes).
 
 ### The thread model
 
