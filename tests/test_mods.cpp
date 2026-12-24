@@ -1,0 +1,404 @@
+// Mods: the game's files read through the console's cartridge slot, as the
+// game reads them, with files of mods in their place. Every ROM is made here.
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "mods/mod.h"
+#include "mods/replacements.h"
+#include "nds/arm9_bus.h"
+#include "nds/arm9_io.h"
+#include "nds/cartridge.h"
+#include "nds/dma.h"
+#include "nds/interrupts.h"
+#include "rom/rom.h"
+#include "rom_builder.h"
+#include "temp_dir.h"
+#include "test.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using bd::mods::Mod;
+using bd::mods::ModList;
+using bd::mods::Replacements;
+using bd::rom::Rom;
+using bd_test::Bytes;
+using bd_test::sample_data;
+
+constexpr std::uint32_t kBlock = 0x200;
+
+// The slot wired as in the console, and a game's way of reading a file: the
+// table's entry for its number, then whole blocks of 512 bytes.
+struct Game {
+  bd::nds::Arm9Io io;
+  bd::nds::Arm9Bus bus{io};
+  bd::nds::Interrupts irq;
+  bd::nds::Dma dma{bus, irq};
+  bd::nds::Cartridge card{irq};
+  const Rom& rom;
+
+  Game(const Rom& r, std::vector<bd::rom::ImagePatch> patches) : rom(r) {
+    irq.attach(io);
+    dma.attach(io);
+    card.attach(io);
+    card.on_word_ready = [this] { return dma.trigger(bd::nds::Dma::kStartCartridge); };
+    card.insert(rom.bytes(), std::move(patches));
+  }
+  void start(std::uint32_t address, unsigned size) {
+    bus.write32(0x040001A8, 0xB7u | (address >> 24) << 8 | ((address >> 16) & 0xFFu) << 16 | ((address >> 8) & 0xFFu) << 24);
+    bus.write32(0x040001AC, address & 0xFFu);
+    bus.write32(0x040001A4, 0x80000000u | (size << 24));
+  }
+  std::uint32_t word(std::uint32_t address) {
+    start(address, 7);
+    return bus.read32(0x04100010);
+  }
+  // The processor takes each word.
+  Bytes read(std::uint32_t address, std::uint32_t size) {
+    Bytes out;
+    const std::uint32_t first = address & ~(kBlock - 1);
+    for (std::uint32_t block = first; block < address + size; block += kBlock) {
+      start(block, 1);
+      for (std::uint32_t i = 0; i < kBlock / 4; ++i) {
+        const std::uint32_t w = bus.read32(0x04100010);
+        for (int b = 0; b < 4; ++b) out.push_back(static_cast<std::uint8_t>(w >> (8 * b)));
+      }
+    }
+    return Bytes(out.begin() + (address - first), out.begin() + (address - first) + size);
+  }
+  // DMA channel 3 takes each word into main memory.
+  Bytes read_by_dma(std::uint32_t address, std::uint32_t size) {
+    const std::uint32_t first = address & ~(kBlock - 1);
+    std::uint32_t to = 0x02100000;
+    for (std::uint32_t block = first; block < address + size; block += kBlock, to += kBlock) {
+      bus.write32(0x040000DC, 0);
+      bus.write32(0x040000D4, 0x04100010);
+      bus.write32(0x040000D8, to);
+      bus.write32(0x040000DC, 0x80000000u | (1u << 26) | (2u << 23) | (1u << 25) | (5u << 27) | 1);
+      start(block, 1);
+    }
+    bus.write32(0x040000DC, 0);  // Else it goes on taking the words.
+    Bytes out;
+    for (std::uint32_t i = 0; i < size; ++i) out.push_back(bus.read8(0x02100000 + (address - first) + i));
+    return out;
+  }
+  bd::rom::FileRange entry(std::uint16_t id) {
+    const std::uint32_t at = rom.header().fat.offset + id * 8u;
+    const std::uint32_t begin = word(at), end = word(at + 4);
+    return {begin, end - begin};
+  }
+  Bytes file(const std::string& path, bool by_dma = false) {
+    const auto range = entry(rom.fs().find(path)->file_id);
+    return by_dma ? read_by_dma(range.offset, range.size) : read(range.offset, range.size);
+  }
+};
+
+// Generated, with everything the game reads where it can be read.
+Bytes game_image() {
+  bd_test::RomSpec spec = bd_test::default_spec();
+  spec.tables_from = 0x9000;
+  return bd_test::build_rom(spec).image;
+}
+
+struct Fixture {
+  bd_test::TempDir dir;
+  Rom rom;
+  explicit Fixture(Bytes image = game_image())
+      : rom(Rom::from_bytes(std::move(image)).value()) {}
+
+  void put(const std::string& path, const Bytes& data) const {
+    const fs::path file = dir.path() / path;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file, std::ios::binary)
+        .write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+  }
+  void put(const std::string& path, const std::string& text) const { put(path, Bytes(text.begin(), text.end())); }
+  ModList find() const { return bd::mods::find_mods(dir.path()); }
+  Bytes original(const std::string& path) const {
+    const bd::ByteSpan b = rom.file(rom.fs().find(path)->file_id).value();
+    return Bytes(b.begin(), b.end());
+  }
+};
+
+bool any_has(const std::vector<std::string>& lines, const std::string& text) {
+  return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+}
+
+}  // namespace
+
+TEST(mods_replace_files_of_any_size) {
+  Fixture f;
+  const Bytes smaller = sample_data(10, 101), larger = sample_data(150000, 102), equal = sample_data(64, 103);
+  REQUIRE(f.original("data/model/town.bin").size() == 700 && f.original("script/ev/0001.bin").size() == 64);
+  f.put("one/files/data/model/town.bin", smaller);
+  f.put("one/files/readme.txt", larger);
+  f.put("one/files/script/ev/0001.bin", equal);
+  const ModList list = f.find();
+  REQUIRE(list.mods.size() == 1 && list.problems.empty() && list.mods[0].problems.empty());
+  const Replacements files(f.rom, list.mods);
+  CHECK(files.problems().empty());
+  REQUIRE(files.replaced().size() == 3);
+
+  Game game(f.rom, files.patches());
+  for (bool by_dma : {false, true}) {
+    CHECK(game.file("data/model/town.bin", by_dma) == smaller);
+    CHECK(game.file("readme.txt", by_dma) == larger);
+    CHECK(game.file("script/ev/0001.bin", by_dma) == equal);
+  }
+  // Every other file is the game's own, and so are the table's other entries.
+  for (const auto& named : f.rom.fs().named_files()) {
+    if (files.file(named.file_id)) continue;
+    CHECK(game.file(named.path) == f.original(named.path));
+  }
+  for (const auto& overlay : f.rom.arm9_overlays()) {
+    const auto range = game.entry(overlay.file_id);
+    CHECK(range.offset == f.rom.fs().ranges()[overlay.file_id].offset);
+    CHECK(range.size == f.rom.fs().ranges()[overlay.file_id].size);
+  }
+  CHECK(game.card.statistics().highest_address >= f.rom.bytes().size());
+}
+
+TEST(mods_reads_across_file_borders) {
+  Fixture f;
+  const Bytes a = sample_data(0x203, 7), b = sample_data(0x1FE, 8);
+  f.put("one/files/data/model/town.bin", a);
+  f.put("one/files/readme.txt", b);
+  const Replacements files(f.rom, f.find().mods);
+  REQUIRE(files.replaced().size() == 2);
+  const auto& first = files.replaced()[0].address < files.replaced()[1].address ? files.replaced()[0] : files.replaced()[1];
+  const auto& second = &first == &files.replaced()[0] ? files.replaced()[1] : files.replaced()[0];
+  // Each on a block of its own; between them nothing, which reads as FF.
+  CHECK(first.address % kBlock == 0 && second.address % kBlock == 0);
+  Bytes expected(second.address - first.address, 0xFF);
+  const bd::ByteSpan x = *files.file(first.file_id), y = *files.file(second.file_id);
+  std::copy(x.begin(), x.end(), expected.begin());
+  expected.insert(expected.end(), y.begin(), y.end());
+  Game game(f.rom, files.patches());
+  CHECK(game.read(first.address, static_cast<std::uint32_t>(expected.size())) == expected);
+  CHECK(game.read_by_dma(first.address, static_cast<std::uint32_t>(expected.size())) == expected);
+  // The table's patch ends where the game's own bytes go on.
+  const auto fat = f.rom.header().fat;
+  const Bytes around = game.read(fat.offset - 8, fat.size + 24);
+  const bd::ByteSpan own = f.rom.bytes().subspan(fat.offset - 8, fat.size + 24);
+  CHECK(std::equal(around.begin(), around.begin() + 8, own.begin()));
+  CHECK(std::equal(around.end() - 16, around.end(), own.end() - 16));
+}
+
+TEST(cartridge_patches_word_by_word) {
+  bd::nds::Interrupts irq;
+  Fixture f;
+  // Two patches that meet inside a word, one past the image's end, an empty
+  // one; read at addresses that are not whole words.
+  const Bytes a = {1, 2, 3}, b = {4, 5}, c = {6}, nothing;
+  const std::uint32_t end = static_cast<std::uint32_t>(f.rom.bytes().size());
+  Game game(f.rom, {{end + 2, c}, {0x8103, b}, {0x8100, a}, {0x8200, nothing}});
+  const auto own = [&](std::uint32_t at) { return static_cast<std::uint32_t>(f.rom.bytes()[at]); };
+  CHECK(game.word(0x8100) == 0x04030201u);
+  CHECK(game.word(0x8104) == (5u | own(0x8105) << 8 | own(0x8106) << 16 | own(0x8107) << 24));
+  CHECK(game.word(0x80FE) == (own(0x80FE) | own(0x80FF) << 8 | 1u << 16 | 2u << 24));
+  CHECK(game.word(0x8200) == bd::le32(f.rom.bytes(), 0x8200));
+  CHECK(game.word(end) == 0xFF06FFFFu);
+  CHECK(game.card.statistics().reads_beyond_the_end == 0);
+  CHECK(game.word(end + 4) == bd::nds::Cartridge::kNoData);
+  CHECK(game.card.statistics().reads_beyond_the_end == 1);
+}
+
+TEST(mods_none_leaves_every_read_as_it_was) {
+  Fixture f;
+  // No folder, an empty one, and a mod none of whose files are the game's.
+  CHECK(bd::mods::find_mods(f.dir.path() / "missing").mods.empty());
+  CHECK(Replacements(f.rom, f.find().mods).patches().empty());
+  f.put("one/files/no/such/file.bin", sample_data(8, 1));
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.patches().empty() && files.replaced().empty());
+  Game with(f.rom, files.patches()), without(f.rom, {});
+  const std::uint32_t size = static_cast<std::uint32_t>(f.rom.bytes().size());
+  const Bytes all = with.read(0x8000, size - 0x8000 + 0x400);
+  CHECK(all == without.read(0x8000, size - 0x8000 + 0x400));
+  CHECK(std::equal(f.rom.bytes().begin() + 0x8000, f.rom.bytes().end(), all.begin()));
+  CHECK(with.card.statistics().reads_beyond_the_end == without.card.statistics().reads_beyond_the_end);
+  CHECK(with.card.statistics().data_bytes == without.card.statistics().data_bytes);
+}
+
+TEST(mods_the_later_folder_wins) {
+  Fixture f;
+  const Bytes from_a = sample_data(100, 1), from_b = sample_data(200, 2), alone = sample_data(30, 3);
+  f.put("B-second/files/readme.txt", from_b);
+  f.put("a-first/files/readme.txt", from_a);
+  f.put("a-first/files/data/model/town.bin", alone);
+  ModList list = f.find();
+  REQUIRE(list.mods.size() == 2);
+  CHECK(list.mods[0].folder == "a-first" && list.mods[1].folder == "B-second");  // Capitals do not count.
+  const Replacements files(f.rom, list.mods);
+  Game game(f.rom, files.patches());
+  CHECK(game.file("readme.txt") == from_b);
+  CHECK(game.file("data/model/town.bin") == alone);
+  for (const auto& r : files.replaced()) {
+    if (r.path == "readme.txt") CHECK(r.mod == 1 && r.not_used == std::vector<std::size_t>{0});
+    else CHECK(r.mod == 0 && r.not_used.empty());
+  }
+  // The later mod's file is gone since: the earlier one's is used.
+  fs::remove(f.dir.path() / "B-second/files/readme.txt");
+  const Replacements fallen(f.rom, list.mods);
+  CHECK(any_has(fallen.problems(), "B-second: readme.txt is not used: it cannot be read"));
+  Game after(f.rom, fallen.patches());
+  CHECK(after.file("readme.txt") == from_a);
+}
+
+TEST(mods_refused_files) {
+  Bytes image = game_image();
+  // The overlay table points overlay 4 at a file with a name (the last).
+  Fixture plain;
+  const std::uint16_t named = plain.rom.fs().find("script/ev/0001.bin")->file_id;
+  bd_test::put_le32(image, plain.rom.header().arm9_overlays.offset + 4 * 32 + 24, named);
+  Fixture f(image);
+  f.put("m/files/script/ev/0001.bin", sample_data(64, 1));  // An overlay.
+  f.put("m/files/overlay9_0001.bin", sample_data(64, 1));
+  f.put("m/files/arm9.bin", sample_data(64, 1));
+  f.put("m/files/README.TXT", sample_data(64, 1));
+  f.put("m/files/data/other.bin", sample_data(64, 1));
+  f.put("m/files/data/model/town.bin", Bytes{});
+  const ModList list = f.find();
+  const Replacements files(f.rom, list.mods);
+  CHECK(files.replaced().empty() && files.patches().empty());
+  CHECK(files.problems().size() == 6);
+  CHECK(any_has(files.problems(), "script/ev/0001.bin is not used: it is part of the game's program"));
+  CHECK(any_has(files.problems(), "overlay9_0001.bin is not used: it is part of the game's program"));
+  CHECK(any_has(files.problems(), "arm9.bin is not used: it is part of the game's program"));
+  CHECK(any_has(files.problems(), "README.TXT is not used: the game's file is readme.txt"));
+  CHECK(any_has(files.problems(), "data/other.bin is not used: the game has no such file"));
+  CHECK(any_has(files.problems(), "town.bin is not used: it is empty"));
+}
+
+TEST(mods_huge_files_and_paths_out_of_the_folder) {
+  Fixture f;
+  // A file only as long as is too much: nothing is written for its length.
+  f.put("m/files/readme.txt", Bytes{1});
+  std::error_code ec;
+  fs::resize_file(f.dir.path() / "m/files/readme.txt", bd::mods::kLargestFile + 1, ec);
+  if (ec) SKIP("no room for a large file");
+  CHECK(any_has(Replacements(f.rom, f.find().mods).problems(), "readme.txt is not used: it is larger than 128 MiB"));
+
+  // Paths no folder gives, as if one did.
+  Mod mod;
+  mod.name = "m";
+  f.put("secret.bin", Bytes{9});
+  mod.files = {{"../secret.bin", f.dir.path() / "secret.bin", 1}, {"/readme.txt", f.dir.path() / "secret.bin", 1}};
+  const Replacements files(f.rom, {mod});
+  CHECK(files.replaced().empty() && files.problems().size() == 2);
+
+}
+
+TEST(mods_no_room_left) {
+  Fixture f;
+  f.put("m/files/readme.txt", sample_data(0x1000, 1));
+  f.put("m/files/data/model/town.bin", sample_data(0x1000, 2));
+  const ModList list = f.find();
+  const std::uint64_t start = Replacements(f.rom, list.mods).replaced().at(0).address;
+  const Replacements files(f.rom, list.mods, start + 0x1800);
+  CHECK(files.replaced().size() == 1 && files.problems().size() == 1);
+  CHECK(any_has(files.problems(), "there is no room left on the cartridge"));
+  CHECK(Replacements(f.rom, list.mods, start + 0x2000).replaced().size() == 2);
+}
+
+TEST(mods_links_are_not_followed) {
+  Fixture f;
+  f.put("outside.bin", sample_data(64, 5));
+  f.put("elsewhere/town.bin", sample_data(64, 5));
+  f.put("m/files/data/font/main.nftr", sample_data(64, 6));
+  std::error_code ec;
+  fs::create_symlink(f.dir.path() / "outside.bin", f.dir.path() / "m/files/readme.txt", ec);
+  if (ec) SKIP("links cannot be made here");
+  fs::create_directory_symlink(f.dir.path() / "elsewhere", f.dir.path() / "m/files/data/model", ec);
+  fs::create_directory_symlink(f.dir.path() / "m", f.dir.path() / "linked", ec);
+  fs::create_directories(f.dir.path() / "n");
+  fs::create_directory_symlink(f.dir.path() / "elsewhere", f.dir.path() / "n/files", ec);
+  fs::create_symlink(f.dir.path() / "outside.bin", f.dir.path() / "n/mod.ini", ec);
+  REQUIRE(!ec);
+  const ModList list = f.find();
+  CHECK(any_has(list.problems, "linked is not used: it is a link"));
+  CHECK(any_has(list.problems, "outside.bin is not used: a mod is a folder"));
+  REQUIRE(list.mods.size() == 3);  // "elsewhere" is one, with nothing in it.
+  const Mod& m = list.mods[1];
+  CHECK(m.files.size() == 1 && m.files[0].path == "data/font/main.nftr");
+  CHECK(any_has(m.problems, "readme.txt is not used: it is a link"));
+  CHECK(any_has(m.problems, "data/model is not used: it is a link"));
+  const Mod& n = list.mods[2];
+  CHECK(n.files.empty() && any_has(n.problems, "\"files\" is not a folder of its own"));
+  CHECK(any_has(n.problems, "mod.ini is not read"));
+}
+
+TEST(mods_ini) {
+  Fixture f;
+  f.put("signs/mod.ini", std::string("\xEF\xBB\xBF[mod]\r\n; a comment\r\nName = Better signs\r\nauthor=Someone\r\n"
+                                     "version = 1.0\r\ndescription = Bigger; a = b\tc\r\nurl = x\r\nnonsense\r\n"));
+  f.put("signs/files/readme.txt", Bytes{1});
+  f.put("plain/files/readme.txt", Bytes{1});
+  f.put("huge/mod.ini", std::string(100000, 'x'));
+  f.put("long/mod.ini", "name = " + std::string(199, 'a') + "\xC3\xA9 and more\n");
+  f.put("packed.zip", std::string("PK"));
+  const ModList list = f.find();
+  REQUIRE(list.mods.size() == 4);
+  CHECK(any_has(list.problems, "packed.zip is not used: unpack it"));
+  CHECK(any_has(list.mods[0].problems, "mod.ini is not read: it is larger"));
+  CHECK(any_has(list.mods[0].problems, "it has no folder \"files\""));
+  CHECK(list.mods[1].name == std::string(199, 'a'));  // Not cut inside the character.
+  CHECK(list.mods[2].name == "plain" && list.mods[2].title() == "plain");
+  const Mod& signs = list.mods[3];
+  CHECK(signs.name == "Better signs" && signs.author == "Someone" && signs.version == "1.0");
+  CHECK(signs.description == "Bigger; a = b c");
+  CHECK(signs.problems.size() == 2 && any_has(signs.problems, "line 7") && any_has(signs.problems, "line 8"));
+  CHECK(signs.title() == "Better signs 1.0 by Someone (signs)");
+}
+
+TEST(mods_warn_of_compression_that_differs) {
+  Fixture f;
+  f.put("m/files/model/hero.cbmdl", sample_data(400, 9));                            // The game's own is LZ40.
+  f.put("m/files/model/hero.cbarc", bd_test::lz40_compress(sample_data(400, 9)));    // Its own is not compressed.
+  f.put("m/files/model/packed.narc", bd_test::lz40_compress(sample_data(400, 10)));  // As its own.
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.replaced().size() == 3);  // Used all the same.
+  CHECK(files.problems().size() == 2);
+  CHECK(any_has(files.problems(), "model/hero.cbmdl is not compressed and the game's own is LZ40"));
+  CHECK(any_has(files.problems(), "model/hero.cbarc is LZ40 and the game's own is not compressed"));
+}
+
+TEST(mods_go_in_the_empty_end_of_the_chip) {
+  Bytes image = game_image();
+  const std::size_t used = image.size();
+  image.resize(used + 0x4000, 0xFF);
+  Fixture padded(image);
+  padded.put("m/files/readme.txt", sample_data(0x1000, 3));
+  {
+    const Replacements files(padded.rom, padded.find().mods);
+    REQUIRE(files.replaced().size() == 1);
+    CHECK(files.replaced()[0].address > used && files.replaced()[0].address < image.size());
+    Game game(padded.rom, files.patches());
+    CHECK(game.file("readme.txt") == sample_data(0x1000, 3));
+  }
+  // Something is there after all: nothing of the image is covered.
+  image[used + 0x3000] = 0x12;
+  Fixture other(image);
+  other.put("m/files/readme.txt", sample_data(0x1000, 3));
+  const Replacements files(other.rom, other.find().mods);
+  REQUIRE(files.replaced().size() == 1);
+  CHECK(files.replaced()[0].address >= image.size());
+}
+
+TEST(mods_switched_on_and_off) {
+  using bd::mods::is_on;
+  using bd::mods::with_switch;
+  CHECK(is_on("", "a"));
+  std::string off = with_switch("", "a b", false);
+  off = with_switch(off, "c", false);
+  off = with_switch(off, "c", false);
+  CHECK(off == "/a b/c/");
+  CHECK(!is_on(off, "a b") && !is_on(off, "c") && is_on(off, "a") && is_on(off, "b"));
+  off = with_switch(off, "a b", true);
+  CHECK(off == "/c/" && is_on(off, "a b"));
+  CHECK(with_switch(off, "c", true).empty());
+}

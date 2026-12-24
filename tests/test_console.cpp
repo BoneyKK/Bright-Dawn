@@ -903,6 +903,14 @@ TEST(console_program_reads_the_cartridge) {
   CHECK(console.cartridge().statistics().data_reads == 1 && console.cartridge().statistics().data_bytes == 4);
   CHECK(console.io().unmodelled().empty());
 
+  // The same program where other bytes are in the word's place (a mod).
+  const std::uint8_t other[] = {0x11, 0x22, 0x33, 0x44};
+  bd::nds::Console patched(program, kNoTranslations);
+  patched.insert_cartridge(bd::ByteSpan(rom.data(), rom.size()), {{0x00010010, other}});
+  CHECK(patched.direct_boot().ok());
+  (void)patched.run(1000);
+  CHECK(patched.machine().cpu().r[4] == 0x44332211u);
+
   // The same program with the slot empty reads all ones.
   bd::nds::Console empty(program, kNoTranslations);
   CHECK(empty.direct_boot().ok());

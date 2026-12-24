@@ -1,0 +1,76 @@
+// The files of the mods in use, in the places of the game's own.
+//
+// The game finds a file by its number in the cartridge's file allocation
+// table: where it starts and where it ends. It reads the table and the files
+// through the cartridge slot, with the processor or by DMA. So the game is
+// given another table, whose entries for the replaced files point to a place
+// of the cartridge's address space that holds nothing (past the ROM's data),
+// and the mods' files are there. A replacement can then be of any size. The
+// ROM image and its header are not changed; the console's cartridge looks
+// through these patches first (nds/cartridge.h). The names stay as they are:
+// mods replace files, they cannot add any.
+//
+// The program itself (ARM9, ARM7, overlays) is not replaced: the built game
+// is made from the ROM's own code.
+//
+// All of it is settled, and the files read, once, before the game starts:
+// the game may keep the table.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/bytes.h"
+#include "mods/mod.h"
+#include "rom/image_patch.h"
+#include "rom/rom.h"
+
+namespace bd::mods {
+
+// The largest file a mod can have, and the largest cartridge there is: the
+// game's data and the mods' files have to fit in it together.
+inline constexpr std::uint64_t kLargestFile = 128ull * 1024 * 1024;
+inline constexpr std::uint64_t kLargestCartridge = 512ull * 1024 * 1024;
+
+struct Replaced {
+  std::string path;  // In the ROM's file system.
+  std::uint16_t file_id = 0;
+  std::size_t mod = 0;               // The mod whose file is used, by its place in the list,
+  std::vector<std::size_t> not_used;  // and those that have it too.
+  std::uint32_t address = 0, size = 0, original_size = 0;
+};
+
+class Replacements {
+ public:
+  Replacements() = default;  // None.
+  // The files of `mods` (the later ones win) for the game in `rom`, as far
+  // as a cartridge of `room` bytes holds them.
+  Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, std::uint64_t room = kLargestCartridge);
+  Replacements(Replacements&&) = default;
+  Replacements& operator=(Replacements&&) = default;
+  Replacements(const Replacements&) = delete;  // The patches point into it.
+  Replacements& operator=(const Replacements&) = delete;
+
+  // By file number.
+  const std::vector<Replaced>& replaced() const { return replaced_; }
+  // What is not used of the mods' files, or may not work, and why; a line each.
+  const std::vector<std::string>& problems() const { return problems_; }
+  // What the cartridge holds in place of the ROM's bytes: none without
+  // replaced files. They point into this object, which must outlive them.
+  std::vector<rom::ImagePatch> patches() const;
+  // A replaced file's bytes; nothing for the others.
+  std::optional<ByteSpan> file(std::uint16_t file_id) const;
+
+ private:
+  std::vector<Replaced> replaced_;
+  std::vector<std::vector<std::uint8_t>> files_;  // Of each.
+  std::uint32_t table_address_ = 0;
+  std::vector<std::uint8_t> table_;
+  std::vector<std::string> problems_;
+};
+
+}  // namespace bd::mods

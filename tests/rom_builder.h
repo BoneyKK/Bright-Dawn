@@ -33,6 +33,9 @@ struct RomSpec {
   bool with_module_params = true;
   bool swapped_markers = false;  // The start-up markers in the non-retail order.
   std::uint32_t sdk_version = 0x04020001;
+  // The tables and files start here at the earliest. A running game cannot
+  // read below 0x8000, so a ROM read through the console's slot needs that.
+  std::uint32_t tables_from = 0;
   // Paths use '/' separators; file IDs are assigned after the overlays.
   std::vector<std::pair<std::string, Bytes>> files;
   std::vector<OverlaySpec> overlays;

@@ -42,7 +42,7 @@ in them, not before.
 | `platform` | Files, paths, windowing, devices, the settings file, crashes noted in the log | `core` |
 | `rom` | The only code that reads the user's ROM: validation, file system, decompression | `core` |
 | `assets` | Decodes original formats into neutral descriptions: screen-sized pictures, as the menus' backgrounds are kept (built); textures, meshes, skeletons, sequences; asset identifiers; cache in the user data directory (to come) | `core`, `rom` |
-| `mods` | Manifests, load order, override resolution on top of `assets` | `core`, `assets` |
+| `mods` | Files of the player's in place of the game's: the mods' folders and what they say of themselves, their order, and the cartridge's file table and address space with their files in it (built). Replacements for single assets in other formats, on top of `assets` (to come) | `core`, `rom` (`assets` to come) |
 | `tools/translator` | Offline: machine code to C++ (Python). The owner's translator, with the changes listed in its README | nothing in `src` |
 | `runtime` | What the translated game calls: the dispatcher and the fallback interpreter. Knows nothing of the DS beyond its processor | `third_party/skyemu` |
 | `nds` | The console around the processor: memory map, system coprocessor, hardware registers, the state a game starts in (built); BIOS calls, interrupts, the second processor's services, the fixed-rate simulation loop (to come) | `core`, `rom`, `runtime`, and the *interfaces* of `gfx`, `audio`, `input` |
@@ -162,8 +162,9 @@ mosaic, edge marking, fog) is handled by a named effect in `gfx` with its own
 implementation and a status entry in a catalogue, so one effect can be
 reworked without touching the others or the game.
 
-**Mods.** `assets` gives every original asset a stable identifier (ROM path,
-index within its container, and a content hash). `mods` is an ordered stack of
+**Mods.** Built: whole files of the ROM's file system, replaced in the
+console's cartridge ([MODS.md](MODS.md)). Planned beyond that: `assets` gives
+every original asset a stable identifier (ROM path, index within its container, and a content hash). `mods` is an ordered stack of
 packs that may supply a replacement for an identifier; lookup falls through to
 the original. Packs are directories with a versioned manifest; they contain
 data only, never executable code. Textures are images, models are glTF 2.0
