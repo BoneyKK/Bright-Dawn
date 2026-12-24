@@ -239,8 +239,9 @@ nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
 music folder with files in it already is kept as `music.before-pack` (then
 `music.before-pack-2` and so on: one kept before is never deleted). A web
 page in place of the archive (Google Drive's answer when the file is not
-shared with everyone, or was downloaded too often) is reported as such. The
-link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+shared with everyone, or was downloaded too often) is reported as such, and
+so is an archive cut short (`ui::whole_zip`: on Windows curl's exit status is
+not known). The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
 link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
 turned into the file's direct download. It is empty until the pack is made,
 and the button then says that the pack is not available yet. Set

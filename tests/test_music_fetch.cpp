@@ -91,12 +91,15 @@ void need_curl() {
   if (!bd::app::run_program({bd::app::system_program("curl"), "--version"}, 10000).started) SKIP("there is no curl");
 }
 
+std::string link_to(const fs::path& file) {
+  const std::string path = file.generic_string();
+  return (path.front() == '/' ? "file://" : "file:///") + path;
+}
+
 // Downloads `pack`, a file, to the end.
 void download(MusicDownload& music, const fs::path& pack, const fs::path& user_data) {
-  std::string link = pack.generic_string();
-  link = (link.front() == '/' ? "file://" : "file:///") + link;
   std::string error;
-  REQUIRE(music.start(link, "", user_data, error));
+  REQUIRE(music.start(link_to(pack), "", user_data, error));
   const std::uint64_t until = SDL_GetTicks() + 60000;
   while (music.busy() && SDL_GetTicks() < until) {
     music.poll();
@@ -146,6 +149,35 @@ TEST(music_pack_says_why_it_could_not_be_started) {
   }
 }
 
+// Files whose names would lead out of the folder stay in it, or are left out;
+// what is not a whole archive leaves the music as it was.
+TEST(music_pack_stays_in_its_folder_and_takes_only_a_whole_archive) {
+  need_curl();
+  Folder f("bd-test-fetch-whole");
+  const fs::path user = f.path / "a" / "user", pack = f.path / "pack[1].zip";
+  write(user / "music" / "SEQ_MAP1.ogg", "the player's own");
+  const std::string whole = zip({{"SEQ_MAP2.ogg", "good"},
+                                 {"../../../out.ogg", "bad"},
+                                 {"/tmp/bd-test-fetch-out.ogg", "bad"},
+                                 {"SEQ_MAP3.ogg", std::string(5000, 'x')}});
+  for (const std::string& bad : {whole.substr(0, whole.size() - 100), whole.substr(0, 400), std::string("<html>no"),
+                                 std::string("PK\x05\x06"), std::string()}) {
+    write(pack, bad);
+    MusicDownload music;
+    download(music, pack, user);
+    CHECK(music.state() == MusicDownload::State::Failed);
+    CHECK(read(user / "music" / "SEQ_MAP1.ogg") == "the player's own");
+    CHECK(!fs::exists(user / "music.download"));
+  }
+  write(pack, whole);
+  MusicDownload music;
+  download(music, pack, user);
+  CHECK(!fs::exists(f.path / "out.ogg") && !fs::exists(f.path / "a" / "out.ogg") && !fs::exists(user / "out.ogg"));
+  CHECK(!fs::exists("/tmp/bd-test-fetch-out.ogg"));
+  CHECK(music.state() == MusicDownload::State::Done);
+  CHECK(read(user / "music" / "SEQ_MAP2.ogg") == "good");
+}
+
 // Stopped while it runs: nothing is left, and it can be started again.
 TEST(music_pack_can_be_stopped_and_started_again) {
   need_curl();
@@ -154,8 +186,8 @@ TEST(music_pack_can_be_stopped_and_started_again) {
   write(pack, zip({{"SEQ_MAP1.ogg", std::string(3000000, 'x')}}));
   MusicDownload music;
   std::string error;
-  REQUIRE(music.start("file://" + pack.generic_string(), "", user, error));
-  CHECK(music.start("file://" + pack.generic_string(), "", user, error));  // One runs: it goes on.
+  REQUIRE(music.start(link_to(pack), "", user, error));
+  CHECK(music.start(link_to(pack), "", user, error));  // One runs: it goes on.
   music.stop();
   CHECK(music.state() == MusicDownload::State::Failed && music.error() == "stopped");
   CHECK(!fs::exists(user / "music.download") && !fs::exists(user / "music"));

@@ -61,7 +61,9 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
     return failed();
   }
   child_ = std::make_unique<ChildProcess>();
-  const std::vector<std::string> args = {system_program("curl"), "--location", "--fail", "--silent", "--show-error",
+  const std::vector<std::string> args = {system_program("curl"), "--location",
+                                         // Never on to a link without encryption, nor "[" or "{" as a pattern.
+                                         "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
                                          "--retry", "2", "--output", utf8(file_), url};
   log::info("music", "downloading the music pack: " + url);
   if (!child_->start(args, false, error)) {
@@ -124,9 +126,15 @@ void MusicDownload::poll() {
              "file may have been downloaded too often today; try again later");
         return;
       case ui::DownloadKind::Other:
-        fail(received() == 0 ? "the download failed: nothing was received"
+        fail(received() == 0 ? "the download failed: nothing was received" + (printed.empty() ? "" : " (" + printed + ")")
                              : "what was downloaded is not a ZIP archive");
         return;
+    }
+    // Where the exit status is not known (Windows), a lost connection shows
+    // only in this.
+    if (!ui::whole_zip(file_)) {
+      fail("the download ended before the pack did" + (printed.empty() ? "" : " (" + printed + ")") + "; try again");
+      return;
     }
     if (!sha256_.empty()) {
       const auto sha = sha256_of_file(file_);
