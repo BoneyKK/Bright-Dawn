@@ -67,6 +67,18 @@ struct Video2D {
   std::vector<std::uint32_t> versions;
   // Where the engines' addresses are in `memory`: VideoMemory::layout_2d().
   std::vector<std::uint32_t> layout;
+  // The entries of `layout` each engine reads: its backgrounds', its
+  // sprites' and its extended palettes'; and those of plain memory, which
+  // the main engine shows a bank from (display mode 2).
+  struct Entries {
+    unsigned first = 0, count = 0;
+  };
+  static constexpr std::array<Entries, 3> kMainEntries{{{0, 32}, {40, 16}, {128, VideoMemory::kExtendedPaletteSlots}}};
+  static constexpr std::array<Entries, 3> kSecondEntries{
+      {{32, 8}, {56, 8}, {128 + VideoMemory::kExtendedPaletteSlots, VideoMemory::kExtendedPaletteSlots}}};
+  static constexpr Entries kPlainEntries{64, 64};
+  // The page of `memory` an entry (not 0) is in.
+  static constexpr unsigned page_of(std::uint32_t entry) { return (entry - 1) / 2; }
 
   // What changed in `memory` while the lines were drawn, in blocks of
   // kBlockSize: for each block of `memory`, where its changes begin in the

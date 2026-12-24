@@ -70,6 +70,12 @@ struct Counts {
   std::uint64_t screen_bytes = 0, vertex_bytes = 0, bank_bytes = 0, raster_bytes = 0;
   std::uint64_t video_bytes = 0;  // Video memory sent for the 2D pictures the GPU draws.
   std::uint64_t gpu_captures = 0, pictures = 0;
+  // The passes the GPU was given to draw (app/hardware_3d.h; not the
+  // copies, nor SDL's own), and the pixels of the pictures they draw into
+  // (of each picture of a pass, each point of a pixel with MSAA): how much
+  // work a frame is, on any machine. And the screens shown as they were made
+  // before, for which nothing was drawn.
+  std::uint64_t gpu_passes = 0, gpu_pixels = 0, screens_reused = 0;
   // The scene's textures the GPU read from a kept display capture at its
   // resolution (app/hardware_3d.h), not from the texture atlas.
   std::uint64_t capture_textures = 0;

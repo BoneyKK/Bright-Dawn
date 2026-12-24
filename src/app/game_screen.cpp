@@ -53,9 +53,12 @@ GameScreen::GameScreen(App& app, nds::Console& console, bool can_go_back)
 }
 
 GameScreen::~GameScreen() {
-  if (app_.options.check_2d)
+  if (app_.options.check_2d) {
     log::writef(log::Level::Info, "2d", "check: %" PRIu64 " of %" PRIu64 " 2D pictures drawn by the graphics hardware differ",
                 differed_2d_, checked_2d_);
+    log::writef(log::Level::Info, "3d", "check: %" PRIu64 " of %" PRIu64 " screens that would be shown again have changed",
+                hardware_.reuses_wrong(), hardware_.reuses_checked());
+  }
   write_perf_report();
   frame_log::set_enabled(false);
   frame_log::state().sync = false;
@@ -336,6 +339,7 @@ void GameScreen::apply_settings(bool first) {
   console_->display().set_hardware_2d(hardware && !s.toggle(key::kProcessor2D) &&
                                       (workarounds_ & debug::kWorkaroundProcessor2D) == 0);
   console_->display().set_check_2d(app_.options.check_2d);
+  hardware_.set_check_reuse(app_.options.check_2d);
   audio_.set(s.toggle(key::kSound), static_cast<int>(s.number(key::kVolume)));
   console_->sound_hardware().set_full_precision(s.value(key::kSoundQuality) != "original");
   console_->sound_hardware().set_interpolation(
@@ -866,6 +870,9 @@ void GameScreen::finish_row(FramePacket& packet) {
   counts.raster_bytes += m.raster_bytes;
   counts.video_bytes += m.video_bytes;
   counts.gpu_captures += m.gpu_captures;
+  counts.gpu_passes += m.gpu_passes;
+  counts.gpu_pixels += m.gpu_pixels;
+  counts.screens_reused += m.screens_reused;
   counts.pictures += m.pictures;
   counts.capture_textures += m.capture_textures;
   counts.targets_made += m.targets_made;
@@ -931,9 +938,9 @@ void GameScreen::write_row(const Row& row) {
     for (const char* n : frame_log::kColumnNames) names.emplace_back(n);
     for (const char* n : {"arm9_instructions", "interpreted_instructions", "polygons", "vertices", "gpu_vertices", "scene_draws",
                           "scene_textures", "textures_decoded", "decoded_bytes", "textures_uploaded", "texture_bytes",
-                          "screen_bytes", "video_bytes", "vertex_bytes", "bank_bytes", "raster_bytes", "gpu_captures", "pictures",
-                          "capture_textures", "timer_switches", "shown", "gpu_3d", "3d_top", "3d_bottom", "capture_made", "capture_shown",
-                          "raster_ran", "edge_marking", "anti_aliasing", "fog", "scale", "main_on_top",
+                          "screen_bytes", "video_bytes", "vertex_bytes", "bank_bytes", "raster_bytes", "gpu_captures", "gpu_passes",
+                          "gpu_pixels", "screens_reused", "pictures", "capture_textures", "timer_switches", "shown", "gpu_3d",
+                          "3d_top", "3d_bottom", "capture_made", "capture_shown", "raster_ran", "edge_marking", "anti_aliasing", "fog", "scale", "main_on_top",
                           "main_thread_us", "emulation_thread_us", "late"})
       names.emplace_back(n);
   }
@@ -983,8 +990,8 @@ void GameScreen::write_row(const Row& row) {
   const frame_log::Counts& c = *row.counts;
   for (std::uint64_t n : {all - std::min(all, by_interpreter), by_interpreter, c.polygons, c.vertices, c.gpu_vertices, c.scene_draws,
                           c.scene_textures, c.textures_decoded, c.decoded_bytes, c.textures_uploaded, c.texture_bytes,
-                          c.screen_bytes, c.video_bytes, c.vertex_bytes, c.bank_bytes, c.raster_bytes, c.gpu_captures, c.pictures,
-                          c.capture_textures, row.switches})
+                          c.screen_bytes, c.video_bytes, c.vertex_bytes, c.bank_bytes, c.raster_bytes, c.gpu_captures, c.gpu_passes,
+                          c.gpu_pixels, c.screens_reused, c.pictures, c.capture_textures, row.switches})
     v.push_back(static_cast<double>(n));
   const FrameView& view = view_;
   const bool main_on_top = (view.power_control & nds::Display::kMainOnTop) != 0;
@@ -1096,6 +1103,7 @@ bool GameScreen::handle_events() {
         log::warning("window", "the graphics device was reset");
         if (perf_) perf_->note(view_.frame, "device_lost", "the graphics device was reset (SDL_EVENT_RENDER_DEVICE_RESET)");
         enlarged_stale_ = {true, true};
+        hardware_.forget_screens();
         break;
       case SDL_EVENT_WINDOW_RESIZED:
         log::writef(log::Level::Debug, "window", "%d by %d", event.window.data1, event.window.data2);
@@ -1285,6 +1293,8 @@ void GameScreen::draw_screen(int i, const Between* between) {
   };
   const FrameView& view = view_;
   const auto n = static_cast<std::size_t>(i);
+  SDL_Texture* const was_shown = shown_3d_[n];
+  const bool was_stale = enlarged_stale_[n];
   enlarged_stale_[n] = true;
   // The screen with what the graphics hardware puts in where it is marked
   // (the frame's scene, or a capture it made), at the resolution for the
@@ -1330,6 +1340,8 @@ void GameScreen::draw_screen(int i, const Between* between) {
       if (t != nullptr)
         SDL_SetTextureScaleMode(t, filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
       shown_3d_[n] = t;
+      // The very picture shown before: enlarged as it was.
+      if (t != nullptr && t == was_shown && hardware_.reused(i)) enlarged_stale_[n] = was_stale;
       // Nothing at its sides (no scene, no capture, no 2D drawn there: the
       // second engine's, as a menu's list): shown as the DS's screen, with
       // the rim light beside it.
@@ -1915,8 +1927,10 @@ bool GameScreen::run_menu() {
       if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE &&
           !book_.waiting_for_input())
         menu_open_ = false;
-      if (event.type == SDL_EVENT_RENDER_TARGETS_RESET || event.type == SDL_EVENT_RENDER_DEVICE_RESET)
+      if (event.type == SDL_EVENT_RENDER_TARGETS_RESET || event.type == SDL_EVENT_RENDER_DEVICE_RESET) {
         enlarged_stale_ = {true, true};
+        if (event.type == SDL_EVENT_RENDER_DEVICE_RESET) hardware_.forget_screens();
+      }
       if (event.type == SDL_EVENT_GAMEPAD_ADDED) add_gamepad(event.gdevice.which);
       if (event.type == SDL_EVENT_GAMEPAD_REMOVED) remove_gamepad(event.gdevice.which);
     }

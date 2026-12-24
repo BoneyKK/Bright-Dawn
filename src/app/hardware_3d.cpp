@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <type_traits>
 
 #include "app/hardware_shaders.h"
 #include "debug/frame_log.h"
@@ -461,6 +462,7 @@ void Hardware3D::release_targets() {
     t = nullptr;
   }
   smaller_size_ = {};
+  forget_screens();
   for (SDL_Texture*& t : shown_) {
     if (t != nullptr) SDL_DestroyTexture(t);
     t = nullptr;
@@ -718,6 +720,7 @@ bool Hardware3D::capture(const nds::HardwareScene& scene, const nds::CaptureReci
   into->number = 0;
   if (!capture_into(scene, recipe, source, *into, read, nullptr, sides)) return false;
   into->number = number;
+  into->contents = ++contents_;
   return true;
 }
 
@@ -738,6 +741,7 @@ std::uint64_t Hardware3D::capture_between(const nds::HardwareScene& scene, const
   into.number = 0;
   if (!capture_into(scene, recipe, source, into, second_source, &weights, sides)) return 0;
   into.number = kChainNumbers | ++chain_numbers_;
+  into.contents = ++contents_;
   chain_at_ = 1 - chain_at_;
   return into.number;
 }
@@ -789,10 +793,114 @@ bool Hardware3D::capture_into(const nds::HardwareScene& scene, const nds::Captur
   return run(&scene, picture, put != nullptr ? put->texture : nullptr, second, bank, into.texture, uniforms);
 }
 
+namespace {
+
+// Makes `kept` the same as `now`; whether it was not. Compared byte by byte:
+// two floats that are equal but not the same count as another.
+template <typename T>
+bool changes(T& kept, const T& now) {
+  static_assert(std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>);
+  if (std::memcmp(&kept, &now, sizeof now) == 0) return false;
+  kept = now;
+  return true;
+}
+template <typename T>
+bool changes(std::vector<T>& kept, const std::vector<T>& now) {
+  if (kept.size() == now.size() && (now.empty() || std::memcmp(kept.data(), now.data(), now.size() * sizeof(T)) == 0))
+    return false;
+  kept = now;
+  return true;
+}
+
+}  // namespace
+
+bool Hardware3D::update_made(Made& made, const Picture& picture, const nds::HardwareScene* scene, const Kept* put,
+                             const ComposeUniforms& uniforms, bool marks) const {
+  bool changed = !made.valid;
+  changed |= changes(made.uniforms, uniforms);
+  changed |= changes(made.marks, marks);
+  // The scene: the one in scene_target_, not drawn again since, with the
+  // outlines that were found then. draw() notes it once it is drawn.
+  if (scene != nullptr) {
+    changed |= scene->serial != scene_drawn_ || made.scene != scene_passes_ || made.outlined != outlined_ ||
+               made.outline_bounds != outline_bounds_;
+    static constexpr std::array<std::int16_t, 192> kStill{};
+    changed |= changes(made.scroll_3d, picture.scroll_3d != nullptr ? *picture.scroll_3d : kStill);
+  } else {
+    changed |= made.scene != 0;
+  }
+  changed |= changes(made.put, put != nullptr ? put->contents : 0);
+  if (put != nullptr) changed |= changes(made.put_map, put_map_);
+
+  const bool by_lines = picture.video != nullptr && picture.lines != nullptr;
+  changed |= changes(made.by_lines, by_lines);
+  if (!by_lines) {
+    if (picture.pixels == nullptr) return true;  // run() says what is wrong.
+    changed |= changes(made.pixels, *picture.pixels);
+    const bool with_sides = wide_ && picture.sides != nullptr;
+    changed |= changes(made.with_sides, with_sides);
+    if (with_sides) changed |= changes(made.sides, *picture.sides);
+    return changed;
+  }
+  const nds::Frame2D& lines = *picture.lines;
+  const nds::Video2D& video = *picture.video;
+  if (video.layout.size() != made.layout.size() || video.versions.size() != made.versions.size()) return true;
+  changed |= changes(made.second_engine, lines.second_engine);
+  changed |= changes(made.lines, lines.lines);
+  changed |= changes(made.hud, lines.hud);
+  changed |= changes(made.palettes, lines.palettes);
+  changed |= changes(made.sprites, lines.sprites);
+  // Video memory: where this engine's pages are and the versions of those,
+  // the others' left out (0), so that one engine's picture is not drawn
+  // again for what only the other reads.
+  std::array<std::uint32_t, nds::VideoMemory::kLayoutEntries> layout{};
+  std::array<std::uint32_t, nds::VideoMemory::kAllPages> versions{};
+  std::array<bool, nds::VideoMemory::kAllPages> read{};
+  const auto reads = [&](const nds::Video2D::Entries& entries) {
+    for (unsigned n = entries.first; n < entries.first + entries.count; ++n) {
+      const std::uint32_t entry = video.layout[n];
+      if (entry == 0 || nds::Video2D::page_of(entry) >= read.size()) continue;
+      layout[n] = entry;
+      read[nds::Video2D::page_of(entry)] = true;
+      versions[nds::Video2D::page_of(entry)] = video.versions[nds::Video2D::page_of(entry)];
+    }
+  };
+  for (const nds::Video2D::Entries& e : lines.second_engine ? nds::Video2D::kSecondEntries : nds::Video2D::kMainEntries)
+    reads(e);
+  // Plain memory, where a line shows a bank of it.
+  for (int y = 0; y < kScreenHeight; ++y)
+    if (((lines.lines[static_cast<std::size_t>(y) * nds::Frame2D::kWords] >> nds::DisplayEngine::kDisplayModeShift) & 3) == 2) {
+      reads(nds::Video2D::kPlainEntries);
+      break;
+    }
+  changed |= changes(made.layout, layout);
+  changed |= changes(made.versions, versions);
+  // What changed there while the lines were drawn is not compared: drawn.
+  if (!video.changes.empty()) {
+    constexpr std::uint32_t kBlocks = nds::VideoMemory::kPageSize / nds::Video2D::kBlockSize;
+    if (video.changes.size() < 2 * std::size_t{kBlocks} * read.size()) return true;
+    for (std::size_t page = 0; page < read.size() && !changed; ++page)
+      for (std::size_t b = page * kBlocks; read[page] && b < (page + 1) * kBlocks; ++b)
+        if (video.changes[2 * b + 1] != 0) return true;
+  }
+  return changed;
+}
+
+SDL_GPURenderPass* Hardware3D::begin_pass(SDL_GPUCommandBuffer* commands, const SDL_GPUColorTargetInfo* colours,
+                                          std::uint32_t count, const SDL_GPUDepthStencilTargetInfo* depth,
+                                          std::uint64_t pixels) {
+  frame_log::Counts& c = frame_log::state().counts;
+  ++c.gpu_passes;
+  c.gpu_pixels += pixels * count;
+  return SDL_BeginGPURenderPass(commands, colours, count, depth);
+}
+
 SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::HardwareScene* scene, std::uint64_t capture,
                               const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed,
                               float amount) {
   failed = true;
+  const auto n = static_cast<std::size_t>(which & 1);
+  reused_[n] = false;
   if (!ready(scale)) return nullptr;
   const Kept* put = kept(capture);
   // A capture at the sides only can be left out: the screen is drawn.
@@ -820,6 +928,24 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   uniforms.brightness[0] = direction == 1 || direction == 2 ? static_cast<float>(direction) : 0.0f;
   uniforms.brightness[1] = amount >= 0 ? std::min(amount, 16.0f) / 16.0f
                                        : static_cast<float>(std::min(brightness & 0x1F, 16)) / 16.0f;
+  // The picture made before, if it would come out the same.
+  Made& made = made_[n];
+  const bool marks = scene != nullptr || capture != 0;
+  std::vector<std::uint32_t> before;
+  const bool changed = [&] {
+    frame_log::Scope frame_log_scope(frame_log::kUpload);
+    return update_made(made, picture, scene, uniforms.put_info[0] != 0 ? put : nullptr, uniforms, marks);
+  }();
+  if (!changed) {
+    if (!check_reuse_) {
+      ++frame_log::state().counts.screens_reused;
+      reused_[n] = true;
+      failed = false;
+      return shown_[n];
+    }
+    read_screen(which, before);
+  }
+  made.valid = false;
   // Modern, the field under a menu blurred: once for each capture, not
   // each frame for each pixel (shaders/blur.frag); compose.frag then reads
   // it smoothly, as it reads one not blurred.
@@ -831,11 +957,23 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
     }
   }
   log_compose_column_ = (which & 1) == 0 ? frame_log::kComposeTop : frame_log::kComposeBottom;
-  if (!run(scene, picture, put_texture, nullptr, nullptr,
-           outputs_[static_cast<std::size_t>(which & 1)], uniforms, scene != nullptr || capture != 0))
-    return nullptr;
+  picture_[n] = ++contents_;
+  if (!run(scene, picture, put_texture, nullptr, nullptr, outputs_[n], uniforms, marks)) return nullptr;
+  // The scene as it was drawn for this.
+  made.scene = scene != nullptr ? scene_passes_ : 0;
+  made.outlined = outlined_;
+  made.outline_bounds = outline_bounds_;
+  // The blur kept could not be made: compose blurred it itself, less finely.
+  made.valid = !(uniforms.put_sides[0] == 2 && uniforms.put_sides[1] != 0);
+  if (!before.empty()) {
+    std::vector<std::uint32_t> after;
+    ++reuses_checked_;
+    if (read_screen(which, after) && after != before && ++reuses_wrong_ <= 20)
+      log::writef(log::Level::Warning, "3d", "check: the %s screen's picture would have been shown again, but it has changed",
+                  n == 0 ? "top" : "bottom");
+  }
   failed = false;
-  return shown_[static_cast<std::size_t>(which & 1)];
+  return shown_[n];
 }
 
 SDL_GPUTexture* Hardware3D::blurred(const Kept& capture, std::uint32_t blur) {
@@ -860,7 +998,8 @@ SDL_GPUTexture* Hardware3D::blurred(const Kept& capture, std::uint32_t blur) {
     colour.texture = into;
     colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
     colour.store_op = SDL_GPU_STOREOP_STORE;
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+    SDL_GPURenderPass* pass =
+        begin_pass(commands, &colour, 1, nullptr, static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height));
     SDL_BindGPUGraphicsPipeline(pass, blur_pipeline_);
     const SDL_GPUTextureSamplerBinding picture{from, nearest_};
     SDL_BindGPUFragmentSamplers(pass, 0, &picture, 1);
@@ -884,7 +1023,9 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
     if (smaller_shown_[n] != nullptr) SDL_DestroyTexture(smaller_shown_[n]);
     if (smaller_[n] != nullptr) SDL_ReleaseGPUTexture(device_, smaller_[n]);
     smaller_shown_[n] = nullptr;
+    smaller_[n] = nullptr;
     smaller_size_[n] = {};
+    smaller_from_[n] = {};
     smaller_[n] = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
     if (smaller_[n] == nullptr) return nullptr;
@@ -901,6 +1042,10 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
     SDL_SetTextureScaleMode(smaller_shown_[n], SDL_SCALEMODE_NEAREST);
     smaller_size_[n] = {width, height};
   }
+  // The same columns of the same picture: as it is.
+  const Smaller of{made_[n].valid ? picture_[n] : 0, from_x, from_w};
+  if (of.picture != 0 && of == smaller_from_[n]) return smaller_shown_[n];
+  smaller_from_[n] = {};
   SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
   if (commands == nullptr) return nullptr;
   SDL_GPUColorTargetInfo colour{};
@@ -908,7 +1053,8 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
   colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
   colour.store_op = SDL_GPU_STOREOP_STORE;
   colour.cycle = true;
-  SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+  SDL_GPURenderPass* pass =
+      begin_pass(commands, &colour, 1, nullptr, static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height));
   SDL_BindGPUGraphicsPipeline(pass, resolve_pipeline_);
   const SDL_GPUTextureSamplerBinding picture{outputs_[n], nearest_};
   SDL_BindGPUFragmentSamplers(pass, 0, &picture, 1);
@@ -917,6 +1063,7 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
   SDL_EndGPURenderPass(pass);
   if (!submit(commands)) return nullptr;
+  smaller_from_[n] = of;
   return smaller_shown_[n];
 }
 
@@ -1417,7 +1564,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
     colour.store_op = SDL_GPU_STOREOP_STORE;
     colour.cycle = true;
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+    SDL_GPURenderPass* pass = begin_pass(commands, &colour, 1, nullptr, std::uint64_t{kScreenWidth} * kScreenHeight);
     SDL_BindGPUGraphicsPipeline(pass, engine2d_pipeline_);
     const std::array<SDL_GPUBuffer*, 6> buffers{video_, layout_, lines_, palettes_, sprite_copies_, changes_};
     SDL_BindGPUFragmentStorageBuffers(pass, 0, buffers.data(), static_cast<Uint32>(buffers.size()));
@@ -1433,7 +1580,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     if (engine_sides) {
       // Widescreen: the main engine's sides, into sides_ (engine2d.frag).
       colour.texture = sides_;
-      pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+      pass = begin_pass(commands, &colour, 1, nullptr, std::uint64_t{kSides} * kScreenHeight);
       SDL_BindGPUGraphicsPipeline(pass, engine2d_pipeline_);
       SDL_BindGPUFragmentStorageBuffers(pass, 0, buffers.data(), static_cast<Uint32>(buffers.size()));
       const std::uint32_t side_engine[4] = {0, engine[1], changes, 1};
@@ -1444,6 +1591,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   }
   if (!frame_log_pass(new_scene ? frame_log::kScenePass : log_compose_column_)) return false;
 
+  const std::uint64_t picture_pixels = static_cast<std::uint64_t>(width_) * static_cast<std::uint64_t>(kScreenHeight * scale_);
   if (new_scene) {
     // 1. The scene, over the clear colour (times its alpha) at the clear depth.
     std::array<SDL_GPUColorTargetInfo, 3> colours{};
@@ -1526,7 +1674,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     }
     };
     SDL_GPURenderPass* pass =
-        SDL_BeginGPURenderPass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth);
+        begin_pass(commands, colours.data(), static_cast<Uint32>(colours.size()), &depth, picture_pixels);
     draw_runs(pass, scene_pipelines_, false);
     SDL_EndGPURenderPass(pass);
     // MSAA (above 1x, or wide: else the DS's own smoothing): the colour
@@ -1554,12 +1702,14 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       SDL_GPUDepthStencilTargetInfo many_depth = depth;
       many_depth.texture = msaa_depth_;
       many_depth.cycle = false;
-      pass = SDL_BeginGPURenderPass(commands, many.data(), static_cast<Uint32>(many.size()), &many_depth);
+      pass = begin_pass(commands, many.data(), static_cast<Uint32>(many.size()), &many_depth,
+                        picture_pixels * static_cast<std::uint64_t>(msaa_samples_));
       draw_runs(pass, msaa_pipelines_, true);
       SDL_EndGPURenderPass(pass);
       covered_now_ = true;
     }
     scene_drawn_ = scene.serial;
+    ++scene_passes_;
     rasterized_ = rasterize;
     if (rasterize) {
       if (!frame_log_pass(frame_log::kRaster)) return false;
@@ -1618,13 +1768,16 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     }
   }
 
-  // 2. The screen with the scene (or the kept capture) put in.
+  // 2. The screen with the scene (or the kept capture) put in; or a capture,
+  // as large as its bank.
   SDL_GPUColorTargetInfo colour{};
   colour.texture = target;
   colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
   colour.store_op = SDL_GPU_STOREOP_STORE;
   colour.cycle = true;
-  SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+  const bool a_capture = given_uniforms.options[0] != 0.0f;
+  SDL_GPURenderPass* pass =
+      begin_pass(commands, &colour, 1, nullptr, a_capture ? picture_pixels / kScreenHeight * 256 : picture_pixels);
   SDL_BindGPUGraphicsPipeline(pass, compose_pipeline_);
   const std::array<SDL_GPUTextureSamplerBinding, 8> sources{{{screen_, nearest_},
                                                              {scene_target_, nearest_},
@@ -1779,7 +1932,8 @@ void Hardware3D::find_edges(SDL_GPUCommandBuffer* commands, const nds::HardwareS
     colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
     colour.store_op = SDL_GPU_STOREOP_STORE;
     colour.cycle = true;
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colour, 1, nullptr);
+    SDL_GPURenderPass* pass = begin_pass(commands, &colour, 1, nullptr,
+                                         static_cast<std::uint64_t>(scissor.w) * static_cast<std::uint64_t>(scissor.h));
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
     SDL_SetGPUScissor(pass, &scissor);
     SDL_BindGPUFragmentSamplers(pass, 0, from, count);
@@ -1814,6 +1968,9 @@ void Hardware3D::rasterize_scene(SDL_GPUCommandBuffer* commands, const nds::Hard
       scene.edge_marking
           ? nds::PolygonRenderer::edge_width(scene.edge_one_pixel ? Marking::OnePixel : Marking::OriginalThickness, scale_)
           : 1);
+
+  frame_log::state().counts.gpu_passes += 2;
+  frame_log::state().counts.gpu_pixels += std::uint64_t{2} * width * height;
 
   // 1. The polygons, into two layers a pixel.
   RasterUniforms drawing{};

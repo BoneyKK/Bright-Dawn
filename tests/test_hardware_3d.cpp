@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "app/hardware_3d.h"
+#include "debug/frame_log.h"
 #include "nds/arm9_io.h"
 #include "nds/display_engine.h"
 #include "nds/geometry_engine.h"
@@ -2427,4 +2428,396 @@ TEST(hardware_reads_a_kept_capture_texture_with_its_wrapping) {
   // (lines 192 to 255, then held at the last).
   const std::vector<u32> lower = textured_by_capture({bd::nds::kNotWide, 3, true, 0, 0, 128}, &kept);
   CHECK(differing(lower, kept, 3, bd::nds::kNotWide, false, 128) == 0);
+}
+
+// A screen whose picture would come out as it is, is not drawn again
+// (Hardware3D::update_made()): with all that goes into it the same, no pass
+// runs; with any one thing changed it is drawn, as a screen drawn anew.
+namespace {
+
+std::uint64_t passes() { return bd::frame_log::state().counts.gpu_passes; }
+
+// All that draw() is given for a screen.
+struct ScreenInputs {
+  // The processor's 2D (not `by_lines`), or an engine's lines.
+  bool by_lines = false;
+  std::vector<u32> pixels, sides;
+  std::array<std::int16_t, 192> scroll{};
+  bd::nds::Frame2D frame;
+  bd::nds::Video2D video;
+  const bd::nds::HardwareScene* scene = nullptr;
+  std::uint64_t capture = 0;
+  bd::nds::CaptureLines lines;
+  std::uint16_t brightness = 0;
+  int scale = 2;
+  float amount = -1;
+
+  // Drawn as screen `which`; whether a pass ran.
+  bool draw(int which = 0) const {
+    Hardware3D& h = hardware();
+    Hardware3D::Picture picture;
+    if (by_lines) {
+      picture.lines = &frame;
+      picture.video = &video;
+    } else {
+      picture.pixels = &pixels;
+      if (!sides.empty()) picture.sides = &sides;
+    }
+    if (scene != nullptr) picture.scroll_3d = &scroll;
+    const std::uint64_t before = passes();
+    bool failed = false;
+    REQUIRE(h.draw(which, picture, scene, capture, &lines, brightness, scale, failed, amount) != nullptr && !failed);
+    CHECK(h.reused(which) == (passes() == before));
+    return passes() != before;
+  }
+};
+
+std::vector<u32> read(int which = 0) {
+  std::vector<u32> pixels;
+  REQUIRE(hardware().read_screen(which, pixels));
+  return pixels;
+}
+
+struct Change {
+  const char* what;
+  void (*make)(ScreenInputs&);
+};
+
+// `base` drawn, and drawn again without a pass; then each of `changes` made
+// to it alone: drawn, as a fresh drawing of it is, not as `base`; and `base`
+// again.
+void check_changes(const ScreenInputs& base, const std::vector<Change>& changes) {
+  Hardware3D& h = hardware();
+  h.forget_screens();
+  CHECK(base.draw());
+  const std::vector<u32> wanted = read();
+  CHECK(!base.draw() && read() == wanted);
+  for (const Change& c : changes) {
+    ScreenInputs changed = base;
+    c.make(changed);
+    const bool drawn = changed.draw();
+    const std::vector<u32> pixels = read();
+    CHECK(!changed.draw() && read() == pixels);
+    h.forget_screens();
+    CHECK(changed.draw());
+    const bool fresh = read() == pixels, other = pixels != wanted;
+    const bool back = base.draw() && read() == wanted && !base.draw();
+    if (!drawn || !fresh || !other || !back)
+      std::printf("    %s: %s, %s a fresh drawing, %s the picture before; %s\n", c.what, drawn ? "drawn" : "not drawn",
+                  fresh ? "as" : "not as", other ? "not" : "the same as", back ? "back again" : "not back again");
+    CHECK(drawn && fresh && other && back);
+  }
+}
+
+}  // namespace
+
+TEST(hardware_shows_a_screen_again_only_with_all_that_goes_into_it_the_same) {
+  using bd::nds::DisplayEngine;
+  Hardware3D& h = hardware();
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9}) {
+    h.set_wide(aspect);
+    // Two scenes (static: the changes below are plain functions), with
+    // outlines and fog.
+    static const bd::nds::HardwareScene* scenes[2];
+    static bd::nds::HardwareScene kept_scenes[2];
+    for (int k = 0; k < 2; ++k) {
+      Frame f;
+      f.control(PolygonRenderer::kEdgeMarking | PolygonRenderer::kFog | 4 << PolygonRenderer::kFogShift);
+      f.io.write(PolygonRenderer::kFogColour, 4, 31 | 31u << 16);
+      for (u32 i = 0; i < 32; ++i) f.io.write(PolygonRenderer::kFogTable + i, 1, 2 * i);
+      cave(f);
+      if (k == 1)
+        f.polygon({Frame::vertex(180, 5, 63, 0x100), Frame::vertex(180, 40, 63, 0x100), Frame::vertex(240, 40, 63, 0x100)},
+                  kOpaque | number(3));
+      kept_scenes[k] = f.fresh_scene(aspect.wide());
+      scenes[k] = &kept_scenes[k];
+    }
+    // Captures of one colour each, in all the places there are.
+    h.forget_captures();
+    bd::nds::CaptureRecipe recipe;
+    for (const std::uint64_t n : {501, 502, 503, 504, 505}) {
+      const std::vector<u32> colour(static_cast<std::size_t>(kWidth) * kHeight, n == 501 ? 40u : 40u << 6);
+      REQUIRE(h.capture(*scenes[0], recipe, colour, n, 2, {501, 502, 0, 0}));
+    }
+    // The left third a 2D colour, the middle the capture under the 3D, the
+    // right the 3D alone.
+    ScreenInputs base;
+    base.scene = scenes[0];
+    base.capture = 501;
+    base.pixels.resize(static_cast<std::size_t>(kWidth) * kHeight);
+    for (std::size_t i = 0; i < base.pixels.size(); ++i)
+      base.pixels[i] = i % kWidth < 80 ? 20u << 12 : i % kWidth < 160 ? DisplayEngine::kCapturedBelow : DisplayEngine::kMark3D;
+    if (aspect.wide())
+      base.sides.assign(static_cast<std::size_t>(2 * DisplayEngine::kSideColumns) * kHeight, 9u << 6);
+    for (int y = 0; y < kHeight; ++y) {
+      base.lines.lines[static_cast<std::size_t>(y)].on = true;
+      base.lines.lines[static_cast<std::size_t>(y)].y0 = y * 256;
+    }
+    std::vector<Change> changes{
+        {"the scene", [](ScreenInputs& s) { s.scene = scenes[1]; }},
+        {"no scene", [](ScreenInputs& s) { s.scene = nullptr; }},
+        {"a pixel", [](ScreenInputs& s) { s.pixels[100 * kWidth + 20] = 63; }},
+        {"a mark", [](ScreenInputs& s) { s.pixels.back() = 1; }},
+        {"the scroll of a line", [](ScreenInputs& s) { s.scroll[90] = 12; }},
+        {"the capture", [](ScreenInputs& s) { s.capture = 502; }},
+        {"no capture", [](ScreenInputs& s) { s.capture = 0; }},
+        {"a line of the capture's map", [](ScreenInputs& s) { s.lines.lines[7].on = false; }},
+        {"the brightness", [](ScreenInputs& s) { s.brightness = 1 << 14 | 8; }},
+        {"the brightness by time", [](ScreenInputs& s) { s.brightness = 2 << 14 | 8, s.amount = 7.5f; }},
+        {"the scale", [](ScreenInputs& s) { s.scale = 3, s.capture = 0; }},
+    };
+    // (A change of scale lets go of the captures: last, and not come back
+    // from.)
+    const Change scale = changes.back();
+    changes.pop_back();
+    if (aspect.wide()) {
+      changes.push_back({"a side's pixel", [](ScreenInputs& s) { s.sides[50] = 63; }});
+      changes.push_back({"no sides", [](ScreenInputs& s) { s.sides.clear(); }});
+    }
+    check_changes(base, changes);
+
+    // The other screen's picture leaves this one's alone; the scene drawn
+    // anew for it does not.
+    CHECK(!base.draw());
+    const std::vector<u32> wanted = read();
+    ScreenInputs other = base;
+    other.pixels.assign(other.pixels.size(), 63u << 6);
+    CHECK(other.draw(1) && !base.draw() && read() == wanted && !other.draw(1));
+    other.scene = scenes[1];
+    CHECK(other.draw(1) && base.draw() && read() == wanted);
+    // The capture made again under the same number, of another colour.
+    const std::vector<u32> white(static_cast<std::size_t>(kWidth) * kHeight, 0x3FFFF);
+    REQUIRE(h.capture(*scenes[0], recipe, white, 501, 2, {501, 502, 0, 0}));
+    CHECK(base.draw() && read() != wanted && !base.draw());
+    // MSAA, and back.
+    h.set_anti_aliasing(4);
+    if (h.msaa_samples() > 1) CHECK(base.draw() && !base.draw());
+    h.set_anti_aliasing(1);
+    CHECK(base.draw() && !base.draw());
+    // The scale: other targets.
+    ScreenInputs larger = base;
+    scale.make(larger);
+    CHECK(larger.draw() && !larger.draw());
+    CHECK(read().size() == static_cast<std::size_t>(Hardware3D::picture_width(3, aspect)) * kHeight * 3);
+    CHECK(base.draw());
+    // Another console: nothing of the one before is used.
+    CHECK(!base.draw());
+    h.forget_captures();
+    CHECK(base.draw());
+    // The aspect.
+    h.set_wide(aspect.wide() ? bd::nds::kNotWide : bd::nds::kWide16x10);
+    CHECK(base.draw() && !base.draw());
+  }
+  h.set_wide(bd::nds::kNotWide);
+}
+
+// The same for a 2D picture drawn from an engine's lines: its registers,
+// the palette, the sprites, the HUD's moves and the video memory it reads;
+// not the memory that only the other engine reads.
+TEST(hardware_shows_a_2d_picture_again_only_with_all_the_engine_reads_the_same) {
+  Hardware3D& h = hardware();
+  static VideoMemory* video;
+  static bd::nds::Video2DRecorder* recorder;
+  // Video memory as a frame takes it; `during`: written while line 100 is
+  // drawn.
+  static const auto take = [](ScreenInputs& s, u32 during = 0) {
+    REQUIRE(recorder->place(*video));
+    recorder->begin(*video, true, true);
+    for (unsigned y = 0; y < kHeight; ++y) {
+      if (y == 100 && during != 0)
+        for (u32 at = during; at < during + 0x800; at += 4) video->write(at, 4, 0x07070707u);
+      recorder->line(*video, y);
+    }
+    REQUIRE(recorder->finish() == 0);
+    s.video = recorder->video_2d();
+  };
+  for (const bool is_second : {false, true}) {
+    // Backgrounds in bank A or C, sprites in bank E or D, an extended
+    // palette of the other engine's in I or F.
+    VideoMemory memory;
+    bd::nds::Video2DRecorder records;
+    video = &memory, recorder = &records;
+    memory.set_control(VideoMemory::kA, static_cast<std::uint8_t>(VideoMemory::kEnable | 1));
+    memory.set_control(VideoMemory::kC, static_cast<std::uint8_t>(VideoMemory::kEnable | 4));
+    memory.set_control(VideoMemory::kE, static_cast<std::uint8_t>(VideoMemory::kEnable | 2));
+    memory.set_control(VideoMemory::kD, static_cast<std::uint8_t>(VideoMemory::kEnable | 4));
+    // Both engines the same: tiles 1 to 32 of a colour each, a map of them
+    // at 0x8000 (background 3, 256 colours), and a sprite of colour 5.
+    for (const u32 base : {0x06000000u, 0x06200000u}) {
+      for (u32 tile = 1; tile <= 32; ++tile)
+        for (u32 i = 0; i < 64; i += 4) memory.write(base + tile * 64 + i, 4, tile * 0x01010101u);
+      for (u32 n = 0; n < 1024; ++n) memory.write(base + 0x8000 + n * 2, 2, n % 32 + 1);
+      for (u32 i = 0; i < 64; i += 4) memory.write(base + 0x400000 + 128 + i, 4, 0x05050505u);
+    }
+    ScreenInputs base;
+    base.by_lines = true;
+    base.frame.by_hardware = true;
+    base.frame.second_engine = is_second;
+    base.frame.palettes.assign(0x800, 0);  // Two copies, the first in use.
+    base.frame.sprites.assign(0x800, 0);
+    for (std::size_t n = 1; n < 0x400; ++n) base.frame.palettes[n] = static_cast<std::uint8_t>(n * 37);
+    base.frame.palettes[0x200 + 10] = 31;  // Sprites' colour 5.
+    base.frame.sprites[0] = 60, base.frame.sprites[1] = 1 << 5, base.frame.sprites[2] = 100, base.frame.sprites[4] = 4;
+    for (std::size_t y = 0; y < kHeight; ++y) {
+      base.frame.lines[y * bd::nds::Frame2D::kWords] = 1u << 16 | 1u << 11 | 1u << 12;
+      base.frame.lines[y * bd::nds::Frame2D::kWords + 2] = 0x1083u << 16;
+    }
+    take(base);
+    check_changes(
+        base, {
+                  {"a line's scroll", [](ScreenInputs& s) { s.frame.lines[50 * bd::nds::Frame2D::kWords + 6] = 4; }},
+                  {"a line's control", [](ScreenInputs& s) { s.frame.lines[191 * bd::nds::Frame2D::kWords] = 0; }},
+                  {"the palette", [](ScreenInputs& s) { s.frame.palettes[20] ^= 7; }},
+                  {"a line's palette", [](ScreenInputs& s) { s.frame.lines[9 * bd::nds::Frame2D::kWords + 21] = 1; }},
+                  {"a sprite", [](ScreenInputs& s) { s.frame.sprites[2] = 120; }},
+                  {"a part the wide HUD moves",
+                   [](ScreenInputs& s) {
+                     bd::nds::HudPlan plan;
+                     plan.add_area(0, 80, 64, 88, 24, 1u << 3);
+                     plan.on = true;
+                     plan.to_words(s.frame.hud.data());
+                   }},
+                  {"the processor's picture",
+                   [](ScreenInputs& s) {
+                     s.by_lines = false;
+                     s.pixels.assign(static_cast<std::size_t>(kWidth) * kHeight, 63u << 6);
+                   }},
+              });
+    // Video memory it reads: a tile, the map, the sprite, and a line's
+    // change to a tile. Each on the last (the versions only go up), and
+    // drawn again once with nothing changed.
+    std::vector<u32> was = read();
+    const u32 own = is_second ? 0x06200000 : 0x06000000, others = is_second ? 0x06000000 : 0x06200000;
+    ScreenInputs s = base;
+    CHECK(!s.draw());
+    for (const u32 at : {own + 3 * 64, own + 0x8000 + 4, own + 0x400000 + 128}) {
+      memory.write(at, 2, 0x0101);
+      take(s);
+      CHECK(s.draw());
+      const std::vector<u32> now = read();
+      CHECK(now != was);
+      h.forget_screens();
+      CHECK(s.draw() && read() == now && !s.draw());
+      was = now;
+    }
+    // What only the other engine reads: not drawn again, and right when that
+    // engine is drawn next.
+    for (const u32 at : {others + 5 * 64, others + 0x8000 + 8, others + 0x400000 + 128}) {
+      memory.write(at, 2, 0x0202);
+      take(s);
+      CHECK(!s.draw() && read() == was);
+    }
+    take(s, others + 6 * 64);
+    CHECK(!s.draw() && read() == was);
+    ScreenInputs of_other = s;
+    of_other.frame.second_engine = !is_second;
+    CHECK(of_other.draw(1));
+    const std::vector<u32> others_picture = read(1);
+    h.forget_captures();  // Video memory sent whole again.
+    CHECK(of_other.draw(1) && read(1) == others_picture);
+    CHECK(s.draw() && read() == was);
+    // Changed while the lines are drawn: drawn each time, and again when
+    // the next frame has it from the start.
+    take(s, own + 6 * 64);
+    CHECK(s.draw() && s.draw());
+    const std::vector<u32> during = read();
+    CHECK(during != was);
+    take(s);
+    CHECK(s.draw() && read() != during && !s.draw());
+    was = read();
+    // Targets made anew hold no picture, though nothing it is made of has
+    // changed.
+    h.set_anti_aliasing(4);
+    if (h.msaa_samples() > 1) CHECK(s.draw() && read() == was && !s.draw());
+    h.set_anti_aliasing(1);
+    CHECK(s.draw() && read() == was && !s.draw());
+    h.set_wide(bd::nds::kWide16x9);
+    CHECK(s.draw() && !s.draw());
+    h.set_wide(bd::nds::kNotWide);
+    CHECK(s.draw() && read() == was && !s.draw());
+    // Two banks change places: the same memory, read elsewhere.
+    if (!is_second) {
+      const auto place = [&](VideoMemory::Bank bank, unsigned offset) {
+        memory.set_control(bank, static_cast<std::uint8_t>(VideoMemory::kEnable | 1 | offset << 3));
+      };
+      place(VideoMemory::kB, 1);
+      take(s);
+      s.draw();
+      CHECK(!s.draw() && read() == was);
+      place(VideoMemory::kB, 0);
+      place(VideoMemory::kA, 1);
+      take(s);
+      CHECK(s.draw() && read() != was);
+      place(VideoMemory::kB, 1);
+      place(VideoMemory::kA, 0);
+      take(s);
+      CHECK(s.draw() && read() == was);
+    }
+    // Its memory put elsewhere.
+    memory.set_control(is_second ? VideoMemory::kC : VideoMemory::kA, VideoMemory::kEnable);
+    take(s);
+    CHECK(s.draw() && read() != was);
+    was = read();
+    // A bank shown as it is (display mode 2): plain memory.
+    if (!is_second) {
+      for (std::size_t y = 0; y < kHeight; ++y) s.frame.lines[y * bd::nds::Frame2D::kWords] = 2u << 16;
+      take(s);
+      CHECK(s.draw() && !s.draw());
+      was = read();
+      memory.write(0x06800000 + 2 * (90 * kWidth + 30), 2, 0x7FFF);
+      take(s);
+      CHECK(s.draw() && read() != was);
+    }
+  }
+}
+
+// A smaller picture (downscaled()) is made again only of another picture or
+// other columns of it.
+TEST(hardware_downscales_the_same_picture_once) {
+  Hardware3D& h = hardware();
+  Frame f;
+  f.control(PolygonRenderer::kEdgeMarking);
+  cave(f);
+  ScreenInputs s;
+  s.scene = &f.fresh_scene();
+  s.scale = 4;
+  s.pixels.assign(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  h.forget_screens();
+  CHECK(s.draw());
+  const auto smaller = [&](float from, float across, int width, int height) {
+    const std::uint64_t before = passes();
+    REQUIRE(h.downscaled(0, from, across, width, height) != nullptr);
+    return passes() != before;
+  };
+  std::vector<u32> first, second, third;
+  CHECK(smaller(0, 1024, 256, 192) && h.read_downscaled(0, first));
+  CHECK(!smaller(0, 1024, 256, 192));
+  CHECK(!s.draw() && !smaller(0, 1024, 256, 192));
+  CHECK(h.read_downscaled(0, second) && second == first);
+  // Another picture; the first again; other columns; another size.
+  s.pixels[0] = 63;
+  CHECK(s.draw() && smaller(0, 1024, 256, 192) && h.read_downscaled(0, second) && second != first);
+  s.pixels[0] = bd::nds::DisplayEngine::kMark3D;
+  CHECK(s.draw() && smaller(0, 1024, 256, 192) && h.read_downscaled(0, third) && third == first);
+  CHECK(smaller(8, 1000, 256, 192) && !smaller(8, 1000, 256, 192));
+  CHECK(smaller(8, 1000, 300, 200) && !smaller(8, 1000, 300, 200));
+}
+
+// --check-2d's check of all this: a picture that would be shown again is
+// drawn anew, and is the same.
+TEST(hardware_checks_the_screens_shown_again) {
+  Hardware3D& h = hardware();
+  Frame f;
+  cave(f);
+  ScreenInputs s;
+  s.scene = &f.fresh_scene();
+  s.pixels.assign(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  h.forget_screens();
+  CHECK(s.draw());
+  h.set_check_reuse(true);
+  const std::uint64_t checked = h.reuses_checked(), wrong = h.reuses_wrong();
+  CHECK(s.draw() && s.draw());
+  h.set_check_reuse(false);
+  CHECK(h.reuses_checked() == checked + 2 && h.reuses_wrong() == wrong);
+  CHECK(!s.draw());
 }

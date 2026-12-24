@@ -377,7 +377,8 @@ hardware then draws the two 2D engines' pictures too, as the processor would,
 except in frames where a display capture needs the processor's; *2D by the
 processor* (the launcher's Debug page) or `--processor-2d` leaves them to the
 processor, and `--check-2d` has the processor draw them as well and logs the
-frames whose pictures differ. Either way the 3D layer is moved across by
+frames whose pictures differ (and it draws anew each screen that would be
+shown again as it is, below, and logs one that has changed). Either way the 3D layer is moved across by
 background 0's scroll (BG0HOFS, nine bits with a sign; its scroll down does
 nothing), line by line, as the DS moves it (GBATEK; melonDS's
 `GPU3D::GetLine`): the 3D picture is 256 pixels of a ring of 512, so a
@@ -1250,6 +1251,45 @@ captures, the 2D lines, the bus) are each under 0.7 %. Native versions of
 the game's functions in place of the translated ones would therefore save
 less than 1 % of the time, and none was made: the time is in the graphics
 work, which a graphics card does in a small part of a frame.
+
+### Work the GPU is spared
+
+The amounts below are passes and pixels, not times: they are the same on
+every machine. The frame log counts them for each frame: `gpu_passes` (what
+`Hardware3D` draws; not copies, nor SDL's drawing into the window),
+`gpu_pixels` (the pixels of the pictures those passes draw into, each point
+of a pixel with MSAA) and `screens_reused`.
+
+- **A screen that would come out as it is, is not drawn again.** The game
+  makes a new 3D scene every second frame at most, and menus and the other
+  screen often stand still, but each screen was drawn each frame.
+  `Hardware3D::draw()` now keeps what the last picture of each screen was
+  made of (`Made`) and gives that picture again when all of it is the same
+  (`update_made()`): then nothing goes up, and neither the 2D pass (49,152
+  pixels) nor compose (49,152 times the scale squared; 786,432 at 4x) runs.
+  The picture made smaller for the window (`downscaled()`) and the one
+  enlarged for *Sharp pixels, smooth edges* are kept with it.
+  What is compared:
+
+  | What goes in | Compared as |
+  | --- | --- |
+  | The 3D scene, its fog, depths, numbers, coverage and outlines | the scene's serial, and which drawing of it the targets hold |
+  | The capture put in | a number given each time a capture is made; its map line by line |
+  | The processor's 2D and its sides | pixel by pixel |
+  | The 2D the GPU draws: registers of each line, palettes, sprites, the HUD's moves | byte by byte |
+  | Video memory | where the pages the engine reads are, and their versions (`Video2D::versions`); written while the lines are drawn: drawn, not compared |
+  | Brightness (also by time, *Frame rate*), effects, the 3D layer's scroll | byte by byte |
+  | Scale, aspect, MSAA | new targets forget the pictures; so do another console and a reset of the graphics device |
+
+  Only the contents count, not the frame or the packet they come in, so
+  frames left out with *Worker threads* change nothing. A capture is always
+  made. What is compared or copied for a screen is at most the 2D's own
+  bytes (about 25 KB of lines and tables, or 264 KB of the processor's
+  pixels), less than was sent to the GPU for it before.
+  `tests/test_hardware_3d.cpp` changes each of these alone and compares
+  the picture with one drawn anew, and checks that no pass runs with
+  nothing changed. How often a screen stands still in the game has not been
+  measured: `screens_reused` says it.
 
 ### The thread model
 
