@@ -265,6 +265,9 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;  // The geometry engine has culled.
     info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    // The device is made without depth clamping (SDL's renderer leaves it
+    // off), and every depth is within the picture's.
+    info.rasterizer_state.enable_depth_clip = true;
     info.depth_stencil_state.enable_depth_test = kind != Kind::ShadowClear && kind != Kind::ShadowGuard;
     info.depth_stencil_state.enable_depth_write = kind == Kind::Opaque || kind == Kind::Translucent;
     info.depth_stencil_state.compare_op =
@@ -394,6 +397,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_dep
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.rasterizer_state.enable_depth_clip = true;
     info.target_info.color_target_descriptions = &target;
     info.target_info.num_color_targets = 1;
     compose_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
