@@ -679,6 +679,9 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
     for (const auto& [what, count] : console.polygon_renderer().notes())
       log::writef(log::Level::Info, "game", "asked of the 3D hardware and not done: %s (%" PRIu64 " frames)", what.c_str(),
                   count);
+    for (const auto& [what, count] : console.second_processor().not_carried_out())
+      log::writef(log::Level::Info, "game", "asked of the second processor and not done: %s (%" PRIu64 " times)",
+                  what.c_str(), count);
     {
       const nds::SoundDriver& sound = console.sound_driver();
       for (std::uint32_t n = 0; n < nds::SoundDriver::kCommands; ++n)

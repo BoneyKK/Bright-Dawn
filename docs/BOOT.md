@@ -148,6 +148,22 @@ not run but is the reference for what the main program expects:
   values, so it cannot succeed on all ones.) This game's main program
   ignores the answer word.
 
+- The services with no stand-in: 4 (firmware storage), 5, 8 (power), 9
+  (microphone), 10, 14, 16, 17, and service 12's requests other than a reset.
+  The clock (date and time) is behind one of them. Which requests the
+  program takes there, what it answers and where it leaves the date have
+  not been read from it, so nothing is answered: a wrong answer could do
+  more harm than none. No run described here sent a word to any of them.
+  What a run does send is kept: `bdtool boot` prints it, and the game's log
+  has it at the end of a run ("asked of the second processor and not
+  done"), as the request's number and pieces for services 4, 8 and 9, which
+  share the touch screen's handler, and as the whole word for the others.
+  That is what a stand-in for them has to start from. The hardware behind
+  them is documented (GBATEK: the clock chip's date and time registers; the
+  power chip's bits for the sound amplifier, the two backlights and
+  switching off, and its battery state); the words between the two programs
+  are not.
+
 - The buttons wired to the second processor. Its program reads its own
   button register from a timer, every four milliseconds, and leaves X, Y and
   the lid sensor in a word at `0x027FFFA8` in the form the main program's

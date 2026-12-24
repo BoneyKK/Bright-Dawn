@@ -530,3 +530,40 @@ TEST(second_processor_notes_a_request_to_reset) {
   CHECK(SecondProcessor::word(12, false, SecondProcessor::kSystemReset << 8) == 0x0004000C);
   CHECK(f.ipc.waiting_words() == 0);  // Not answered: the console is started anew.
 }
+
+TEST(second_processor_names_what_was_asked_of_services_without_a_stand_in) {
+  Fixture f;
+  // Power takes its requests in pieces, as the touch screen does: named once
+  // the last piece is there, whatever the pieces are.
+  f.send(SecondProcessor::word(8, false, 0x02000000 | 0x6312));
+  CHECK(f.second.not_carried_out().empty());
+  f.send(SecondProcessor::word(8, false, 0x01010000 | 0xBEEF));
+  CHECK(f.second.not_carried_out().size() == 1);
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x63 (0x6312 0xBEEF), which has no stand-in") == 1);
+  // The same again is counted, and a request of one piece leaves none behind.
+  f.send(SecondProcessor::word(8, false, 0x02000000 | 0x6312));
+  f.send(SecondProcessor::word(8, false, 0x01010000 | 0xBEEF));
+  f.send(SecondProcessor::word(8, false, 0x03000000 | 0x6000));
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x63 (0x6312 0xBEEF), which has no stand-in") == 2);
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x60 (0x6000), which has no stand-in") == 1);
+  // A service whose requests are not known: the word as it came.
+  f.send(SecondProcessor::word(5, false, 0x1234));
+  CHECK(f.second.not_carried_out().at("service 5: word 0x00048D05, which has no stand-in") == 1);
+  // The pieces a touch screen request is being built from are its own.
+  f.send(SecondProcessor::word(6, false, 0x02000000 | 0x0105));
+  f.send(SecondProcessor::word(8, false, 0x03000000 | 0x6100));
+  f.send(SecondProcessor::word(6, false, 0x01010000 | 0x0000));
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 2));
+  // Nothing was answered or changed in memory for any of them.
+  CHECK(f.ipc.waiting_words() == 0 && f.written.empty());
+  CHECK(f.second.unanswered_by_service().at(8) == 6 && f.second.unanswered_by_service().at(5) == 1);
+}
+
+TEST(second_processor_names_only_so_many_unanswered_requests) {
+  Fixture f;
+  for (std::uint32_t i = 0; i < 1000; ++i) f.send(SecondProcessor::word(10, true, i));
+  CHECK(f.second.not_carried_out().size() == 65);
+  CHECK(f.second.not_carried_out().at("further requests to services that have no stand-in") == 1000 - 64);
+  f.send(SecondProcessor::word(10, true, 0));  // One of those named: still counted by name.
+  CHECK(f.second.not_carried_out().at("service 10: word 0x0000002A, which has no stand-in") == 2);
+}

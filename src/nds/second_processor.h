@@ -40,8 +40,13 @@
 //   runs it, as a reset loads the game from the cartridge anew.
 //
 // Words for the other services the program handles are recorded and not
-// answered. An answer is sent the moment the request arrives; on a console
-// it takes the second processor some time.
+// answered, the clock and power among them: what their requests mean has not
+// been read from the program, and an answer made up here could be worse than
+// none. What was asked is kept word for word (not_carried_out()), so that a
+// run which asks shows what is needed.
+//
+// An answer is sent the moment the request arrives; on a console it takes
+// the second processor some time.
 #pragma once
 
 #include <cstdint>
@@ -71,6 +76,12 @@ class SecondProcessor : public IpcPeer {
   static constexpr std::uint32_t word(unsigned service, bool flag, std::uint32_t data) {
     return (service & 0x1Fu) | (flag ? 0x20u : 0u) | (data << 6);
   }
+
+  // Services without a stand-in that take their requests as the touch
+  // screen's does (below).
+  static constexpr unsigned kFirmwareService = 4;
+  static constexpr unsigned kPowerService = 8;
+  static constexpr unsigned kMicrophoneService = 9;
 
   static constexpr unsigned kTouchService = 6;
   // Requests to the touch screen service.
@@ -214,8 +225,11 @@ class SecondProcessor : public IpcPeer {
   const std::map<unsigned, std::uint64_t>& unanswered_by_service() const { return unanswered_by_service_; }
   // Whether the main program asked for the console to be reset.
   bool reset_asked() const { return reset_asked_; }
-  // Requests to a service that has a stand-in which could not be carried
-  // out, in words, with how often each came. Nothing was answered to these.
+  // Requests that could not be carried out, in words, with how often each
+  // came. Nothing was answered to these. For a service that has no stand-in
+  // the request itself is named: its number and pieces where the service
+  // takes them so (firmware storage, microphone and power, as the touch
+  // screen does), its word where that is not known.
   const std::map<std::string, std::uint64_t>& not_carried_out() const { return not_carried_out_; }
   // Words sent to the main program.
   std::uint64_t words_answered() const { return words_answered_; }
@@ -223,12 +237,19 @@ class SecondProcessor : public IpcPeer {
 
  private:
   static constexpr std::size_t kFirstWordsKept = 64;
+  // Requests without a stand-in named one by one; any further one that is
+  // not among them is only counted.
+  static constexpr std::size_t kRequestsNamed = 64;
+  // The largest number of pieces a request is built from.
+  static constexpr std::size_t kPieces = 16;
   // "No block yet, and the next word is a request number."
   static constexpr std::uint32_t kNoCartridgeBlock = 0x80000000;
 
   void send(std::uint32_t word);
   void write(std::uint32_t address, unsigned size, std::uint32_t value);
   void touch_word(std::uint32_t data);
+  // Records a word for a service that has no stand-in.
+  void note_unanswered(unsigned service, bool flag, std::uint32_t data);
   void cartridge_word(std::uint32_t data);
   void second_slot_word(std::uint32_t data);
   void cartridge_request();
@@ -246,7 +267,7 @@ class SecondProcessor : public IpcPeer {
   bool handshake_done_ = false;
   bool reset_asked_ = false;
   // The touch screen service: the pieces of the request being received.
-  std::uint16_t touch_pieces_[16] = {};
+  std::uint16_t touch_pieces_[kPieces] = {};
   bool touched_ = false;
   unsigned touch_x_ = 0, touch_y_ = 0;
   // The cartridge service's two words of state, as the program keeps them.
@@ -255,6 +276,10 @@ class SecondProcessor : public IpcPeer {
   std::map<unsigned, std::uint64_t> words_by_service_;
   std::map<unsigned, std::uint64_t> unanswered_by_service_;
   std::map<std::string, std::uint64_t> not_carried_out_;
+  // The requests being received by the services that share the touch screen
+  // service's handler and have no stand-in, by service: the pieces so far.
+  std::map<unsigned, std::vector<std::uint16_t>> pieces_;
+  std::size_t requests_named_ = 0;
   std::vector<std::uint32_t> first_words_;
   std::uint64_t words_answered_ = 0;
   std::uint64_t interrupts_requested_ = 0;

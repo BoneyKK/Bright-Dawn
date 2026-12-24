@@ -1,6 +1,8 @@
 #include "nds/second_processor.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
 
 #include "debug/frame_log.h"
 
@@ -111,10 +113,49 @@ void SecondProcessor::word_sent(std::uint32_t word) {
   }
   if ((kServices >> service) & 1u) {
     ++unanswered_by_service_[service];
+    note_unanswered(service, flag, data);
     return;
   }
   // No handler: the word goes back marked, unless it came marked.
   if (!flag) send(word | 0x20u);
+}
+
+void SecondProcessor::note_unanswered(unsigned service, bool flag, std::uint32_t data) {
+  const char* const name = service == kFirmwareService     ? " (firmware storage)"
+                           : service == kMicrophoneService ? " (microphone)"
+                           : service == kPowerService      ? " (power)"
+                                                           : "";
+  std::string what = "service " + std::to_string(service) + name + ": ";
+  char number[24];
+  if (*name != '\0' && !flag) {
+    // These take their requests as the touch screen's service does.
+    std::vector<std::uint16_t>& pieces = pieces_[service];
+    if (data & kPieceFirst) pieces.clear();
+    const std::size_t at = (data >> 16) & 0xFu;
+    if (pieces.size() <= at) pieces.resize(at + 1);
+    pieces[at] = static_cast<std::uint16_t>(data);
+    if ((data & kPieceLast) == 0) return;
+    std::snprintf(number, sizeof number, "request 0x%02X (", static_cast<unsigned>(pieces[0] >> 8));
+    what += number;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      std::snprintf(number, sizeof number, "%s0x%04X", i == 0 ? "" : " ", static_cast<unsigned>(pieces[i]));
+      what += number;
+    }
+    what += ")";
+    pieces.clear();
+  } else {
+    std::snprintf(number, sizeof number, "word 0x%08" PRIX32, word(service, flag, data));
+    what += number;
+  }
+  what += ", which has no stand-in";
+  if (not_carried_out_.find(what) == not_carried_out_.end()) {
+    if (requests_named_ == kRequestsNamed) {
+      what = "further requests to services that have no stand-in";
+    } else {
+      ++requests_named_;
+    }
+  }
+  ++not_carried_out_[what];
 }
 
 void SecondProcessor::second_slot_word(std::uint32_t data) {
