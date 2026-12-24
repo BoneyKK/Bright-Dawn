@@ -189,6 +189,23 @@ TEST(console_runs_dma_at_the_blanks_of_the_display) {
   CHECK(console.dma().statistics().transfers == 193 + 1 + 2);
 }
 
+TEST(console_runs_dma_in_step_with_the_display) {
+  //   02000000  b    .
+  const bd::nds::Program program = program_of({0xEAFFFFFE});
+  bd::nds::Console console(program, kNoTranslations);
+  CHECK(console.direct_boot().ok());
+  // Every line: the line counter to the next place in memory.
+  constexpr std::uint32_t kPlace = 0x02200000;
+  console.io().write(0x040000B0, 4, 0x04000006);
+  console.io().write(0x040000B4, 4, kPlace);
+  console.io().write(0x040000B8, 4, 0x80000000 | (3u << 27) | (1u << 25) | (2u << 23) | 1);
+  CHECK(console.run(263 * 2130).reason == bd::nds::StopReason::InstructionLimit);
+  CHECK(console.dma().statistics().transfers == 192);
+  CHECK(console.bus().read16(kPlace) == 2 && console.bus().read16(kPlace + 2 * 191) == 193);
+  CHECK(console.bus().read16(kPlace + 2 * 192) == 0);
+  CHECK((console.io().read(0x040000B8, 4) & 0x80000000) == 0);
+}
+
 TEST(console_makes_the_processor_wait_while_the_3d_queue_is_full) {
   //   02000000  b    .
   const bd::nds::Program program = program_of({0xEAFFFFFE});
