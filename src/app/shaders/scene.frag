@@ -39,6 +39,10 @@ layout(location = 2) flat in uvec4 v_info;
 layout(location = 3) in float v_w_depth;
 layout(location = 4) noperspective in vec3 v_corner;
 layout(location = 5) noperspective in vec2 v_place;
+// With MSAA, a pixel the polygon covers in part can have its middle, where
+// v_texel is taken, past the polygon's edge: the texel there is another
+// part's of the texture. This is taken where the polygon is.
+layout(location = 6) centroid in vec2 v_texel_inside;
 
 layout(location = 0) out vec4 o_colour;
 layout(location = 1) out vec4 o_fog;
@@ -229,8 +233,9 @@ void main() {
   if ((flags & 4u) != 0u) {
     ivec2 size = ivec2(int(v_info.y & 0xFFFFu), int(v_info.y >> 16));
     ivec2 place = ivec2(int(v_info.x & 0xFFFFu), int(v_info.x >> 16));
-    vec2 at = v_texel;
+    vec2 at = v_texel_inside;
     if ((flags & 1024u) != 0u && abs(across) > 1e-6 && abs(down) > 1e-6) {
+      at = v_texel;
       const vec2 inside = fract(v_place);
       // The DS's coordinates are whole sixteenths of a texel: one that is
       // on a texel's first is not taken as the one before for want of
@@ -242,7 +247,7 @@ void main() {
                                       : atlas_texel(ivec2(floor(at)), place, size, flags);
     const uint captured = (flags >> 12) & 15u;
     if (captured != 0u && texel.a > 0.0)
-      texel.rgb = captured_texel(v_texel, ivec2(floor(at)), size, flags, u_captured[captured - 1u], texel.rgb);
+      texel.rgb = captured_texel(v_texel_inside, ivec2(floor(at)), size, flags, u_captured[captured - 1u], texel.rgb);
     if (mode == 0u) {
       colour = texel * v_colour;
     } else if (mode == 1u) {

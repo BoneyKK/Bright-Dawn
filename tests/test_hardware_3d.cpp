@@ -691,6 +691,43 @@ TEST(hardware_msaa_shows_no_2d_along_an_edge_over_translucent_3d) {
   h.set_anti_aliasing(1);
 }
 
+// With MSAA a pixel at a polygon's edge can have its middle past the edge:
+// its texel is still the polygon's, not the one beside it in the texture (a
+// model's textures hold many parts side by side).
+TEST(hardware_msaa_takes_no_texel_past_a_polygon_s_edge) {
+  constexpr int kScale = 4;
+  Hardware3D& h = hardware();
+  for (const auto filter : {PolygonRenderer::TextureFilter::Nearest, PolygonRenderer::TextureFilter::Bilinear}) {
+    h.set_anti_aliasing(4);
+    Frame f;
+    f.r.set_texture_filter(filter);
+    // Red in its left half, green in its right.
+    f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+    for (u32 i = 0; i < 32 * 32; ++i) f.video.write(0x06800000 + i * 2, 2, i % 32 < 16 ? 0x801F : 0x83E0);
+    f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+    f.control(PolygonRenderer::kTextures);
+    const auto at = [&](int x, int y, int s, int t, int w) {
+      Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x100000, w);
+      v.s = static_cast<std::int16_t>(s * 16), v.t = static_cast<std::int16_t>(t * 16);
+      return v;
+    };
+    // The red half alone, on a polygon whose sides slant.
+    const Vertex corners[4] = {at(30, 20, 0, 0, 0x1000), at(20, 150, 0, 32, 0x1200), at(70, 160, 16, 32, 0x1400),
+                               at(90, 30, 16, 0, 0x1300)};
+    f.polygon(corners, 4, kOpaque | number(1), 7u << 26 | 2u << 20 | 2u << 23);
+    const std::vector<u32> pixels = f.graphics_hardware(kScale);
+    int green = 0, red = 0;
+    for (const u32 p : pixels) {
+      green += ((p >> 8) & 255) != 0 ? 1 : 0;
+      red += (p & 255) != 0 ? 1 : 0;
+    }
+    if (green != 0) std::printf("    %d pixels have some of the green beside it\n", green);
+    CHECK(red > 50 * 100 * kScale * kScale);
+    CHECK(green == 0);
+  }
+  h.set_anti_aliasing(1);
+}
+
 // Above 1x, outlines are as thick on every side: one DS pixel (4 pixels at
 // 4x) across a straight edge and across a slanting one, measured square to
 // the edge, soft on the inner side; none along an edge two polygons of one

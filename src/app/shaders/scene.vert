@@ -22,6 +22,7 @@ layout(location = 2) flat out uvec4 v_info;
 layout(location = 3) out float v_w_depth;  // The depth, taken across with perspective.
 layout(location = 4) noperspective out vec3 v_corner;
 layout(location = 5) noperspective out vec2 v_place;  // Where on the DS's screen, in its pixels.
+layout(location = 6) out vec2 v_texel_inside;  // As v_texel, but never past the polygon's edge (scene.frag).
 
 layout(set = 1, binding = 0) uniform Scene { vec4 u_across; };
 
@@ -30,6 +31,7 @@ void main() {
   // w is in 4096ths, and at most 24 bits of them, as scene.frag has it.
   if (u_across.y > 0.5) gl_Position.z = max(1.0 / 4096.0, a_position.w / 16777215.0);
   v_texel = a_texel;
+  v_texel_inside = a_texel;
   v_colour = a_colour;
   v_info = a_info;
   v_w_depth = a_position.z / a_position.w;
