@@ -26,8 +26,9 @@
 //   (report_buttons).
 // - Service 6, the touch screen: a request for one sample is answered with
 //   the state set through set_touch, and the request that sets how far apart
-//   readings may lie is accepted. Sampling at regular intervals is not
-//   implemented.
+//   readings may lie is accepted. Sampling at regular intervals runs on the
+//   console's time, once connected to it (connect_time); without it the
+//   request is recorded and not answered.
 //
 // - Service 7, sound: words go to the stand-in for the sound program
 //   (sound_driver.h), if one is connected.
@@ -59,11 +60,12 @@
 #include "nds/ipc.h"
 #include "nds/save_memory.h"
 #include "nds/sound_driver.h"
+#include "nds/timeline.h"
 #include "nds/user_settings.h"
 
 namespace bd::nds {
 
-class SecondProcessor : public IpcPeer {
+class SecondProcessor : public IpcPeer, public Timeline::Source {
  public:
   // The word in main memory where the second processor marks which of its
   // services are ready, one bit per service number.
@@ -89,6 +91,10 @@ class SecondProcessor : public IpcPeer {
   static constexpr unsigned kTouchSampleRegularly = 1;
   static constexpr unsigned kTouchStopSampling = 2;
   static constexpr unsigned kTouchSetTolerance = 3;
+  // What a sample taken by regular sampling is announced as: an answer to
+  // this request, which the main program never makes itself.
+  static constexpr unsigned kTouchRegularSample = 0x10;
+  static constexpr unsigned kTouchMostSamplesPerFrame = 4;
   // Results of a touch screen request, in the answer's low byte.
   static constexpr unsigned kTouchDone = 0;
   static constexpr unsigned kTouchUnknownRequest = 1;
@@ -183,6 +189,13 @@ class SecondProcessor : public IpcPeer {
   // answered.
   void connect_sound(SoundDriver& sound);
 
+  // Gives the stand-in the console's time, which regular sampling of the
+  // touch screen runs on: a frame's lines are counted from time 0, as
+  // VideoTiming does. `timeline` must outlive this object.
+  void connect_time(Timeline& timeline);
+  Timeline::Time next_event() const override { return next_sample_; }
+  void run_until(Timeline::Time now) override;
+
   // What the second-processor program does with the console's settings when
   // it starts, before the main program can look: the settings block, the
   // network address and the wireless channels go to their places in main
@@ -248,6 +261,10 @@ class SecondProcessor : public IpcPeer {
   void send(std::uint32_t word);
   void write(std::uint32_t address, unsigned size, std::uint32_t value);
   void touch_word(std::uint32_t data);
+  // Leaves a sample of the touch screen for the main program.
+  void write_touch_sample();
+  // When the first regular sample after `now` is due.
+  Timeline::Time sample_after(Timeline::Time now) const;
   // Records a word for a service that has no stand-in.
   void note_unanswered(unsigned service, bool flag, std::uint32_t data);
   void cartridge_word(std::uint32_t data);
@@ -270,6 +287,11 @@ class SecondProcessor : public IpcPeer {
   std::uint16_t touch_pieces_[kPieces] = {};
   bool touched_ = false;
   unsigned touch_x_ = 0, touch_y_ = 0;
+  // Regular sampling: samples per frame (0: not running), the display line
+  // the first is taken at, and when the next one is due.
+  Timeline* timeline_ = nullptr;
+  unsigned samples_per_frame_ = 0, sample_line_ = 0;
+  Timeline::Time next_sample_ = Timeline::kNever;
   // The cartridge service's two words of state, as the program keeps them.
   std::uint32_t cartridge_block_ = kNoCartridgeBlock;
   std::uint32_t cartridge_request_ = 0;

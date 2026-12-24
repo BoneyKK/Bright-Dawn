@@ -37,7 +37,7 @@ In `src/nds`:
 | Timers (`timers`) | All four, with the clock dividers, reload, counting another timer's overflows, and the overflow interrupt |
 | Buttons and lid (`keypad`) | The main program's button register, and the X and Y buttons and the lid sensor as the second processor passes them on. Nothing presses a button yet. The register that raises an interrupt on a button combination is not modelled |
 | Channel to the second processor (`ipc`) | The synchronisation value and the two queues of words, with their status bits, error flag and interrupt requests |
-| Second processor (`second_processor`) | Not a processor: a stand-in that answers the main program directly. It leaves the console's settings in memory (below), performs the start-up handshake, marks its services as ready, and receives words the way the game's second-processor program does. Of the services, four are there: requests to the cartridge (service 11), including those on the save memory, one-off samples of the touch screen (service 6), sound (service 7, next row), and the check of the second cartridge slot (service 13), which is empty. Every word for another service is recorded and not answered. See below |
+| Second processor (`second_processor`) | Not a processor: a stand-in that answers the main program directly. It leaves the console's settings in memory (below), performs the start-up handshake, marks its services as ready, and receives words the way the game's second-processor program does. Of the services, four are there: requests to the cartridge (service 11), including those on the save memory, samples of the touch screen, one or at regular intervals (service 6), sound (service 7, next row), and the check of the second cartridge slot (service 13), which is empty. Every word for another service is recorded and not answered. See below |
 | Sound program (`sound_driver`) | A stand-in for the part of the second processor's program that looks after sound: it takes the main program's lists of commands, carries out the ones that drive the hardware directly, runs the alarms, and keeps the block of memory the two programs share up to date. **It does not play sequences**, which is how the game plays its music: those commands are counted and not carried out. See below |
 | Sound hardware (`sound_hardware`) | The sixteen channels (sampled sound in three formats, square waves, noise), the mixer, the two capture units and the output stage, in steps of one output sample. Registers after GBATEK, mixing arithmetic after NooDS. Its output is counted, not played: there is no audio device yet. Limits are listed in its header |
 | Save memory (`save_memory`) | The cartridge's 256 KiB serial flash chip, by what its commands do: read, write, program, erase a sector. Blank in a new cartridge; `save_keeper` keeps it in a file between runs. Every operation completes at once |
@@ -108,8 +108,14 @@ not run but is the reference for what the main program expects:
   reports: no readings, neither usable. The touch state comes from
   `set_touch`; nothing sets it yet, so the screen is never touched. Setting
   the tolerance (request 3) is accepted. Sampling at regular intervals
-  (request 1) is not implemented; stopping it (request 2) is answered as
-  the program answers when it is not running.
+  (request 1: one to four samples a frame, from a display line on) runs on
+  the console's time: each sample is left in the same place and announced
+  by a word, an answer to request `0x10` (as NooDS sends it). Request 2
+  stops it; when it is not running, that is answered as the wrong state,
+  as the program answers it. That several samples a frame are spread evenly
+  over its lines, and what the program does when asked again while it runs,
+  is assumed. The game has not been seen to use it: it asks for a single
+  sample every frame.
 
 - Service 7, sound. The main program never touches the sound hardware. It
   builds lists of commands in main memory, each command six words (the

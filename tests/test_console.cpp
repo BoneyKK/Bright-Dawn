@@ -241,6 +241,34 @@ TEST(console_feeds_the_3d_queue_by_dma) {
   CHECK(console.geometry().matrix_mode() == 3);
 }
 
+TEST(console_samples_the_touch_screen_at_regular_intervals) {
+  //   02000000  b    .
+  const bd::nds::Program program = program_of({0xEAFFFFFE});
+  std::uint64_t first = 0;
+  for (int time = 0; time < 2; ++time) {
+    bd::nds::Console console(program, kNoTranslations);
+    CHECK(console.direct_boot().ok());
+    console.io().write(0x04000184, 2, 0x8000);
+    console.io().write(0x04000188, 4, bd::nds::SecondProcessor::word(6, false, 0x02000000 | 0x0101));
+    console.io().write(0x04000188, 4, bd::nds::SecondProcessor::word(6, false, 0x01010000 | 200));
+    CHECK(console.io().read(0x04100000, 4) == bd::nds::SecondProcessor::group_answer(1, 0));
+    // The touch of a frame is set at its vertical blank (line 192), so a
+    // sample at line 200 of the same frame has it.
+    std::vector<std::uint32_t> seen;
+    console.on_frame = [&] {
+      if (console.ipc().waiting_words() != 0) seen.push_back(console.bus().main_read(0x027FFFAA, 2));
+      console.set_touch(true, static_cast<unsigned>(console.video_timing().frames()), 0);
+      return true;
+    };
+    CHECK(console.run(0, 5).reason == bd::nds::StopReason::FrameLimit);
+    CHECK((seen == std::vector<std::uint32_t>{0x10, 0x20, 0x30, 0x40}));
+    CHECK(console.ipc().waiting_words() == 4);
+    // The same every time.
+    if (time == 0) first = console.state_hash();
+    CHECK(console.state_hash() == first);
+  }
+}
+
 TEST(console_draws_what_the_3d_engine_is_sent) {
   //   02000000  b    .
   const bd::nds::Program program = program_of({0xEAFFFFFE});
