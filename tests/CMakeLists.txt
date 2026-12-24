@@ -54,6 +54,7 @@ add_executable(bd_tests
   test_user_settings.cpp
   test_video_memory.cpp
   test_font.cpp
+  test_model.cpp
   test_texture_set.cpp
   test_formats.cpp
   test_debug_tools.cpp

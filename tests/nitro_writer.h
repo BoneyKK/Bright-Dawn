@@ -57,4 +57,53 @@ struct PaletteSpec {
 };
 Bytes tex0_block(const std::vector<TextureSpec>& textures, const std::vector<PaletteSpec>& palettes);
 
+// The 3D engine's commands, packed four to a word as meshes hold them.
+class MeshCommands {
+ public:
+  MeshCommands& add(unsigned command, const std::vector<std::uint32_t>& words = {});
+  // A corner with 16 bits a coordinate; begins and ends of corner lists.
+  MeshCommands& corner(double x, double y, double z);
+  MeshCommands& begin(unsigned kind) { return add(0x40, {kind}); }
+  MeshCommands& end() { return add(0x41); }
+  Bytes bytes() const;
+
+ private:
+  std::vector<std::pair<unsigned, std::vector<std::uint32_t>>> commands_;
+};
+
+struct NodeSpec {
+  std::string name;
+  std::vector<double> translation = {};  // Three numbers, or none.
+  // Nine numbers, row by row; or two, the numbers of a rotation about an
+  // axis, with its form and signs (as in the flags, from bit 4); or none.
+  std::vector<double> rotation = {};
+  unsigned form_and_signs = 0;
+  std::vector<double> scale = {};
+};
+struct MaterialSpec {
+  std::string name, texture, palette;
+  std::uint32_t diffuse_ambient = 0x7FFF, specular_emission = 0;
+  std::uint32_t attributes = 0x001F0080;  // Opaque, the front drawn, no lights.
+  std::uint32_t texture_word = 0;
+  unsigned width = 8, height = 8;
+  std::vector<double> texture_scale = {};  // Two numbers, or none.
+  std::vector<double> texture_move = {};
+};
+struct MeshSpec {
+  std::string name;
+  Bytes commands;
+};
+struct ModelSpec {
+  std::string name;
+  std::vector<NodeSpec> nodes;
+  std::vector<MaterialSpec> materials;
+  std::vector<MeshSpec> meshes;
+  Bytes drawing;  // The commands that draw it, without the last (1).
+  // For mixed matrices: twelve numbers each, three rows of four.
+  std::vector<std::array<double, 12>> inverse_binds = {};
+  double up_scale = 1;
+  unsigned scaling_rule = 0;
+};
+Bytes mdl0_block(const std::vector<ModelSpec>& models);
+
 }  // namespace bd_test

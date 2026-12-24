@@ -1,5 +1,6 @@
 #include "nitro_writer.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace bd_test {
@@ -111,6 +112,162 @@ Bytes tex0_block(const std::vector<TextureSpec>& textures, const std::vector<Pal
   w.append(tables.bytes).align(8);
   w.set32(0x38, static_cast<std::uint32_t>(w.size()));
   w.append(colours.bytes);
+  w.set32(4, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
+MeshCommands& MeshCommands::add(unsigned command, const std::vector<std::uint32_t>& words) {
+  commands_.push_back({command, words});
+  return *this;
+}
+
+MeshCommands& MeshCommands::corner(double x, double y, double z) {
+  const auto fixed = [](double v) { return static_cast<std::uint32_t>(std::lround(v * 4096)) & 0xFFFF; };
+  return add(0x23, {fixed(x) | fixed(y) << 16, fixed(z)});
+}
+
+Bytes MeshCommands::bytes() const {
+  ByteWriter w;
+  for (std::size_t i = 0; i < commands_.size(); i += 4) {
+    for (std::size_t n = i; n < i + 4; ++n) w.u8(n < commands_.size() ? commands_[n].first : 0);
+    for (std::size_t n = i; n < i + 4 && n < commands_.size(); ++n)
+      for (const std::uint32_t word : commands_[n].second) w.u32(word);
+  }
+  return w.bytes;
+}
+
+namespace {
+
+// A list of named offsets, counted from where the list starts less `before`,
+// and after it what each points to.
+Bytes named_offsets(const std::vector<std::pair<std::string, Bytes>>& items, std::size_t before, std::size_t gap = 0) {
+  std::size_t at = before + named_list_size(items.size(), 4) + gap;
+  std::vector<std::pair<std::string, Bytes>> entries;
+  ByteWriter contents;
+  for (const auto& [name, bytes] : items) {
+    entries.push_back({name, ByteWriter().u32(static_cast<std::uint32_t>(at + contents.size())).bytes});
+    contents.append(bytes).align(4);
+  }
+  Bytes out = named_list(entries);
+  out.insert(out.end(), gap, 0);
+  out.insert(out.end(), contents.bytes.begin(), contents.bytes.end());
+  return out;
+}
+
+Bytes node_bytes(const NodeSpec& node) {
+  ByteWriter w;
+  const bool about_axis = node.rotation.size() == 2;
+  w.u16((node.translation.empty() ? 1u : 0u) | (node.rotation.empty() ? 2u : 0u) | (node.scale.empty() ? 4u : 0u) |
+        (about_axis ? 8u : 0u) | node.form_and_signs << 4);
+  // The first number of a whole rotation; they go column by column.
+  w.fixed16(node.rotation.size() == 9 ? node.rotation[0] : 0);
+  for (const double v : node.translation) w.fixed32(v);
+  if (about_axis) w.fixed16(node.rotation[0]).fixed16(node.rotation[1]);
+  if (node.rotation.size() == 9)
+    for (const std::size_t i : {3u, 6u, 1u, 4u, 7u, 2u, 5u, 8u}) w.fixed16(node.rotation[i]);
+  for (const double v : node.scale) w.fixed32(v);
+  for (const double v : node.scale) w.fixed32(1 / v);
+  return w.bytes;
+}
+
+Bytes material_bytes(const MaterialSpec& m) {
+  ByteWriter w;
+  const bool matrix = !m.texture_scale.empty() || !m.texture_move.empty();
+  w.u16(0).u16(0).u32(m.diffuse_ambient).u32(m.specular_emission).u32(m.attributes).u32(0x3F1FF8FF);
+  w.u32(m.texture_word).u32(0xFFFFFFFF).u16(0);
+  w.u16((matrix ? 1u : 0u) | (m.texture_scale.empty() ? 2u : 0u) | 4u | (m.texture_move.empty() ? 8u : 0u) | 0x1FC0);
+  w.u16(m.width).u16(m.height).fixed32(1).fixed32(1);
+  for (const double v : m.texture_scale) w.fixed32(v);
+  for (const double v : m.texture_move) w.fixed32(v);
+  w.set16(2, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
+// The names of textures or palettes, each with the numbers of its materials.
+struct Pairing {
+  Bytes list, numbers;
+};
+Pairing pairing(const std::vector<MaterialSpec>& materials, std::string MaterialSpec::*name, std::size_t numbers_at) {
+  std::vector<std::pair<std::string, Bytes>> entries;
+  Pairing out;
+  for (const MaterialSpec& m : materials) {
+    if ((m.*name).empty()) continue;
+    bool there = false;
+    for (const auto& entry : entries) there = there || entry.first == m.*name;
+    if (there) continue;
+    ByteWriter entry;
+    entry.u16(static_cast<std::uint32_t>(numbers_at + out.numbers.size()));
+    unsigned count = 0;
+    for (std::size_t i = 0; i < materials.size(); ++i)
+      if (materials[i].*name == m.*name) out.numbers.push_back(static_cast<std::uint8_t>(i)), ++count;
+    entry.u8(count).u8(0);
+    entries.push_back({m.*name, entry.bytes});
+  }
+  out.list = named_list(entries);
+  return out;
+}
+
+Bytes materials_bytes(const std::vector<MaterialSpec>& materials) {
+  // The two lists of names come between the materials' list and the
+  // materials; their size does not depend on where the numbers are.
+  const std::size_t lists = 4 + named_list_size(materials.size(), 4);
+  const std::size_t texture_list = pairing(materials, &MaterialSpec::texture, 0).list.size();
+  const std::size_t palette_list = pairing(materials, &MaterialSpec::palette, 0).list.size();
+  const Pairing textures = pairing(materials, &MaterialSpec::texture, lists + texture_list + palette_list);
+  const Pairing palettes =
+      pairing(materials, &MaterialSpec::palette, lists + texture_list + palette_list + textures.numbers.size());
+  ByteWriter between;
+  between.append(textures.list).append(palettes.list).append(textures.numbers).append(palettes.numbers).align(4);
+  std::vector<std::pair<std::string, Bytes>> items;
+  for (const MaterialSpec& m : materials) items.push_back({m.name, material_bytes(m)});
+  Bytes list = named_offsets(items, 4, between.size());
+  std::copy(between.bytes.begin(), between.bytes.end(),
+            list.begin() + static_cast<std::ptrdiff_t>(named_list_size(items.size(), 4)));
+  ByteWriter w;
+  w.u16(static_cast<std::uint32_t>(lists)).u16(static_cast<std::uint32_t>(lists + texture_list)).append(list);
+  return w.bytes;
+}
+
+Bytes model_bytes(const ModelSpec& model) {
+  std::vector<std::pair<std::string, Bytes>> nodes, meshes;
+  for (const NodeSpec& n : model.nodes) nodes.push_back({n.name, node_bytes(n)});
+  for (const MeshSpec& m : model.meshes) {
+    ByteWriter w;
+    w.u16(0).u16(16).u32(0).u32(16).u32(static_cast<std::uint32_t>(m.commands.size())).append(m.commands);
+    meshes.push_back({m.name, w.bytes});
+  }
+  ByteWriter w;
+  for (int i = 0; i < 5; ++i) w.u32(0);
+  w.u8(0).u8(model.scaling_rule).u8(0).u8(static_cast<std::uint32_t>(nodes.size()));
+  w.u8(static_cast<std::uint32_t>(model.materials.size())).u8(static_cast<std::uint32_t>(meshes.size())).u8(1).u8(0);
+  w.fixed32(model.up_scale).fixed32(1 / model.up_scale);
+  for (int i = 0; i < 4; ++i) w.u16(0);     // Counts of corners and polygons.
+  for (int i = 0; i < 6; ++i) w.fixed16(0);  // A box around it.
+  w.fixed32(1).fixed32(1);
+  w.append(named_offsets(nodes, 0)).align(4);
+  w.set32(0x04, static_cast<std::uint32_t>(w.size()));
+  w.append(model.drawing).u8(1).align(4);
+  w.set32(0x08, static_cast<std::uint32_t>(w.size()));
+  w.append(materials_bytes(model.materials)).align(4);
+  w.set32(0x0C, static_cast<std::uint32_t>(w.size()));
+  w.append(named_offsets(meshes, 0)).align(4);
+  w.set32(0x10, static_cast<std::uint32_t>(w.size()));
+  for (const std::array<double, 12>& m : model.inverse_binds) {
+    for (std::size_t column = 0; column < 4; ++column)
+      for (std::size_t row = 0; row < 3; ++row) w.fixed32(m[row * 4 + column]);
+    for (int i = 0; i < 9; ++i) w.fixed32(i % 4 == 0 ? 1 : 0);
+  }
+  w.set32(0, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
+}  // namespace
+
+Bytes mdl0_block(const std::vector<ModelSpec>& models) {
+  std::vector<std::pair<std::string, Bytes>> items;
+  for (const ModelSpec& m : models) items.push_back({m.name, model_bytes(m)});
+  ByteWriter w;
+  w.text("MDL0").u32(0).append(named_offsets(items, 8));
   w.set32(4, static_cast<std::uint32_t>(w.size()));
   return w.bytes;
 }
