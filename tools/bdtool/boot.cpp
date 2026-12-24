@@ -330,8 +330,14 @@ int cmd_boot(const std::filesystem::path& source, std::uint64_t instruction_limi
     } else if (mode == static_cast<int>(nds::Dma::kStartHBlank)) {
       std::printf("  %" PRIu64 " started in mode %d, at the horizontal blank of each visible line\n",
                   dma.waiting_for_event[mode], mode);
+    } else if (mode == static_cast<int>(nds::Dma::kStartDisplay)) {
+      std::printf("  %" PRIu64 " started in mode %d, in step with the display's lines\n", dma.waiting_for_event[mode],
+                  mode);
+    } else if (mode == static_cast<int>(nds::Dma::kStartMainMemory)) {
+      std::printf("  %" PRIu64 " started in mode %d, feeding the display from main memory (which it does not show yet)\n",
+                  dma.waiting_for_event[mode], mode);
     } else {
-      std::printf("  %" PRIu64 " started in mode %d, which waits for an event that never comes yet\n",
+      std::printf("  %" PRIu64 " started in mode %d, by the second cartridge slot, which is empty: they never run\n",
                   dma.waiting_for_event[mode], mode);
     }
   }

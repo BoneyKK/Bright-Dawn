@@ -100,6 +100,10 @@ void open_folder(const std::filesystem::path& folder);
 // pack goes into it. Made at start, so that it is there to be filled.
 std::filesystem::path music_folder(const std::filesystem::path& user_data);
 
+// The mods folder in the user data folder (empty if there is none), with a
+// folder for each mod (mods/mod.h). Made at start too.
+std::filesystem::path mods_folder(const std::filesystem::path& user_data);
+
 // Where the frame log is written (launcher, Debug page): next to the
 // program.
 std::filesystem::path frame_log_path();

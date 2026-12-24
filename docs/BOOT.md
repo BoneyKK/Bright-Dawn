@@ -1,20 +1,17 @@
 # Starting the game's program
 
 How the game's main program is placed in a model of the console and started,
-what the model consists of so far, and how far the real program gets.
+what the model consists of, and what was learned as the real program got
+further, run by run.
 
-**The game does not run.** Its start-up code does, in the interpreter, on the
-owner's ROM: through the handshake with the console's second processor, the
-initialisation of graphics and sound registers, the first interrupts, reading
-its file tables and overlays from the cartridge, and past the check that stops
-the game on a machine that does not look like a console, and through its
-requests to the second processor for its save memory and the touch screen.
-It reaches its frame loop and stays in it: every frame it reads the buttons
-and samples the touch screen. It sets up its sound: its commands reach a
-model of the sound hardware, and the echo it builds from that hardware's
-capture units runs. Nothing is drawn, nothing presses a button, and no sound
-comes out, because the part of the second processor's program that plays
-music is not there yet.
+**Where it stands.** The game runs, in the window (`bright-dawn`), from its
+start-up code through the title screen and its opening to the early game and
+battles, by translated code with the interpreter behind it (the interpreter
+alone was compared with it as far as the name entry). It is drawn, it takes
+the buttons, the touch screen and its save memory, and its music and sound
+effects play. What works, part by part: [STATUS.md](STATUS.md). The sections
+from *What the real program does* on are the record of the first runs, in the
+order they were made: what they say was missing then is mostly there now.
 
 ## The model
 
@@ -23,35 +20,32 @@ In `src/nds`:
 | Part | State |
 | --- | --- |
 | Memory map of the main processor (`arm9_bus`) | Main memory, both fast memories, shared memory, palette, video and sprite memory, in their places and repeating as on the hardware. Accesses to addresses with nothing behind them are counted |
-| Video memory (`video_memory`) | The nine banks, each placed by its control register: as backgrounds or sprites of either screen, or as plain memory, with the places where small banks repeat and what happens where banks overlap. Uses that give a bank no address (textures, palettes, the second processor's) take it out of reach and keep its contents. Banks handed to the 3D engine make up its texture memory (four slots of 128 KiB) and texture palette memory (six slots of 16 KiB), which can be read from here. After GBATEK's table, checked against NooDS. Nothing reads the banks for display yet |
-| System coprocessor (`system_control`) | Places and enables the fast memories, including the mode in which one takes writes but not reads. Identification registers. Protection and cache registers are stored and have no effect. A request to wait for an interrupt is noted, not acted on |
+| Video memory (`video_memory`) | The nine banks, each placed by its control register: as backgrounds or sprites of either screen, or as plain memory, with the places where small banks repeat and what happens where banks overlap. Uses that give a bank no address (textures, palettes, the second processor's) take it out of reach and keep its contents. Banks handed to the 3D engine make up its texture memory (four slots of 128 KiB) and texture palette memory (six slots of 16 KiB), which can be read from here. The 2D engines read the banks for display. After GBATEK's table, checked against NooDS |
+| System coprocessor (`system_control`) | Places and enables the fast memories, including the mode in which one takes writes but not reads. Identification registers. Protection and cache registers are stored and have no effect. A request to wait for an interrupt is passed on to the console, which sleeps (*Sleeping*, below) |
 | Hardware registers (`arm9_io`) | Parts of the hardware implement their registers here. A register nobody implements keeps the last value written, and every access to one is counted by address |
-| Interrupt controller (`interrupts`) | The master switch, enable and request registers. When an enabled source has requested an interrupt, the master switch is on and the processor's mask is clear, the processor takes it before its next instruction. A source can also be a level, whose request stands for as long as its condition does. **Only interpreted code is interrupted so far** |
+| Interrupt controller (`interrupts`) | The master switch, enable and request registers. When an enabled source has requested an interrupt, the master switch is on and the processor's mask is clear, the processor takes it before its next instruction. Translated code takes it where it polls for one ([ARCHITECTURE.md](ARCHITECTURE.md#the-boundary-between-translated-code-and-the-runtime)). A source can also be a level, whose request stands for as long as its condition does |
 | 3D engine, front half (`geometry_engine`) | The queue of commands, both ways into it, the status register and its interrupt; the four matrices with their stacks and every matrix command; the position, vector and box tests; the registers that read the matrices back. "Swap buffers" stops the engine until the vertical blank, what is sent meanwhile queues, and the processor waits when the queue is full. Vertices are made into polygons: through the matrices, by the kind of vertex list (triangles, four-cornered polygons, strips of either), dropped when they face a way that is not drawn, cut to the view volume, placed on the screen by the viewport; each vertex with its colour and texture coordinates, each polygon with its attribute, texture and palette words. A vertex colour is sent as such or worked out from a normal, up to four lights and the material's colours. A frame holds 6144 vertices and 2048 polygons, the count register reads how many there are, and "swap buffers" hands the frame over. Commands take no time. After GBATEK; the arithmetic of lighting, facing, cutting and placing, and which vertices a strip keeps, after NooDS, except that vertices that made no polygon are not kept |
-| 3D engine, back half (`polygon_renderer`) | Drawing a frame's polygons, 256 by 192, a line at a time: the clear plane; each polygon's span between its edges, with the hardware's rules for which edge pixels belong to it; depth by z or by w; colours and texture coordinates taken between the corners with perspective; all seven texture formats, read from the banks handed to the 3D engine, with repeating and mirroring; modulation, decal, toon and highlight; translucent polygons blended after the opaque ones; shadows with their masks; outlines; the alpha test; and when a line is done, edge marking, fog and anti-aliasing. Its registers, of which the control register can be read. After GBATEK's registers and NooDS's renderer, step by step. **Not here:** sorting of translucent polygons, the rear plane as a picture, the hiding of far one-dot polygons, any timing (a frame is drawn whole when asked), and resolutions other than the hardware's. **Nothing shows the drawn frame yet**: there is no 2D display hardware to put it on a screen; `bdtool boot --picture` writes it to a file |
+| 3D engine, back half (`polygon_renderer`) | Drawing a frame's polygons, 256 by 192, a line at a time: the clear plane; each polygon's span between its edges, with the hardware's rules for which edge pixels belong to it; depth by z or by w; colours and texture coordinates taken between the corners with perspective; all seven texture formats, read from the banks handed to the 3D engine, with repeating and mirroring; modulation, decal, toon and highlight; translucent polygons blended after the opaque ones; shadows with their masks; outlines; the alpha test; and when a line is done, edge marking, fog and anti-aliasing. Its registers, of which the control register can be read. After GBATEK's registers and NooDS's renderer, step by step. **Not here:** sorting of translucent polygons, the rear plane as a picture, the hiding of far one-dot polygons, any timing (a frame is drawn whole when asked), and resolutions other than the hardware's, for which it makes a scene for the graphics hardware instead (`hardware_scene`). The main engine shows the picture as its background 0 (next rows); `bdtool boot --picture` writes it to a file |
 | 2D display engine (`display_engine`) | One of the two engines that make a screen's picture, a line at a time: backgrounds of tiles (16 or 256 colours, scrolled, mirrored tiles, extended palettes), tiles or bitmaps seen through a matrix, one large bitmap, the 3D picture as background 0; 128 sprites of tiles or bitmaps, in every shape, mirrored or through a matrix, translucent or as a window; the two topmost layers by priority; two windows and the sprites' window; alpha blending, brightening and darkening, with a 3D pixel blended by its own alpha; display off, the picture, or a bank shown directly; the master brightness. After GBATEK's registers and NooDS's 2D engine. **Not here:** mosaic except down the screen on tiles and sprites, the alpha of bitmap sprites, the display fed from main memory. |
-| Display (`display`) | The two engines driven by the display's timing: each visible line drawn when its dots are done, with the registers as they are then; the 3D picture drawn when a frame begins, from the polygons handed over at the vertical blank before; the display capture (the main engine's picture, the 3D picture alone, a bank, or two blended) into a bank of video memory; which engine is on which screen. Registers after GBATEK, capture after NooDS. **Not here:** the 3D picture is drawn anew only after a swap (the hardware draws it every frame), a capture source fed from main memory, switching the screens off. `bdtool boot --screens` writes both screens as last shown |
-| Time (`timeline`) | Console time in system clock cycles. Each interpreted instruction is taken to use one cycle, which is coarse. When the processor sleeps, time jumps to the next event |
+| Display (`display`) | The two engines driven by the display's timing: each visible line drawn when its dots are done, with the registers as they are then; the 3D picture drawn when a frame begins, from the polygons handed over at the vertical blank before; the display capture (the main engine's picture, the 3D picture alone, a bank, or two blended) into a bank of video memory; which engine is on which screen. Registers after GBATEK, capture after NooDS. The window shows both screens. **Not here:** the 3D picture is drawn anew only after a swap (the hardware draws it every frame), a capture source fed from main memory, switching the screens off. `bdtool boot --screens` writes both screens as last shown |
+| Time (`timeline`) | Console time in system clock cycles. Each instruction, interpreted or translated, is taken to use one cycle, which is coarse. When the processor sleeps, time jumps to the next event |
 | Display timing (`video_timing`) | The line counter, the blanking flags, and the vertical blank, horizontal blank and line-match interrupts, at 263 lines of 2,130 cycles a frame. It tells the display when each line begins and when its dots are done |
 | Divider and square root (`math_unit`) | The hardware's division in its three sizes and its square root, with what the hardware returns for division by zero and for the one division that overflows. Results are there at once |
 | Timers (`timers`) | All four, with the clock dividers, reload, counting another timer's overflows, and the overflow interrupt |
-| Buttons and lid (`keypad`) | The main program's button register, and the X and Y buttons and the lid sensor as the second processor passes them on. Nothing presses a button yet. The register that raises an interrupt on a button combination is not modelled |
+| Buttons and lid (`keypad`) | The main program's button register, and the X and Y buttons and the lid sensor as the second processor passes them on. The window presses the buttons (`bright-dawn`); the lid stays open. The register that raises an interrupt on a button combination is not modelled |
 | Channel to the second processor (`ipc`) | The synchronisation value and the two queues of words, with their status bits, error flag and interrupt requests |
-| Second processor (`second_processor`) | Not a processor: a stand-in that answers the main program directly. It leaves the console's settings in memory (below), performs the start-up handshake, marks its services as ready, and receives words the way the game's second-processor program does. Of the services, four are there: requests to the cartridge (service 11), including those on the save memory, one-off samples of the touch screen (service 6), sound (service 7, next row), and the check of the second cartridge slot (service 13), which is empty. Every word for another service is recorded and not answered. See below |
-| Sound program (`sound_driver`) | A stand-in for the part of the second processor's program that looks after sound: it takes the main program's lists of commands, carries out the ones that drive the hardware directly, runs the alarms, and keeps the block of memory the two programs share up to date. **It does not play sequences**, which is how the game plays its music: those commands are counted and not carried out. See below |
-| Sound hardware (`sound_hardware`) | The sixteen channels (sampled sound in three formats, square waves, noise), the mixer, the two capture units and the output stage, in steps of one output sample. Registers after GBATEK, mixing arithmetic after NooDS. Its output is counted, not played: there is no audio device yet. Limits are listed in its header |
+| Second processor (`second_processor`) | Not a processor: a stand-in that answers the main program directly. It leaves the console's settings in memory (below), performs the start-up handshake, marks its services as ready, and receives words the way the game's second-processor program does. Of the services, five are there: requests to the cartridge (service 11), including those on the save memory, samples of the touch screen, one or at regular intervals (service 6), sound (service 7, next row), the check of the second cartridge slot (service 13), which is empty, and the request for a reset (service 12), on which whoever runs the console starts it anew. Every word for another service is recorded and not answered. See below |
+| Sound program (`sound_driver`) | A stand-in for the part of the second processor's program that looks after sound: it takes the main program's lists of commands, carries out the ones that drive the hardware directly, runs the alarms, and keeps the block of memory the two programs share up to date. Sequences, which is how the game plays its music and most sound effects, are played by `sequence_player`, written natively. One command, which reads the program's own state, is counted and not carried out. See below |
+| Sound hardware (`sound_hardware`) | The sixteen channels (sampled sound in three formats, square waves, noise), the mixer, the two capture units and the output stage, in steps of one output sample. Registers after GBATEK, mixing arithmetic after NooDS. The window plays its output on the computer's audio device (`src/audio`, `src/app/audio_out.h`). Limits are listed in its header |
 | Save memory (`save_memory`) | The cartridge's 256 KiB serial flash chip, by what its commands do: read, write, program, erase a sector. Blank in a new cartridge; `save_keeper` keeps it in a file between runs. Every operation completes at once |
 | Console settings (`user_settings`) | Language, the owner's name, message, birthday and favourite colour, the console's network address and its wireless channels. See below |
-| BIOS calls (`bios`) | Nine of the seventeen the program has wrappers for, done natively: WaitByLoop, Div, CpuSet, CpuFastSet, Sqrt, GetCRC16, IsDebugger, LZ77UnCompWram, RLUnCompWram. Written from what the calls are documented to do; the console's BIOS is not used. A call that is not implemented ends the run, as do two cases whose result on a console is not known here (division by zero, a checksum over an odd length) |
-| BIOS code (`bios_rom.S`) | Three more calls, Halt, IntrWait and VBlankIntrWait, and the interrupt entry. See below |
+| BIOS calls (`bios`) | Eleven of the seventeen the program has wrappers for, done natively: WaitByLoop, Div, CpuSet, CpuFastSet, Sqrt, GetCRC16, IsDebugger, BitUnPack, LZ77UnCompWram, RLUnCompWram, and SoftReset (`console`). Written from what the calls are documented to do; the console's BIOS is not used. A call the console does not have ends the run, as do cases that have no useful result on a console or none that is known here (division by zero, where the console's own routine usually never ends; a checksum over an odd length; BitUnPack with a width that is not documented) |
+| BIOS code (`bios_rom.S`) | The other six calls: Halt, IntrWait and VBlankIntrWait, and LZ77UnCompVram, HuffUnComp and RLUnCompVram, which get their data from functions of the program; and the interrupt entry. See below |
 | Sleeping | The system coprocessor's "wait for interrupt" puts the processor to sleep until an enabled source requests an interrupt. A sleep of more than ten seconds of console time ends the run |
-| DMA (`dma`) | Transfers that start at once, transfers fed by the cartridge, transfers that start with the vertical blank or with the horizontal blank of each visible line, and transfers that feed the 3D engine's queue, in every direction mode, with the fill registers, repeat and the completion interrupt request. A transfer set to start on any other hardware event stays pending and is counted |
-| Cartridge (`cartridge`) | The slot as a running game uses it: the "read data" and "read chip identifier" commands, the block sizes, the part of a cartridge that cannot be read, the completion interrupt, and delivery to a DMA channel. A transfer takes no console time. The encrypted exchange before a game starts is not needed and not modelled. The save memory is not reached through the slot's registers by the main program but through the second processor (below). The real program reads its file tables and overlays through it, and an overlay read this way passes the game's own check of its code |
+| DMA (`dma`) | Transfers that start at once, transfers fed by the cartridge, transfers that start with the vertical blank or with the horizontal blank of each visible line, transfers in step with the display's lines (mode 3: each line from 2 to 193, then switched off), transfers that feed the display from main memory (mode 4: a line's pixels as the line begins, for one frame), and transfers that feed the 3D engine's queue, in every direction mode, with the fill registers, repeat and the completion interrupt request. After GBATEK, the lines of mode 3 after melonDS. **Not here:** the display does not take what mode 4 brings (it lands in register `0x04000068`); mode 6, the second cartridge slot, never starts, as that slot is empty. The runs below record transfers at once, at the horizontal blank and fed by the cartridge; none in modes 3, 4 or 6 |
+| Cartridge (`cartridge`) | The slot as a running game uses it: the "read data" and "read chip identifier" commands, the block sizes, the part of a cartridge that cannot be read, the completion interrupt, and delivery to a DMA channel. A transfer takes no console time. Mods can put other bytes in places of its address space, also past the image's end ([MODS.md](MODS.md)); without them it is the ROM image alone. The encrypted exchange before a game starts is not needed and not modelled. The save memory is not reached through the slot's registers by the main program but through the second processor (below). The real program reads its file tables and overlays through it, and an overlay read this way passes the game's own check of its code |
 | Program loader (`program`) | From a ROM, or from a directory written by `bdtool extract --code` |
 | Start-up state (`console`) | See below |
-
-Not present at all: video, input, and a device for the sound to come out
-of.
 
 The handshake follows what NooDS does when it stands in for the second
 processor, and matches what the game's own code waits for, read from its
@@ -106,10 +100,17 @@ not run but is the reference for what the main program expects:
   for the touched pixel directly, with the low three bits cleared as the
   program clears them, and for an untouched screen what the program
   reports: no readings, neither usable. The touch state comes from
-  `set_touch`; nothing sets it yet, so the screen is never touched. Setting
+  `set_touch`, which the window calls with the mouse (`bdtool boot` never
+  does). Setting
   the tolerance (request 3) is accepted. Sampling at regular intervals
-  (request 1) is not implemented; stopping it (request 2) is answered as
-  the program answers when it is not running.
+  (request 1: one to four samples a frame, from a display line on) runs on
+  the console's time: each sample is left in the same place and announced
+  by a word, an answer to request `0x10` (as NooDS sends it). Request 2
+  stops it; when it is not running, that is answered as the wrong state,
+  as the program answers it. That several samples a frame are spread evenly
+  over its lines, and what the program does when asked again while it runs,
+  is assumed. The game has not been seen to use it: it asks for a single
+  sample every frame.
 
 - Service 7, sound. The main program never touches the sound hardware. It
   builds lists of commands in main memory, each command six words (the
@@ -128,8 +129,8 @@ not run but is the reference for what the main program expects:
   reserving channels; variables kept in the shared block. Of the other 14,
   13 concern sequences: the sound program is also a music player, which
   reads sequence and instrument data the main program points it to and
-  plays notes on channels it picks itself (now `sequence_player`). The
-  last one copies the player's internal state out, and is not there. A list is
+  plays notes on channels it picks itself. `sequence_player` is that
+  player, written natively, and carries these out. The last one copies the player's internal state out, and is not there. A list is
   counted as finished all the same, since the main program otherwise waits
   for ever; each command not carried out is reported by `bdtool boot`.
 - Alarms. Eight timers the main program can set up through commands. When
@@ -147,6 +148,22 @@ not run but is the reference for what the main program expects:
   read as all ones, as in NooDS; the comparison masks bits off its last two
   values, so it cannot succeed on all ones.) This game's main program
   ignores the answer word.
+
+- The services with no stand-in: 4 (firmware storage), 5, 8 (power), 9
+  (microphone), 10, 14, 16, 17, and service 12's requests other than a reset.
+  The clock (date and time) is behind one of them. Which requests the
+  program takes there, what it answers and where it leaves the date have
+  not been read from it, so nothing is answered: a wrong answer could do
+  more harm than none. No run described here sent a word to any of them.
+  What a run does send is kept: `bdtool boot` prints it, and the game's log
+  has it at the end of a run ("asked of the second processor and not
+  done"), as the request's number and pieces for services 4, 8 and 9, which
+  share the touch screen's handler, and as the whole word for the others.
+  That is what a stand-in for them has to start from. The hardware behind
+  them is documented (GBATEK: the clock chip's date and time registers; the
+  power chip's bits for the sound amplifier, the two backlights and
+  switching off, and its battery state); the words between the two programs
+  are not.
 
 - The buttons wired to the second processor. Its program reads its own
   button register from a timer, every four milliseconds, and leaves X, Y and
@@ -166,12 +183,13 @@ without the main processor's fast memories in front.
 
 ## The code where the BIOS would be
 
-Most BIOS calls compute something and return, and are done natively. Four
-things cannot be: the program's own interrupt handler runs in the middle of
-them. They are the entry into an interrupt, which calls that handler, and the
-three calls that wait for an interrupt.
+Most BIOS calls compute something and return, and are done natively. Seven
+things cannot be: the program's own code runs in the middle of them. They are
+the entry into an interrupt, which calls the program's handler, the three
+calls that wait for an interrupt, and three that unpack data they read
+through functions of the program.
 
-For those the console has 304 bytes of code at the address of the real BIOS,
+For those the console has 912 bytes of code at the address of the real BIOS,
 `0xFFFF0000`, and the processor takes the exception for real: it changes mode
 and continues at the vector, as on hardware. The code is this project's own
 (`src/nds/bios_rom.S`); it is not Nintendo's BIOS and contains none of it. It
@@ -186,16 +204,31 @@ does what those parts of a BIOS are known to do:
   it. As on the console's main processor, asking not to discard interrupts
   already recorded does not return at once: at least one interrupt is waited
   for.
+- LZ77UnCompVram, HuffUnComp and RLUnCompVram: call the program's "open" for
+  the data's first word, unpack what its other functions hand over, a byte or
+  a word at a time, writing in halves of a word (Huffman: in words), call its
+  "close", and return the size, or the program's error. As on a console, LZ77
+  data with runs at distance 1 does not come out right this way.
+
+SoftReset is done natively as GBATEK describes it: the registers and the end
+of the data memory cleared, the stacks at their fixed places, and on to the
+entry point in the copy of the ROM header. Nothing is loaded again. When the
+game is reset (L, R, Start and Select) it does not get that far: it asks the
+second processor, and the console is started anew.
+
+None of the five calls added last (SoftReset, BitUnPack and these three) is in
+the runs recorded below; the game's log counts the BIOS calls of a run at its
+most detailed level.
 
 Its numbers are embedded in the program, and a test assembles the source and
 fails if they differ. The program also writes them beside the game's code
 for the game builder (`bios9.bin`, a `bios9` line in the code manifest), so
 the game library holds the interrupt entry as native code too.
 
-What this rests on: the source of NooDS, which does the same natively, and
-recollection of GBATEK, which could not be reached from the development
-environment for this part. One detail is from recollection alone and marked
-so in the source: that IntrWait turns the interrupt master switch on.
+What this rests on: GBATEK, and the source of NooDS, which does the same
+natively. The three calls that unpack were written from GBATEK's description
+of the data and of the program's functions; they were not compared with a
+console.
 
 ## The state a game starts in
 
@@ -236,17 +269,18 @@ top of main memory. Read from that program's start-up routine in this game:
 
 This project has no firmware image, so the stand-in writes all three from
 values of its own (`UserSettings`): English, a player called "Player" born on
-1 January, an invented network address, channels 1 to 13. The language will
-become a setting; for now it can be changed in code only. Values the firmware
-would not hold are refused, not corrected.
+1 January, an invented network address, channels 1 to 13. The language is a
+setting (Settings, Game, *Language*, or `--language`); the other values are
+fixed in the code. Values the firmware would not hold are refused, not
+corrected.
 
 How this was checked: the block passes the two tests the second-processor
 program applies before it uses one (checksum and update count), by reading
 that code. The choice of channels was compared with the game's own routine,
 run in the interpreter, for all 65,536 possible inputs: no difference. The
 touch screen calibration is a guess that emulators also make (raw reading =
-pixel times 16) and has to be looked at again when the touch screen is
-modelled.
+pixel times 16); the touch screen's samples are made by the same rule, and
+the game takes a touch where it is made.
 
 **Why it matters.** The game looks at these early. An overlay it loads in its
 first frames, whose code is stored encrypted and decrypts itself as it runs,
@@ -293,7 +327,10 @@ use, is the work queue for the hardware model.
 
 Run in the development session on the owner's own files (European release;
 kept outside the repository): first on the extracted program code alone, then
-on the ROM. Interpreter only: no translated game code has been executed.
+on the ROM. These are the first runs, by the trace tool and in the interpreter
+only, in the order they were made, each with the parts of the model there
+were then: "nothing answers", "not carried out" and "have no model" are of
+their time. The figures have not been taken again.
 
 ### From extracted code, without a cartridge
 
@@ -485,21 +522,22 @@ no save in the save memory the game goes on by itself to its name entry, an
 on-screen keyboard on the touch screen, shown by frame 1500. The window's
 picture of frame 600 matches the trace tool's, every pixel of it.
 
-What it runs on is still thin. 20 hardware registers it uses have no
-model; no sequence is played, so there is no music.
+At that point 20 hardware registers it used had no model, and no sequence
+was played, so there was no music. (The sequence player has since been
+written, and the music plays.)
 
 ## The first run of translated game code
 
 The game builder (`tools/gamebuilder/build_game.py`) builds
-`bright-dawn-game` from the ROM: 17,076 translated functions, 395 files,
-built in a few minutes on four cores. The first time it ran, the
+the game library from the ROM: 17,076 translated functions, 395 files, at
+the time of this run (18,271 now), built in a few minutes on four cores. The first time it ran, the
 translated code ran natively from the entry point, calling into the
 interpreter where nothing was translated and back, until the first
 vertical blank. There the game waits for the interrupt by putting the
 processor to sleep (the system coprocessor's "wait for interrupt") in a
-loop, from translated code. The interrupt is requested, so each sleep ends
-at once; but translated code does not take interrupts, so the request is
-never cleared, and no console time passes while translated code runs. The
+loop, from translated code. The interrupt was requested, so each sleep ended
+at once; but translated code did not take interrupts then, so the request was
+never cleared, and no console time passed while translated code ran. The
 game slept millions of times at cycle 408,960 (line 192 of the first
 frame) and the window froze. A program that sleeps 100,000 times in a row
 without time passing is now stopped, with that explanation, after one
@@ -522,10 +560,12 @@ the wrong instruction. The game has such routines in its overlays, which
 decode parts of themselves when they are loaded; one of them, started
 wrongly, overwrote code of the main program. Fixed, with a guest test.
 
-Next: playing on from the name entry, by hand and with scripted input; the
-save memory kept in a file; for sound, the sequence player.
+Since then the game has been played on from the name entry, by hand and with
+scripted input, its save memory is kept in a file, and the sequence player
+plays its music (STATUS.md).
 
-Speed, for orientation only: on the development machine a release build
+Speed of the interpreter, for orientation only (what a frame costs now is in
+DEVELOPMENT.md, "Performance"): on the development machine a release build
 ran these 600 frames in about 35 seconds, with or without the window. A
 profile of 60 frames put nearly 40% of the time in copying the processor's
 state out of the interpreter after every instruction. It is now read only

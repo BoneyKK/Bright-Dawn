@@ -20,8 +20,10 @@
 #include "debug/frame_log.h"
 #include "gfx/screen_layout.h"
 #include "nds/arm9_io.h"
+#include "nds/display.h"
 #include "nds/display_engine.h"
 #include "nds/geometry_engine.h"
+#include "nds/interrupts.h"
 #include "nds/polygon_renderer.h"
 #include "nds/scene_dump.h"
 #include "nds/video_memory.h"
@@ -3065,4 +3067,214 @@ TEST(hardware_msaa_s_first_pass_draws_all_but_the_colour_as_without_msaa) {
   std::printf("    %d of %d scenes the same\n", same, kScenes);
   CHECK(same == kScenes);
   CHECK(in_part > kScenes / 2);
+}
+
+// A battle's frames as the game makes them (docs/DEVELOPMENT.md, the layers
+// and effects of a battle), with a made-up scene: the main engine shows bank
+// D (display mode 2), and each second frame a capture blends its picture,
+// the 3D over the 2D, with the last capture in that bank. The whole way the
+// program goes: nds::Display makes the recipe and finds the capture shown,
+// Hardware3D makes the capture and the screen.
+namespace {
+
+constexpr u32 kEngine = 1u << 8 | 1u << 3;  // Background 0 on, as the 3D.
+constexpr u32 kBankD = 3;
+
+struct Battle {
+  using Display = bd::nds::Display;
+  bd::nds::Arm9Io io;
+  bd::nds::Interrupts irq;
+  VideoMemory video;
+  std::array<std::uint8_t, 0x800> palette{}, sprites{};
+  GeometryEngine geometry{irq};
+  PolygonRenderer renderer;
+  Display display{video, palette.data(), sprites.data(), geometry, renderer};
+  int scale;
+  bool wide;
+  bd::nds::HardwareScene scene;  // The last frame's, as the graphics hardware knows it.
+  std::vector<u32> pixels;       // The bottom screen as shown.
+
+  Battle(int at_scale, bd::nds::WideAspect aspect = bd::nds::kNotWide) : scale(at_scale), wide(aspect.wide()) {
+    hardware().set_wide(aspect);
+    hardware().forget_captures();
+    display.attach(io);
+    renderer.attach(io);
+    geometry.attach(io);
+    display.set_hardware_3d(true);
+    display.set_modern_effects(scale > 1 || wide);
+    if (wide) {
+      geometry.set_wide(aspect);
+      display.set_sides(true);
+    }
+    io.write(PolygonRenderer::kClearDepth, 2, 0x7FFF);
+    palette[0] = 0xE0, palette[1] = 0x03;  // The backdrop, green.
+    video.set_control(VideoMemory::kD, VideoMemory::kEnable);
+  }
+  ~Battle() { hardware().set_wide(bd::nds::kNotWide); }
+
+  void triangle(u32 polygon_number, u32 colour, u32 z, const std::array<std::array<int, 2>, 3>& corners) {
+    io.write(0x040004A4, 4, 0x001F00C0 | polygon_number << 24);
+    io.write(0x04000500, 4, 0);
+    io.write(0x04000480, 4, colour);
+    for (const auto& c : corners)
+      io.write(0x04000490, 4, (static_cast<u32>(c[0]) & 0x3FF) | (static_cast<u32>(c[1]) & 0x3FF) << 10 | (z & 0x3FF) << 20);
+  }
+  // A red triangle with a slanting side, half of it over the 2D's green,
+  // half over a blue triangle further back; then "swap buffers".
+  void send_scene() {
+    triangle(1, 0x7C00, 0x20, {{{-60, 50}, {-60, 0}, {60, 0}}});
+    triangle(2, 0x001F, 0, {{{-50, 40}, {-50, -40}, {40, -40}}});
+    io.write(0x04000540, 4, 0);
+  }
+  // A frame; the game asks for its picture's capture first if `blend`
+  // (DISPCAPCNT; 0 for none). Then what the graphics hardware does with it.
+  void frame(u32 capture = 0) {
+    if (capture != 0) io.write(Display::kCaptureControl, 4, capture);
+    for (unsigned line = 0; line < 263; ++line) {
+      display.line_begins(line);
+      if (line < 192) display.line_done(line);
+      if (line == 192) {
+        display.vertical_blank();
+        geometry.vertical_blank();
+      }
+    }
+    Hardware3D& h = hardware();
+    scene = unseen(renderer.scene());
+    const auto sides = [](const std::vector<u32>& s) { return s.empty() ? nullptr : &s; };
+    if (display.frame_capture() != 0)
+      REQUIRE(h.capture(scene, display.capture_recipe(), display.capture_source(), display.frame_capture(), scale,
+                        display.kept_numbers(), sides(display.capture_sides())));
+    show(display.frame_fill(1).capture);
+  }
+  // The bottom screen, with the capture numbered `number` put in.
+  void show(std::uint64_t number) {
+    const Display::ScreenFill& fill = display.frame_fill(1);
+    Hardware3D::Picture picture;
+    picture.pixels = &display.bottom_screen();
+    if (!display.screen_sides(1).empty()) picture.sides = &display.screen_sides(1);
+    picture.scroll_3d = &fill.scroll_3d;
+    bool failed = false;
+    REQUIRE(hardware().draw(1, picture, fill.fill == Display::Fill::kScene ? &scene : nullptr, number, &fill.lines,
+                            fill.brightness, scale, failed) != nullptr);
+    REQUIRE(hardware().read_screen(1, pixels));
+  }
+};
+
+// The colours of the parts of `p` that are between dark and light.
+bool between_colours(u32 p) {
+  for (unsigned shift = 0; shift < 24; shift += 8)
+    if (((p >> shift) & 255) > 24 && ((p >> shift) & 255) < 220) return true;
+  return false;
+}
+int count_between(const std::vector<u32>& pixels) {
+  return static_cast<int>(std::count_if(pixels.begin(), pixels.end(), between_colours));
+}
+// The largest difference of a part between two pictures.
+int most_apart(const std::vector<u32>& a, const std::vector<u32>& b) {
+  REQUIRE(a.size() == b.size() && !a.empty());
+  int most = 0;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    for (unsigned shift = 0; shift < 24; shift += 8)
+      most = std::max(most, std::abs(static_cast<int>((a[i] >> shift) & 255) - static_cast<int>((b[i] >> shift) & 255)));
+  return most;
+}
+
+constexpr u32 kIntoBankD = bd::nds::Display::kCaptureOn | 3u << 20 | kBankD << 16;
+constexpr u32 kTrail = kIntoBankD | 2u << 29 | 7u << 8 | 9u;  // 9 sixteenths of the new, 7 of the last.
+
+struct AntiAliased {
+  explicit AntiAliased(int samples) { hardware().set_anti_aliasing(samples); }
+  ~AntiAliased() { hardware().set_anti_aliasing(1); }
+};
+
+}  // namespace
+
+// Above 1x the edges of a battle's 3D are as fine through the trail's
+// captures as on a screen that shows the scene itself, and MSAA smooths them
+// as much: over the 2D and over other polygons, at 2x and 4x.
+TEST(hardware_msaa_smooths_a_battle_shown_through_its_captures) {
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9})
+    for (const int scale : {2, 4})
+      for (const int samples : {1, 4}) {
+        if (aspect.wide() && scale == 4) continue;
+        const AntiAliased msaa(samples);
+        if (hardware().msaa_samples() != samples && samples != 1) SKIP("the graphics device has no MSAA of 4 points");
+        // The scene itself (display mode 1).
+        Battle direct(scale, aspect);
+        direct.io.write(0x04000000, 4, 1u << 16 | kEngine);
+        direct.send_scene();
+        direct.frame();
+        direct.frame();
+        REQUIRE(direct.display.frame_fill(1).fill == bd::nds::Display::Fill::kScene);
+        // The battle: a capture every second frame, until the trail of the
+        // first (video memory was black) is gone.
+        Battle battle(scale, aspect);
+        battle.io.write(0x04000000, 4, 2u << 16 | kBankD << 18 | kEngine);
+        for (int i = 0; i < 24; ++i) {
+          battle.send_scene();
+          battle.frame(kTrail);
+          battle.frame();
+        }
+        REQUIRE(battle.display.frame_fill(1).fill == bd::nds::Display::Fill::kCapture);
+        const int in_direct = count_between(direct.pixels), in_battle = count_between(battle.pixels);
+        const int apart = most_apart(direct.pixels, battle.pixels);
+        std::printf("    %dx%s, %d point%s: %d pixels between the colours, %d in the scene itself; at most %d of 255 apart\n",
+                    scale, aspect.wide() ? " wide" : "", samples, samples == 1 ? "" : "s", in_battle, in_direct, apart);
+        // The trail is darker by the DS's loss in its rounding (kBlendLoss
+        // over 9 sixteenths: 7 of 255).
+        CHECK(apart <= 9);
+        if (samples == 1) {
+          CHECK(in_battle == 0 && in_direct == 0);
+        } else {
+          CHECK(in_direct > 200 * scale && std::abs(in_battle - in_direct) < in_direct / 20);
+        }
+      }
+}
+
+// Two more ways the 3D gets to the screen in and around battles: captured
+// alone (DISPCAPCNT's bit 24), without the 2D, and under a layer that fades
+// into it (kMark3DBelow, as the battle's end). At the edge of a model MSAA
+// covers in part, both are as smooth as the 3D put in whole over black.
+TEST(hardware_msaa_smooths_the_3d_captured_alone_and_under_a_fading_layer) {
+  using bd::nds::DisplayEngine;
+  const AntiAliased msaa(4);
+  if (hardware().msaa_samples() != 4) SKIP("the graphics device has no MSAA of 4 points");
+  constexpr std::size_t kScreen = static_cast<std::size_t>(kWidth) * kHeight;
+  const std::vector<u32> over_black(kScreen, DisplayEngine::kMark3D);
+  // A black layer of no weight, the 3D below it at 16 sixteenths.
+  const std::vector<u32> faded(kScreen, DisplayEngine::kMark3DBelow | 16u << DisplayEngine::kMarkBelowWeightShift);
+  bd::nds::CaptureLines lines;
+  for (int y = 0; y < kHeight; ++y) {
+    lines.lines[static_cast<std::size_t>(y)].on = true;
+    lines.lines[static_cast<std::size_t>(y)].y0 = y * 256;
+  }
+  const std::vector<u32> shows_capture(kScreen, DisplayEngine::kCapturedBelow);
+  Hardware3D& h = hardware();
+  std::uint64_t capture = 900;
+  for (const int scale : {2, 4}) {
+    h.forget_captures();
+    Frame f;
+    f.polygon({Frame::vertex(20, 20, 63, 0x100), Frame::vertex(20, 170, 63, 0x100), Frame::vertex(220, 170, 63, 0x100)},
+              kOpaque | number(1));
+    const bd::nds::HardwareScene scene = unseen(f.r.build_scene(f.frame, f.video));
+    const auto drawn = [&](const std::vector<u32>& screen, const bd::nds::HardwareScene* put, std::uint64_t shown) {
+      bool failed = false;
+      REQUIRE(h.draw(0, screen, put, shown, shown != 0 ? &lines : nullptr, 0, scale, failed) != nullptr && !failed);
+      std::vector<u32> pixels;
+      REQUIRE(h.read_screen(0, pixels));
+      return pixels;
+    };
+    const std::vector<u32> whole = drawn(over_black, &scene, 0);
+    const std::vector<u32> under = drawn(faded, &scene, 0);
+    ++capture;
+    bd::nds::CaptureRecipe recipe;
+    recipe.only_3d = true;
+    REQUIRE(h.capture(scene, recipe, over_black, capture, scale, {capture, 0, 0, 0}));
+    const std::vector<u32> alone = drawn(shows_capture, nullptr, capture);
+    std::printf("    %dx: %d pixels between the colours; captured alone %d, under a layer %d\n", scale, count_between(whole),
+                count_between(alone), count_between(under));
+    CHECK(count_between(whole) > 100 * scale);
+    CHECK(most_apart(whole, alone) <= 1);
+    CHECK(most_apart(whole, under) <= 1);
+  }
 }

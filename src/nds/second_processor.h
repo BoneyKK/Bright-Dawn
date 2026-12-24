@@ -26,8 +26,9 @@
 //   (report_buttons).
 // - Service 6, the touch screen: a request for one sample is answered with
 //   the state set through set_touch, and the request that sets how far apart
-//   readings may lie is accepted. Sampling at regular intervals is not
-//   implemented.
+//   readings may lie is accepted. Sampling at regular intervals runs on the
+//   console's time, once connected to it (connect_time); without it the
+//   request is recorded and not answered.
 //
 // - Service 7, sound: words go to the stand-in for the sound program
 //   (sound_driver.h), if one is connected.
@@ -40,8 +41,13 @@
 //   runs it, as a reset loads the game from the cartridge anew.
 //
 // Words for the other services the program handles are recorded and not
-// answered. An answer is sent the moment the request arrives; on a console
-// it takes the second processor some time.
+// answered, the clock and power among them: what their requests mean has not
+// been read from the program, and an answer made up here could be worse than
+// none. What was asked is kept word for word (not_carried_out()), so that a
+// run which asks shows what is needed.
+//
+// An answer is sent the moment the request arrives; on a console it takes
+// the second processor some time.
 #pragma once
 
 #include <cstdint>
@@ -54,11 +60,12 @@
 #include "nds/ipc.h"
 #include "nds/save_memory.h"
 #include "nds/sound_driver.h"
+#include "nds/timeline.h"
 #include "nds/user_settings.h"
 
 namespace bd::nds {
 
-class SecondProcessor : public IpcPeer {
+class SecondProcessor : public IpcPeer, public Timeline::Source {
  public:
   // The word in main memory where the second processor marks which of its
   // services are ready, one bit per service number.
@@ -72,12 +79,22 @@ class SecondProcessor : public IpcPeer {
     return (service & 0x1Fu) | (flag ? 0x20u : 0u) | (data << 6);
   }
 
+  // Services without a stand-in that take their requests as the touch
+  // screen's does (below).
+  static constexpr unsigned kFirmwareService = 4;
+  static constexpr unsigned kPowerService = 8;
+  static constexpr unsigned kMicrophoneService = 9;
+
   static constexpr unsigned kTouchService = 6;
   // Requests to the touch screen service.
   static constexpr unsigned kTouchSampleOnce = 0;
   static constexpr unsigned kTouchSampleRegularly = 1;
   static constexpr unsigned kTouchStopSampling = 2;
   static constexpr unsigned kTouchSetTolerance = 3;
+  // What a sample taken by regular sampling is announced as: an answer to
+  // this request, which the main program never makes itself.
+  static constexpr unsigned kTouchRegularSample = 0x10;
+  static constexpr unsigned kTouchMostSamplesPerFrame = 4;
   // Results of a touch screen request, in the answer's low byte.
   static constexpr unsigned kTouchDone = 0;
   static constexpr unsigned kTouchUnknownRequest = 1;
@@ -172,6 +189,13 @@ class SecondProcessor : public IpcPeer {
   // answered.
   void connect_sound(SoundDriver& sound);
 
+  // Gives the stand-in the console's time, which regular sampling of the
+  // touch screen runs on: a frame's lines are counted from time 0, as
+  // VideoTiming does. `timeline` must outlive this object.
+  void connect_time(Timeline& timeline);
+  Timeline::Time next_event() const override { return next_sample_; }
+  void run_until(Timeline::Time now) override;
+
   // What the second-processor program does with the console's settings when
   // it starts, before the main program can look: the settings block, the
   // network address and the wireless channels go to their places in main
@@ -214,8 +238,11 @@ class SecondProcessor : public IpcPeer {
   const std::map<unsigned, std::uint64_t>& unanswered_by_service() const { return unanswered_by_service_; }
   // Whether the main program asked for the console to be reset.
   bool reset_asked() const { return reset_asked_; }
-  // Requests to a service that has a stand-in which could not be carried
-  // out, in words, with how often each came. Nothing was answered to these.
+  // Requests that could not be carried out, in words, with how often each
+  // came. Nothing was answered to these. For a service that has no stand-in
+  // the request itself is named: its number and pieces where the service
+  // takes them so (firmware storage, microphone and power, as the touch
+  // screen does), its word where that is not known.
   const std::map<std::string, std::uint64_t>& not_carried_out() const { return not_carried_out_; }
   // Words sent to the main program.
   std::uint64_t words_answered() const { return words_answered_; }
@@ -223,12 +250,23 @@ class SecondProcessor : public IpcPeer {
 
  private:
   static constexpr std::size_t kFirstWordsKept = 64;
+  // Requests without a stand-in named one by one; any further one that is
+  // not among them is only counted.
+  static constexpr std::size_t kRequestsNamed = 64;
+  // The largest number of pieces a request is built from.
+  static constexpr std::size_t kPieces = 16;
   // "No block yet, and the next word is a request number."
   static constexpr std::uint32_t kNoCartridgeBlock = 0x80000000;
 
   void send(std::uint32_t word);
   void write(std::uint32_t address, unsigned size, std::uint32_t value);
   void touch_word(std::uint32_t data);
+  // Leaves a sample of the touch screen for the main program.
+  void write_touch_sample();
+  // When the first regular sample after `now` is due.
+  Timeline::Time sample_after(Timeline::Time now) const;
+  // Records a word for a service that has no stand-in.
+  void note_unanswered(unsigned service, bool flag, std::uint32_t data);
   void cartridge_word(std::uint32_t data);
   void second_slot_word(std::uint32_t data);
   void cartridge_request();
@@ -246,15 +284,24 @@ class SecondProcessor : public IpcPeer {
   bool handshake_done_ = false;
   bool reset_asked_ = false;
   // The touch screen service: the pieces of the request being received.
-  std::uint16_t touch_pieces_[16] = {};
+  std::uint16_t touch_pieces_[kPieces] = {};
   bool touched_ = false;
   unsigned touch_x_ = 0, touch_y_ = 0;
+  // Regular sampling: samples per frame (0: not running), the display line
+  // the first is taken at, and when the next one is due.
+  Timeline* timeline_ = nullptr;
+  unsigned samples_per_frame_ = 0, sample_line_ = 0;
+  Timeline::Time next_sample_ = Timeline::kNever;
   // The cartridge service's two words of state, as the program keeps them.
   std::uint32_t cartridge_block_ = kNoCartridgeBlock;
   std::uint32_t cartridge_request_ = 0;
   std::map<unsigned, std::uint64_t> words_by_service_;
   std::map<unsigned, std::uint64_t> unanswered_by_service_;
   std::map<std::string, std::uint64_t> not_carried_out_;
+  // The requests being received by the services that share the touch screen
+  // service's handler and have no stand-in, by service: the pieces so far.
+  std::map<unsigned, std::vector<std::uint16_t>> pieces_;
+  std::size_t requests_named_ = 0;
   std::vector<std::uint32_t> first_words_;
   std::uint64_t words_answered_ = 0;
   std::uint64_t interrupts_requested_ = 0;

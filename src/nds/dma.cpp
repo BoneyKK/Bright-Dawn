@@ -17,6 +17,16 @@ constexpr unsigned kStartShift = 27;        // 0 = at once; the rest wait for an
 constexpr u32 kInterrupt = 1u << 30;
 constexpr u32 kEnable = 1u << 31;
 
+// The lines a transfer in step with the display's lines runs on: from the
+// third, for as many as are visible, two behind the display. (The earlier
+// console's third channel does the same for its 160 lines, GBATEK "Video
+// Capture Mode"; that the DS does it for lines 2 to 193 is after melonDS.)
+constexpr unsigned kFirstDisplayLine = 2;
+constexpr unsigned kEndOfDisplayLines = kFirstDisplayLine + 192;
+constexpr unsigned kVisibleLines = 192;
+// The display takes eight pixels at a time from main memory.
+constexpr unsigned kFeedsPerLine = 256 / 8;
+
 }  // namespace
 
 Dma::Dma(runtime::Bus& bus, Interrupts& interrupts) : bus_(bus), interrupts_(interrupts) {}
@@ -65,6 +75,37 @@ bool Dma::trigger(unsigned mode) {
     }
   }
   return moved;
+}
+
+bool Dma::waiting(unsigned mode) const {
+  for (const Channel& c : channels_) {
+    if ((c.control & kEnable) != 0 && ((c.control >> kStartShift) & 7u) == mode) return true;
+  }
+  return false;
+}
+
+void Dma::end(unsigned mode) {
+  for (Channel& c : channels_) {
+    if (((c.control >> kStartShift) & 7u) == mode) c.control &= ~kEnable;
+  }
+}
+
+void Dma::line_begins(unsigned line) {
+  if (line >= kFirstDisplayLine && line < kEndOfDisplayLines) {
+    trigger(kStartDisplay);
+  } else if (line == kEndOfDisplayLines) {
+    end(kStartDisplay);
+  }
+  // A feed set up in the middle of a frame starts with the next (GBATEK).
+  if (line == 0) feeding_display_ = waiting(kStartMainMemory);
+  if (!feeding_display_) return;
+  if (line < kVisibleLines) {
+    for (unsigned i = 0; i < kFeedsPerLine && trigger(kStartMainMemory); ++i) {
+    }
+  } else {
+    end(kStartMainMemory);
+    feeding_display_ = false;
+  }
 }
 
 void Dma::run(int channel) {

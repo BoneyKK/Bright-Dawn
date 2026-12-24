@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "codecs.h"
 #include "nds/console.h"
 #include "rom_builder.h"
 #include "test.h"
@@ -189,6 +190,23 @@ TEST(console_runs_dma_at_the_blanks_of_the_display) {
   CHECK(console.dma().statistics().transfers == 193 + 1 + 2);
 }
 
+TEST(console_runs_dma_in_step_with_the_display) {
+  //   02000000  b    .
+  const bd::nds::Program program = program_of({0xEAFFFFFE});
+  bd::nds::Console console(program, kNoTranslations);
+  CHECK(console.direct_boot().ok());
+  // Every line: the line counter to the next place in memory.
+  constexpr std::uint32_t kPlace = 0x02200000;
+  console.io().write(0x040000B0, 4, 0x04000006);
+  console.io().write(0x040000B4, 4, kPlace);
+  console.io().write(0x040000B8, 4, 0x80000000 | (3u << 27) | (1u << 25) | (2u << 23) | 1);
+  CHECK(console.run(263 * 2130).reason == bd::nds::StopReason::InstructionLimit);
+  CHECK(console.dma().statistics().transfers == 192);
+  CHECK(console.bus().read16(kPlace) == 2 && console.bus().read16(kPlace + 2 * 191) == 193);
+  CHECK(console.bus().read16(kPlace + 2 * 192) == 0);
+  CHECK((console.io().read(0x040000B8, 4) & 0x80000000) == 0);
+}
+
 TEST(console_makes_the_processor_wait_while_the_3d_queue_is_full) {
   //   02000000  b    .
   const bd::nds::Program program = program_of({0xEAFFFFFE});
@@ -239,6 +257,34 @@ TEST(console_feeds_the_3d_queue_by_dma) {
   CHECK(console.run(192 * 2130 + 10).reason == bd::nds::StopReason::InstructionLimit);
   CHECK(console.dma().statistics().transfers == 2);
   CHECK(console.geometry().matrix_mode() == 3);
+}
+
+TEST(console_samples_the_touch_screen_at_regular_intervals) {
+  //   02000000  b    .
+  const bd::nds::Program program = program_of({0xEAFFFFFE});
+  std::uint64_t first = 0;
+  for (int time = 0; time < 2; ++time) {
+    bd::nds::Console console(program, kNoTranslations);
+    CHECK(console.direct_boot().ok());
+    console.io().write(0x04000184, 2, 0x8000);
+    console.io().write(0x04000188, 4, bd::nds::SecondProcessor::word(6, false, 0x02000000 | 0x0101));
+    console.io().write(0x04000188, 4, bd::nds::SecondProcessor::word(6, false, 0x01010000 | 200));
+    CHECK(console.io().read(0x04100000, 4) == bd::nds::SecondProcessor::group_answer(1, 0));
+    // The touch of a frame is set at its vertical blank (line 192), so a
+    // sample at line 200 of the same frame has it.
+    std::vector<std::uint32_t> seen;
+    console.on_frame = [&] {
+      if (console.ipc().waiting_words() != 0) seen.push_back(console.bus().main_read(0x027FFFAA, 2));
+      console.set_touch(true, static_cast<unsigned>(console.video_timing().frames()), 0);
+      return true;
+    };
+    CHECK(console.run(0, 5).reason == bd::nds::StopReason::FrameLimit);
+    CHECK((seen == std::vector<std::uint32_t>{0x10, 0x20, 0x30, 0x40}));
+    CHECK(console.ipc().waiting_words() == 4);
+    // The same every time.
+    if (time == 0) first = console.state_hash();
+    CHECK(console.state_hash() == first);
+  }
 }
 
 TEST(console_draws_what_the_3d_engine_is_sent) {
@@ -407,6 +453,244 @@ TEST(console_stops_at_a_bios_call_that_is_not_implemented) {
   CHECK(console.software_interrupts().at(0x2A) == 1);
   CHECK(console.machine().cpu().r[0] == 1);  // Nothing after it ran.
   CHECK(console.machine().statistics().interpreted_instructions == 1);
+}
+
+namespace {
+
+// A BIOS call that unpacks data the program's functions hand it:
+//   02000000  svc 0x..0000
+//   02000004  b   .
+//   02000008  open:    mov r3, #0x02200000; stmia r3, {r0-r2}; ldr r0, [r0]
+//                      mvn r1, #0; mvn r2, #0; mvn r3, #0; mvn r12, #0; bx lr
+//   02000028  close:   ldr r3, =0x0220000C; str r0, [r3]; ldr r0, [r3, #4]; bx lr
+//   02000038  word_at: ldr r0, [r0]
+//                      mvn r1, #0; mvn r2, #0; mvn r3, #0; mvn r12, #0; bx lr
+//   02000050  byte_at: (Thumb) ldrb r0, [r0]; movs r1, #255; movs r2, #255; movs r3, #255; bx lr
+std::vector<std::uint32_t> unpacking(std::uint32_t number) {
+  return {0xEF000000 | (number << 16), 0xEAFFFFFE, 0xE3A03622, 0xE8830007, 0xE5900000, 0xE3E01000, 0xE3E02000,
+          0xE3E03000, 0xE3E0C000, 0xE12FFF1E, 0xE59F302C, 0xE5830000, 0xE5930004, 0xE12FFF1E, 0xE5900000,
+          0xE3E01000, 0xE3E02000, 0xE3E03000, 0xE3E0C000, 0xE12FFF1E, 0x21FF7800, 0x23FF22FF, 0x46C04770,
+          0x0220000C};
+}
+
+struct Unpacking {
+  static constexpr std::uint32_t kPacked = 0x02100000, kResult = 0x02180000, kFunctions = 0x02200020,
+                                 kBuffer = 0x02200100, kNotes = 0x02200000;
+  bd::nds::Program program;
+  bd::nds::Console console;
+  bd::nds::RunResult result;
+  explicit Unpacking(std::uint32_t number, const TranslatedEntry* translated = kNoTranslations)
+      : program(program_of(unpacking(number))), console(program, translated) {
+    CHECK(console.direct_boot().ok());
+    const std::uint32_t functions[5] = {0x02000008, 0x02000028, 0x02000051, 0, 0x02000038};
+    for (std::uint32_t i = 0; i < 5; ++i) console.bus().write32(kFunctions + 4 * i, functions[i]);
+    for (std::uint32_t i = 0; i < 0x4000; ++i) console.bus().write8(kResult + i, 0xEE);
+  }
+  void run(const std::vector<std::uint8_t>& packed) {
+    for (std::size_t i = 0; i < packed.size(); ++i)
+      console.bus().write8(kPacked + static_cast<std::uint32_t>(i), packed[i]);
+    ds::Cpu& cpu = console.machine().cpu();
+    cpu.r[0] = kPacked;
+    cpu.r[1] = kResult;
+    cpu.r[2] = kBuffer;
+    cpu.r[3] = kFunctions;
+    for (std::uint32_t n = 4; n < 12; ++n) cpu.r[n] = 0x11111111 * n;
+    result = console.run(1000000);
+  }
+  std::vector<std::uint8_t> unpacked(std::size_t size) {
+    std::vector<std::uint8_t> bytes(size);
+    for (std::size_t i = 0; i < size; ++i) bytes[i] = console.bus().read8(kResult + static_cast<std::uint32_t>(i));
+    return bytes;
+  }
+  // The call came back, as a function's call does: the registers a caller
+  // counts on, the mode, the stacks.
+  bool came_back() {
+    const ds::Cpu& cpu = console.machine().cpu();
+    bool good = result.reason == bd::nds::StopReason::InstructionLimit && result.address == 0x02000004;
+    for (std::uint32_t n = 4; n < 12; ++n) good = good && cpu.r[n] == 0x11111111 * n;
+    return good && cpu.r[13] == 0x03002F7C && cpu.bank_r13[3] == 0x03003FC0 && cpu.cpsr_ctrl == 0xDF;
+  }
+  std::uint32_t r0() { return console.machine().cpu().r[0]; }
+  std::uint32_t note(std::uint32_t n) { return console.bus().read32(kNotes + 4 * n); }
+};
+
+// Sixteen values of four bits in a tree with every branch as long as the
+// others, the values in a mixed order, and `raw` as its codes.
+std::vector<std::uint8_t> huffman_packed(const std::vector<std::uint8_t>& raw) {
+  const auto value = [](unsigned leaf) { return (leaf * 7 + 3) & 15; };
+  std::vector<std::uint8_t> packed = {0x24, static_cast<std::uint8_t>(raw.size()),
+                                      static_cast<std::uint8_t>(raw.size() >> 8), 0, 15};
+  // Nodes in rows from the root: node n is at n + 1 from the size byte and
+  // its children at 2n + 2 and 2n + 3. The last sixteen are the values.
+  for (unsigned n = 0; n < 31; ++n) {
+    if (n >= 15) {
+      packed.push_back(static_cast<std::uint8_t>(value(n - 15)));
+    } else {
+      const unsigned offset = (2 * n - ((n + 1) & ~1u)) / 2;
+      packed.push_back(static_cast<std::uint8_t>(offset | (n >= 7 ? 0xC0 : 0)));
+    }
+  }
+  std::uint32_t word = 0, bits = 0;
+  for (std::uint8_t byte : raw) {
+    for (unsigned nibble : {byte & 15u, static_cast<unsigned>(byte >> 4)}) {
+      unsigned leaf = 0;
+      while (value(leaf) != nibble) ++leaf;
+      word = (word << 4) | leaf;
+      if ((bits += 4) != 32) continue;
+      for (int b = 0; b < 4; ++b) packed.push_back(static_cast<std::uint8_t>(word >> (8 * b)));
+      word = bits = 0;
+    }
+  }
+  return packed;
+}
+
+}  // namespace
+
+TEST(console_unpacks_lz77_from_the_program_s_functions) {
+  // (Without runs at distance 1, which this call cannot do: see below.)
+  std::vector<std::uint8_t> raw;
+  for (int i = 0; i < 3000; ++i) raw.push_back(static_cast<std::uint8_t>("abcabcabcd"[i % 10] + (i / 700)));
+  Unpacking u(0x12);
+  u.run(bd_test::lz10_compress(raw));
+  CHECK(u.came_back());
+  CHECK(u.r0() == 3000);
+  CHECK(u.unpacked(3000) == raw);
+  CHECK(u.console.bus().read8(Unpacking::kResult + 3000) == 0xEE);
+  // "Open" was given the call's arguments, "close" how far it had read.
+  CHECK(u.note(0) == Unpacking::kPacked && u.note(1) == Unpacking::kResult && u.note(2) == Unpacking::kBuffer);
+  CHECK(u.note(3) > Unpacking::kPacked + 4 && u.note(3) <= Unpacking::kPacked + bd_test::lz10_compress(raw).size());
+  CHECK(u.console.software_interrupts().at(0x12) == 1);
+}
+
+TEST(console_unpacks_lz77_in_halves_of_a_word) {
+  // 'A', then three bytes from distance 1. The first of a pair of bytes is
+  // not in memory yet when the second is read from there: what was there
+  // before is, as on the console (GBATEK).
+  Unpacking u(0x12);
+  u.run({0x10, 4, 0, 0, 0x40, 'A', 0x00, 0x00});
+  CHECK(u.came_back());
+  CHECK((u.unpacked(5) == std::vector<std::uint8_t>{'A', 0xEE, 0xEE, 0xEE, 0xEE}));
+  // At distance 2 all is there. An odd size leaves the byte after it alone.
+  Unpacking v(0x12);
+  v.run({0x10, 7, 0, 0, 0x20, 'A', 'B', 0x20, 0x01});
+  CHECK(v.came_back());
+  CHECK(v.r0() == 7);
+  CHECK((v.unpacked(8) == std::vector<std::uint8_t>{'A', 'B', 'A', 'B', 'A', 'B', 'A', 0xEE}));
+}
+
+TEST(console_unpacks_run_length_from_the_program_s_functions) {
+  Unpacking u(0x15);
+  u.run({0x30, 13, 0, 0, 0x82, 'A', 0x02, 'x', 'y', 'z', 0x81, 'Z', 0x00, 'Q'});
+  CHECK(u.came_back());
+  CHECK(u.r0() == 13);
+  CHECK((u.unpacked(14) == std::vector<std::uint8_t>{'A', 'A', 'A', 'A', 'A', 'x', 'y', 'z', 'Z', 'Z', 'Z', 'Z', 'Q',
+                                                     0xEE}));
+  CHECK(u.note(3) == Unpacking::kPacked + 14);
+  // A run past the declared size is cut off there; a size of zero is nothing.
+  Unpacking v(0x15);
+  v.run({0x30, 2, 0, 0, 0x85, 'Q'});
+  CHECK(v.came_back());
+  CHECK((v.unpacked(4) == std::vector<std::uint8_t>{'Q', 'Q', 0xEE, 0xEE}));
+  Unpacking w(0x15);
+  w.run({0x30, 0, 0, 0, 0x85, 'Q'});
+  CHECK(w.came_back());
+  CHECK(w.r0() == 0 && w.unpacked(1)[0] == 0xEE);
+}
+
+TEST(console_unpacks_huffman_from_the_program_s_functions) {
+  // GBATEK's example: "Huff" in six bits, 10-11-0-0, the root's first child
+  // the value 'f' and its second a node with 'H' and 'u'.
+  Unpacking u(0x13);
+  u.run({0x28, 4, 0, 0, 3, 0x80, 'f', 0xC0, 'H', 'u', 0, 0, 0, 0, 0, 0xB0});
+  CHECK(u.came_back());
+  CHECK(u.r0() == 4);
+  CHECK((u.unpacked(5) == std::vector<std::uint8_t>{'H', 'u', 'f', 'f', 0xEE}));
+  CHECK(u.note(3) == Unpacking::kPacked + 16);
+  // Units of four bits, over many words, and a tree of several rows.
+  const std::vector<std::uint8_t> raw = bd_test::sample_data(1000, 5);
+  Unpacking v(0x13);
+  v.run(huffman_packed(raw));
+  CHECK(v.came_back());
+  CHECK(v.r0() == 1000);
+  CHECK(v.unpacked(1000) == raw);
+  CHECK(v.unpacked(1001)[1000] == 0xEE);
+}
+
+TEST(console_unpacking_gives_up_when_the_program_s_functions_say_so) {
+  // "Open" returns a negative number: that comes back, nothing is written and
+  // "close" is not called.
+  Unpacking u(0x15);
+  u.run({0xFE, 0xFF, 0xFF, 0xFF, 0x85, 'Q'});
+  CHECK(u.came_back());
+  CHECK(u.r0() == 0xFFFFFFFE && u.unpacked(1)[0] == 0xEE && u.note(3) == 0);
+  // "Close" does: the data is there, and its number comes back.
+  Unpacking v(0x15);
+  v.console.bus().write32(Unpacking::kNotes + 0x10, 0xFFFFFFFD);
+  v.run({0x30, 4, 0, 0, 0x81, 'Q'});
+  CHECK(v.came_back());
+  CHECK(v.r0() == 0xFFFFFFFD && v.unpacked(4)[3] == 'Q');
+  // There is no "close".
+  Unpacking w(0x15);
+  w.console.bus().write32(Unpacking::kFunctions + 4, 0);
+  w.run({0x30, 4, 0, 0, 0x81, 'Q'});
+  CHECK(w.came_back());
+  CHECK(w.r0() == 4 && w.note(3) == 0);
+}
+
+namespace {
+
+// The program above as translated code: the call, then the branch.
+void unpacks(ds::Cpu& c) {
+  if (ds::swi(c, 0x15u, 0x02000004u)) return;
+  c.r[8] = c.r[0];  // Back here, natively, with the result.
+  ds::jump(c, 0x02000004u);
+}
+const TranslatedEntry kUnpacks[] = {{0x02000000, unpacks, -1, nullptr, 0}, {0, nullptr, -1, nullptr, 0}};
+
+}  // namespace
+
+TEST(console_unpacks_for_translated_code) {
+  Unpacking u(0x15, kUnpacks);
+  u.run({0x30, 5, 0, 0, 0x82, 'A'});
+  CHECK(u.result.reason == bd::nds::StopReason::InstructionLimit && u.result.address == 0x02000004);
+  CHECK(u.console.machine().cpu().r[8] == 5);
+  CHECK((u.unpacked(6) == std::vector<std::uint8_t>{'A', 'A', 'A', 'A', 'A', 0xEE}));
+}
+
+TEST(console_soft_reset_starts_the_program_again) {
+  //   02000000  svc 0x000000
+  //   02000004  b   .
+  //   02000008  again: mrs r0, cpsr; b .          the entry point in the header's copy
+  const bd::nds::Program program = program_of({0xEF000000, 0xEAFFFFFE, 0xE10F0000, 0xEAFFFFFE});
+  bd::nds::Console console(program, kNoTranslations);
+  CHECK(console.direct_boot().ok());
+  console.bus().write32(0x027FFE24, 0x02000008);
+  console.bus().write32(0x03003DFC, 0x12345678);
+  console.bus().write32(0x03003E00, 0x12345678);
+  console.bus().write32(0x03003FFC, 0x12345678);
+  ds::Cpu& cpu = console.machine().cpu();
+  for (int n = 0; n < 13; ++n) cpu.r[n] = 0xBAD;
+  cpu.bank_r14[2] = cpu.bank_r14[3] = cpu.bank_spsr[2] = cpu.bank_spsr[3] = 0xBAD;
+  const bd::nds::RunResult result = console.run(1000);
+  CHECK(result.reason == bd::nds::StopReason::InstructionLimit && result.address == 0x0200000C);
+  CHECK((cpu.r[0] & 0xFF) == 0xDF);  // System mode, interrupts masked.
+  for (int n = 1; n < 13; ++n) CHECK(cpu.r[n] == 0);
+  CHECK(cpu.r[13] == 0x00803EC0 && cpu.r[14] == 0x02000008);
+  CHECK(cpu.bank_r13[2] == 0x00803FA0 && cpu.bank_r13[3] == 0x00803FC0);
+  CHECK(cpu.bank_r14[2] == 0 && cpu.bank_r14[3] == 0 && cpu.bank_spsr[2] == 0 && cpu.bank_spsr[3] == 0);
+  CHECK(console.system_control().control() == 0x00012078);
+  // The data memory's last 0x200 bytes are cleared, and only they.
+  CHECK(console.bus().read32(0x03003DFC) == 0x12345678);
+  CHECK(console.bus().read32(0x03003E00) == 0 && console.bus().read32(0x03003FFC) == 0);
+}
+
+TEST(console_soft_reset_without_an_entry_point_ends_the_run) {
+  const bd::nds::Program program = program_of({0xEF000000, 0xEAFFFFFE});  // No header with it.
+  bd::nds::Console console(program, kNoTranslations);
+  CHECK(console.direct_boot().ok());
+  const bd::nds::RunResult result = console.run(1000);
+  CHECK(result.reason == bd::nds::StopReason::Unhandled);
+  CHECK(result.detail.find("SoftReset") != std::string::npos);
 }
 
 TEST(console_reports_a_program_that_returns) {
@@ -618,6 +902,14 @@ TEST(console_program_reads_the_cartridge) {
   CHECK((console.machine().cpu().r[5] & 0x80800000u) == 0);  // Afterwards: not busy, no word waiting.
   CHECK(console.cartridge().statistics().data_reads == 1 && console.cartridge().statistics().data_bytes == 4);
   CHECK(console.io().unmodelled().empty());
+
+  // The same program where other bytes are in the word's place (a mod).
+  const std::uint8_t other[] = {0x11, 0x22, 0x33, 0x44};
+  bd::nds::Console patched(program, kNoTranslations);
+  patched.insert_cartridge(bd::ByteSpan(rom.data(), rom.size()), {{0x00010010, other}});
+  CHECK(patched.direct_boot().ok());
+  (void)patched.run(1000);
+  CHECK(patched.machine().cpu().r[4] == 0x44332211u);
 
   // The same program with the slot empty reads all ones.
   bd::nds::Console empty(program, kNoTranslations);

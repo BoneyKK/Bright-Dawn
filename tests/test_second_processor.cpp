@@ -9,6 +9,8 @@
 #include "nds/interrupts.h"
 #include "nds/ipc.h"
 #include "nds/second_processor.h"
+#include "nds/timeline.h"
+#include "nds/video_timing.h"
 #include "test.h"
 
 namespace {
@@ -529,4 +531,139 @@ TEST(second_processor_notes_a_request_to_reset) {
   CHECK(f.second.reset_asked());
   CHECK(SecondProcessor::word(12, false, SecondProcessor::kSystemReset << 8) == 0x0004000C);
   CHECK(f.ipc.waiting_words() == 0);  // Not answered: the console is started anew.
+}
+
+TEST(second_processor_names_what_was_asked_of_services_without_a_stand_in) {
+  Fixture f;
+  // Power takes its requests in pieces, as the touch screen does: named once
+  // the last piece is there, whatever the pieces are.
+  f.send(SecondProcessor::word(8, false, 0x02000000 | 0x6312));
+  CHECK(f.second.not_carried_out().empty());
+  f.send(SecondProcessor::word(8, false, 0x01010000 | 0xBEEF));
+  CHECK(f.second.not_carried_out().size() == 1);
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x63 (0x6312 0xBEEF), which has no stand-in") == 1);
+  // The same again is counted, and a request of one piece leaves none behind.
+  f.send(SecondProcessor::word(8, false, 0x02000000 | 0x6312));
+  f.send(SecondProcessor::word(8, false, 0x01010000 | 0xBEEF));
+  f.send(SecondProcessor::word(8, false, 0x03000000 | 0x6000));
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x63 (0x6312 0xBEEF), which has no stand-in") == 2);
+  CHECK(f.second.not_carried_out().at("service 8 (power): request 0x60 (0x6000), which has no stand-in") == 1);
+  // A service whose requests are not known: the word as it came.
+  f.send(SecondProcessor::word(5, false, 0x1234));
+  CHECK(f.second.not_carried_out().at("service 5: word 0x00048D05, which has no stand-in") == 1);
+  // The pieces a touch screen request is being built from are its own.
+  f.send(SecondProcessor::word(6, false, 0x02000000 | 0x0105));
+  f.send(SecondProcessor::word(8, false, 0x03000000 | 0x6100));
+  f.send(SecondProcessor::word(6, false, 0x01010000 | 0x0000));
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 2));
+  // Nothing was answered or changed in memory for any of them.
+  CHECK(f.ipc.waiting_words() == 0 && f.written.empty());
+  CHECK(f.second.unanswered_by_service().at(8) == 6 && f.second.unanswered_by_service().at(5) == 1);
+}
+
+TEST(second_processor_names_only_so_many_unanswered_requests) {
+  Fixture f;
+  for (std::uint32_t i = 0; i < 1000; ++i) f.send(SecondProcessor::word(10, true, i));
+  CHECK(f.second.not_carried_out().size() == 65);
+  CHECK(f.second.not_carried_out().at("further requests to services that have no stand-in") == 1000 - 64);
+  f.send(SecondProcessor::word(10, true, 0));  // One of those named: still counted by name.
+  CHECK(f.second.not_carried_out().at("service 10: word 0x0000002A, which has no stand-in") == 2);
+}
+
+namespace {
+
+constexpr std::uint64_t kLine = bd::nds::VideoTiming::kCyclesPerLine;
+constexpr std::uint64_t kFrame = bd::nds::VideoTiming::kCyclesPerFrame;
+constexpr std::uint32_t kRegularSample = 0xC0240006;  // As NooDS announces one.
+
+// The stand-in with the console's time.
+struct TimedFixture : Fixture {
+  bd::nds::Timeline timeline;
+  TimedFixture() { second.connect_time(timeline); }
+  void sample_regularly(unsigned per_frame, unsigned line) {
+    send(SecondProcessor::word(6, false, 0x02000000 | 0x0100 | per_frame));
+    send(SecondProcessor::word(6, false, 0x01010000 | line));
+  }
+  void stop() { send(SecondProcessor::word(6, false, 0x03000000 | 0x0200)); }
+  // Reads the words waiting; returns how many were announcements of a
+  // sample, or 99 if there was anything else.
+  unsigned samples() {
+    unsigned n = 0;
+    while (ipc.waiting_words() != 0) {
+      if (receive() != kRegularSample) return 99;
+      ++n;
+    }
+    return n;
+  }
+};
+
+}  // namespace
+
+TEST(second_processor_samples_the_touch_screen_once_a_frame) {
+  TimedFixture f;
+  CHECK(f.second.next_event() == bd::nds::Timeline::kNever);
+  f.timeline.advance_to(50 * kLine + 7);
+  f.sample_regularly(1, 100);
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 0));
+  CHECK(f.second.not_carried_out().empty());
+  CHECK(f.second.next_event() == 100 * kLine);
+  f.second.set_touch(true, 100, 50);
+  f.written.clear();
+  f.timeline.advance_to(100 * kLine - 1);
+  CHECK(f.written.empty() && f.ipc.waiting_words() == 0);
+  f.timeline.advance_to(100 * kLine);
+  CHECK(f.samples() == 1);
+  CHECK(SecondProcessor::group_answer(SecondProcessor::kTouchRegularSample, 0) == kRegularSample);
+  // The sample is the one a single request leaves, in the same place.
+  CHECK(f.written.size() == 2);
+  CHECK(f.bus.read16(0x027FFFAA) == 0x0640 && f.bus.read16(0x027FFFAC) == (0x0100 | (0x320 >> 4)));
+  f.second.set_touch(false, 0, 0);
+  CHECK(f.bus.read16(0x027FFFAC) == (0x0100 | (0x320 >> 4)));  // Until the next sample.
+  f.timeline.advance_to(kFrame + 100 * kLine);
+  CHECK(f.samples() == 1);
+  CHECK(f.bus.read16(0x027FFFAA) == 0 && f.bus.read16(0x027FFFAC) == 0x0600);
+  // Ten frames at one go are ten samples.
+  f.timeline.advance_to(11 * kFrame + 100 * kLine);
+  CHECK(f.samples() == 10);
+
+  // Stopped: no more, and stopping again is the wrong state.
+  f.stop();
+  CHECK(f.receive() == SecondProcessor::group_answer(2, 0));
+  CHECK(f.second.next_event() == bd::nds::Timeline::kNever);
+  f.timeline.advance_to(20 * kFrame);
+  CHECK(f.samples() == 0);
+  f.stop();
+  CHECK(f.receive() == SecondProcessor::group_answer(2, 3));
+}
+
+TEST(second_processor_spreads_regular_samples_over_the_frame) {
+  TimedFixture f;
+  // Asked for on the line itself: that line of the next frame is the first.
+  f.timeline.advance_to(200 * kLine);
+  f.sample_regularly(1, 200);
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 0));
+  CHECK(f.second.next_event() == kFrame + 200 * kLine);
+  // Four a frame from line 200: also at 265, 331 and 397, which are lines
+  // 2, 68 and 134 of the next frame. Asked for while it runs, it starts over.
+  f.sample_regularly(4, 200);
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 0));
+  for (std::uint64_t line : {2, 68, 134, 200}) {
+    CHECK(f.second.next_event() == kFrame + line * kLine);
+    f.timeline.advance_to(kFrame + line * kLine);
+    CHECK(f.samples() == 1);
+  }
+  f.timeline.advance_to(4 * kFrame + 200 * kLine);
+  CHECK(f.samples() == 12 && f.second.words_answered() == 2 + 4 + 12);
+}
+
+TEST(second_processor_leaves_out_what_a_full_queue_does_not_take) {
+  TimedFixture f;
+  f.sample_regularly(4, 0);
+  CHECK(f.receive() == SecondProcessor::group_answer(1, 0));
+  f.timeline.advance_to(10 * kFrame);
+  CHECK(f.ipc.waiting_words() == 16);
+  f.written.clear();
+  f.timeline.advance_to(11 * kFrame);
+  CHECK(f.ipc.waiting_words() == 16 && f.written.size() == 8);  // Still sampled.
+  CHECK(f.samples() == 16);
 }

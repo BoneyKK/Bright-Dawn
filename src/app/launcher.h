@@ -22,6 +22,8 @@
 //             computer lacks is fetched for the build and removed after it;
 //             and download the music pack (as on the setup's page too);
 //   Settings  the settings book;
+//   Mods      the mods in the mods folder (docs/MODS.md): all of them on or
+//             off, each on or off, and the folder;
 //   Updates   whether a newer Bright Dawn is out on GitHub (asked when the
 //             launcher starts, unless switched off), and its page; when
 //             one is, the first page's message bar says so;
@@ -46,6 +48,7 @@
 #include "app/music_download.h"
 #include "app/settings_book.h"
 #include "app/update_check.h"
+#include "mods/mod.h"
 #include "rom/rom.h"
 #include "ui/build_progress.h"
 #include "ui/save_summary.h"
@@ -65,7 +68,7 @@ class Launcher {
   LauncherChoice run();
 
  private:
-  enum class Page { Play, Build, Settings, Updates, Log, Debug };
+  enum class Page { Play, Build, Settings, Mods, Updates, Log, Debug };
   struct RomCheck {
     bool ok = false;
     std::string text;  // What it is, or what is wrong with it.
@@ -136,6 +139,9 @@ class Launcher {
   // pack's own (ui/music_download.h); empty if there is none yet.
   std::string music_pack_link() const;
   void draw_log();
+  // The page `page` is gone to: what it shows is looked up again.
+  void go_to(Page page);
+  void draw_mods();
   // The check for a newer version, and its result.
   void draw_updates();
   // Whether the check found a newer version.
@@ -144,6 +150,9 @@ class Launcher {
   Page bar_page() const { return update_found() ? Page::Updates : Page::Settings; }
   // Tools to find out what is slow or wrong: the frame log.
   void draw_debug();
+  // On and off, at the cursor, in the game's look: true when the other than
+  // `on` was clicked.
+  bool switch_buttons(bool on, const char* hint);
   // A setting that is on or off, in either look; its buttons lined up with
   // those of the page's other switches, `columns`.
   void draw_toggle(std::string_view key, std::initializer_list<std::string_view> columns);
@@ -207,6 +216,8 @@ class Launcher {
   std::uint64_t build_started_at_ = 0;
   std::string build_result_;
   bool build_failed_ = false;
+
+  mods::ModList mods_;  // As the Mods page last found them.
 
   MusicDownload music_;
   // The setup: the music pack is downloaded when the build starts (a box,

@@ -5,11 +5,11 @@
 // Each picture is made in two passes:
 // 1. The scene (nds::HardwareScene): triangles with a depth buffer, their
 //    textures read from one atlas that keeps each texture until it is full.
-//    Drawn again only when the scene or the resolution changes. Where the
-//    frame asks for outlines or anti-aliasing, the scene's polygons are also
-//    drawn as the DS draws them, by two compute shaders (shaders/raster.comp
-//    and finish.comp: the processor's rules, two layers a pixel), and those
-//    pixels are taken from there.
+//    Drawn again only when the scene or the resolution changes. At 1x
+//    without widescreen, the scene's polygons are also drawn as the DS draws
+//    them, by two compute shaders (shaders/raster.comp and finish.comp: the
+//    processor's rules, two layers a pixel), and every pixel is taken from
+//    there.
 // 2. The main engine's screen (256 by 192, with the marks of
 //    nds::DisplayEngine::kMark3D) enlarged, with the scene put in where it
 //    is marked, mixed as the marks say, and the master brightness on it.

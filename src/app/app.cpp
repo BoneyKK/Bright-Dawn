@@ -43,6 +43,10 @@ std::filesystem::path music_folder(const std::filesystem::path& user_data) {
   return user_data.empty() ? std::filesystem::path() : user_data / "music";
 }
 
+std::filesystem::path mods_folder(const std::filesystem::path& user_data) {
+  return user_data.empty() ? std::filesystem::path() : user_data / "mods";
+}
+
 std::filesystem::path frame_log_path() {
   const char* base = SDL_GetBasePath();
   return from_utf8(base != nullptr ? base : "") / "bright-dawn-frames.csv";
