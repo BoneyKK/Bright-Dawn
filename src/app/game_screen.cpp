@@ -1661,8 +1661,37 @@ void GameScreen::draw() {
   // the window, so that each of its pixels is a sharp block and only the
   // window pixel where two meet is a mix of them.
   std::array<SDL_Texture*, 2> shown{top_, bottom_};
+  // Where a screen's 256 columns are, on a wide screen with a picture that
+  // is not: in the middle.
+  const auto middle_of = [&](const gfx::Rect& r, bool wide_screen) {
+    if (!wide_screen) return r;
+    const double across = r.w * gfx::kScreenWidth / screens_.wide_width;
+    return gfx::Rect{r.x + (r.w - across) / 2, r.y, across, r.h};
+  };
+  // The graphics hardware's pictures at their full size.
+  std::array<SDL_Texture*, 2> made = shown_3d_;
   for (std::size_t i = 0; i < 2; ++i) {
     if (shown_3d_[i] != nullptr) shown[i] = shown_3d_[i];
+    const gfx::Rect& r = i == 0 ? screens_.top : screens_.bottom;
+    if (shown_3d_[i] != nullptr && hardware_.small(static_cast<int>(i))) {
+      // Only 2D, made at the DS's size. Where the window shows each of its
+      // pixels as a block, whatever the filter, it is shown as it is; else
+      // it is enlarged to what the others are made at, and shown as they are.
+      made[i] = nullptr;
+      if (r.h <= 0) continue;
+      const bool enlarges = filter_ == gfx::ScreenFilter::SharpSmoothEdges && !enlarging_failed_;
+      if (gfx::shows_blocks(filter_ == gfx::ScreenFilter::Sharp || enlarges ? filter_ : gfx::ScreenFilter::Smooth, screens_.scale,
+                            middle_of(r, i == 0 ? screens_.top_wide : screens_.bottom_wide), largest_texture_,
+                            hardware_.scale())) {
+        SDL_SetTextureScaleMode(shown_3d_[i], SDL_SCALEMODE_NEAREST);
+        continue;
+      }
+      made[i] = hardware_.whole(static_cast<int>(i));
+      if (made[i] != nullptr) {
+        shown[i] = made[i];
+        SDL_SetTextureScaleMode(made[i], filter_ == gfx::ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+      }
+    }
     if (filter_ != gfx::ScreenFilter::SharpSmoothEdges || enlarging_failed_) continue;
     float w = 0, h = 0;
     SDL_GetTextureSize(shown[i], &w, &h);
@@ -1696,9 +1725,9 @@ void GameScreen::draw() {
       wide_picture = false;
     }
     if (wide_screen && !wide_picture) {
-      const float across = to.w * static_cast<float>(gfx::kScreenWidth / screens_.wide_width);
-      to.x += (to.w - across) / 2;
-      to.w = across;
+      const gfx::Rect middle_place = middle_of(r, true);
+      to.x = static_cast<float>(middle_place.x);
+      to.w = static_cast<float>(middle_place.w);
       // Its sides: the rim light, not black.
       draw_rim(texture, from, r, to);
     } else if (wide_screen && wide_picture) {
@@ -1713,7 +1742,7 @@ void GameScreen::draw() {
       from.x = (w - middle) / 2;
       from.w = middle;
     }
-    if (texture == shown_3d_[i] && filter_ != gfx::ScreenFilter::Sharp && from.h > to.h * 1.001f) {
+    if (texture == made[i] && filter_ != gfx::ScreenFilter::Sharp && from.h > to.h * 1.001f) {
       const float left = std::round(to.x), top = std::round(to.y);
       const int across = static_cast<int>(std::round(to.x + to.w) - left), down = static_cast<int>(std::round(to.y + to.h) - top);
       if (SDL_Texture* smaller = hardware_.downscaled(static_cast<int>(i), from.x, from.w, across, down)) {

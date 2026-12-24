@@ -463,14 +463,17 @@ void Hardware3D::release_targets() {
   }
   smaller_size_ = {};
   forget_screens();
-  for (SDL_Texture*& t : shown_) {
-    if (t != nullptr) SDL_DestroyTexture(t);
-    t = nullptr;
-  }
-  for (SDL_GPUTexture*& t : outputs_) {
-    if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
-    t = nullptr;
-  }
+  for (auto* textures : {&shown_, &small_shown_})
+    for (SDL_Texture*& t : *textures) {
+      if (t != nullptr) SDL_DestroyTexture(t);
+      t = nullptr;
+    }
+  for (auto* textures : {&outputs_, &small_outputs_})
+    for (SDL_GPUTexture*& t : *textures) {
+      if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
+      t = nullptr;
+    }
+  small_ = enlarged_ = {};
   for (Kept& k : kept_) {
     if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
     k = Kept{};
@@ -536,6 +539,18 @@ void Hardware3D::set_anti_aliasing(int samples) {
   release_targets();
 }
 
+SDL_Texture* Hardware3D::as_shown(SDL_GPUTexture* texture, int width, int height) const {
+  const SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, texture);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
+  SDL_Texture* const shown = SDL_CreateTextureWithProperties(renderer_, props);
+  SDL_DestroyProperties(props);
+  if (shown != nullptr) SDL_SetTextureBlendMode(shown, SDL_BLENDMODE_NONE);
+  return shown;
+}
 
 bool Hardware3D::make_targets(int scale) {
   ++frame_log::state().counts.targets_made;
@@ -590,17 +605,14 @@ bool Hardware3D::make_targets(int scale) {
   for (Kept& k : kept_) k.texture = make(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour, 256);
   for (std::size_t i = 0; i < outputs_.size() && made; ++i) {
     outputs_[i] = make(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour);
-    if (!made) break;
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, outputs_[i]);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
-    shown_[i] = SDL_CreateTextureWithProperties(renderer_, props);
-    SDL_DestroyProperties(props);
-    if (shown_[i] == nullptr) made = false;
-    else SDL_SetTextureBlendMode(shown_[i], SDL_BLENDMODE_NONE);
+    small_outputs_[i] = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour, kScreenWidth, kScreenHeight);
+    if (!made || small_outputs_[i] == nullptr) {
+      made = false;
+      break;
+    }
+    shown_[i] = as_shown(outputs_[i], width, height);
+    small_shown_[i] = as_shown(small_outputs_[i], kScreenWidth, kScreenHeight);
+    made = shown_[i] != nullptr && small_shown_[i] != nullptr;
   }
   if (!made) {
     log::warning("3d", std::string("cannot make the 3D targets at ") + std::to_string(scale) + " times: " + SDL_GetError());
@@ -815,10 +827,11 @@ bool changes(std::vector<T>& kept, const std::vector<T>& now) {
 }  // namespace
 
 bool Hardware3D::update_made(Made& made, const Picture& picture, const nds::HardwareScene* scene, const Kept* put,
-                             const ComposeUniforms& uniforms, bool marks) const {
+                             const ComposeUniforms& uniforms, bool marks, bool small) const {
   bool changed = !made.valid;
   changed |= changes(made.uniforms, uniforms);
   changed |= changes(made.marks, marks);
+  changed |= changes(made.small, small);
   // The scene: the one in scene_target_, not drawn again since, with the
   // outlines that were found then. draw() notes it once it is drawn.
   if (scene != nullptr) {
@@ -928,20 +941,26 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   uniforms.brightness[0] = direction == 1 || direction == 2 ? static_cast<float>(direction) : 0.0f;
   uniforms.brightness[1] = amount >= 0 ? std::min(amount, 16.0f) / 16.0f
                                        : static_cast<float>(std::min(brightness & 0x1F, 16)) / 16.0f;
+  // Only 2D, and nothing at the sides of a wide picture: neither the main
+  // engine's, nor any given.
+  const bool by_second = picture.video != nullptr && picture.lines != nullptr && picture.lines->second_engine;
+  const bool by_pixels = picture.video == nullptr || picture.lines == nullptr;
+  const bool small = scene == nullptr && capture == 0 && (scale_ > 1 || wide_) &&
+                     (!wide_ || by_second || (by_pixels && picture.sides == nullptr));
   // The picture made before, if it would come out the same.
   Made& made = made_[n];
   const bool marks = scene != nullptr || capture != 0;
   std::vector<std::uint32_t> before;
   const bool changed = [&] {
     frame_log::Scope frame_log_scope(frame_log::kUpload);
-    return update_made(made, picture, scene, uniforms.put_info[0] != 0 ? put : nullptr, uniforms, marks);
+    return update_made(made, picture, scene, uniforms.put_info[0] != 0 ? put : nullptr, uniforms, marks, small);
   }();
   if (!changed) {
     if (!check_reuse_) {
       ++frame_log::state().counts.screens_reused;
       reused_[n] = true;
       failed = false;
-      return shown_[n];
+      return small ? small_shown_[n] : shown_[n];
     }
     read_screen(which, before);
   }
@@ -958,7 +977,13 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
   }
   log_compose_column_ = (which & 1) == 0 ? frame_log::kComposeTop : frame_log::kComposeBottom;
   picture_[n] = ++contents_;
-  if (!run(scene, picture, put_texture, nullptr, nullptr, outputs_[n], uniforms, marks)) return nullptr;
+  small_[n] = small;
+  enlarged_[n] = false;
+  // What compose shows at the sides of a wide picture with nothing there:
+  // black, with the brightness.
+  small_sides_[n] = uniforms.brightness[0] == 1.0f ? uniforms.brightness[1] : 0.0f;
+  if (!run(scene, picture, put_texture, nullptr, nullptr, small ? small_outputs_[n] : outputs_[n], uniforms, marks, small))
+    return nullptr;
   // The scene as it was drawn for this.
   made.scene = scene != nullptr ? scene_passes_ : 0;
   made.outlined = outlined_;
@@ -973,6 +998,48 @@ SDL_Texture* Hardware3D::draw(int which, const Picture& picture, const nds::Hard
                   n == 0 ? "top" : "bottom");
   }
   failed = false;
+  return small ? small_shown_[n] : shown_[n];
+}
+
+SDL_Texture* Hardware3D::whole(int which) {
+  const auto n = static_cast<std::size_t>(which & 1);
+  if (!small_[n] || enlarged_[n]) return shown_[n];
+  SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+  if (commands == nullptr) return nullptr;
+  // The sides first, in a pass of their own: with both a clear and `cycle`,
+  // SDL's Vulkan blit clears one texture and then draws into another.
+  if (wide_) {
+    SDL_GPUColorTargetInfo sides{};
+    sides.texture = outputs_[n];
+    sides.clear_color = {small_sides_[n], small_sides_[n], small_sides_[n], 1.0f};
+    sides.load_op = SDL_GPU_LOADOP_CLEAR;
+    sides.store_op = SDL_GPU_STOREOP_STORE;
+    sides.cycle = true;
+    SDL_GPURenderPass* pass =
+        begin_pass(commands, &sides, 1, nullptr, static_cast<std::uint64_t>(width_) * static_cast<unsigned>(kScreenHeight * scale_));
+    if (pass == nullptr) {
+      SDL_CancelGPUCommandBuffer(commands);
+      return nullptr;
+    }
+    SDL_EndGPURenderPass(pass);
+  }
+  SDL_GPUBlitInfo blit{};
+  blit.source.texture = small_outputs_[n];
+  blit.source.w = kScreenWidth;
+  blit.source.h = kScreenHeight;
+  blit.destination.texture = outputs_[n];
+  blit.destination.x = static_cast<Uint32>((width_ - kScreenWidth * scale_) / 2);
+  blit.destination.w = static_cast<Uint32>(kScreenWidth * scale_);
+  blit.destination.h = static_cast<Uint32>(kScreenHeight * scale_);
+  blit.load_op = wide_ ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_DONT_CARE;
+  blit.filter = SDL_GPU_FILTER_NEAREST;
+  blit.cycle = !wide_;
+  SDL_BlitGPUTexture(commands, &blit);
+  frame_log::Counts& c = frame_log::state().counts;
+  ++c.gpu_passes;
+  c.gpu_pixels += std::uint64_t{blit.destination.w} * blit.destination.h;
+  if (!submit(commands)) return nullptr;
+  enlarged_[n] = true;
   return shown_[n];
 }
 
@@ -1018,7 +1085,7 @@ SDL_GPUTexture* Hardware3D::blurred(const Kept& capture, std::uint32_t blur) {
 
 SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int width, int height) {
   const auto n = static_cast<std::size_t>(which & 1);
-  if (scale_ == 0 || width <= 0 || height <= 0 || outputs_[n] == nullptr) return nullptr;
+  if (scale_ == 0 || width <= 0 || height <= 0 || whole(which) == nullptr) return nullptr;
   if (smaller_size_[n] != std::array<int, 2>{width, height}) {
     if (smaller_shown_[n] != nullptr) SDL_DestroyTexture(smaller_shown_[n]);
     if (smaller_[n] != nullptr) SDL_ReleaseGPUTexture(device_, smaller_[n]);
@@ -1029,16 +1096,8 @@ SDL_Texture* Hardware3D::downscaled(int which, float from_x, float from_w, int w
     smaller_[n] = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height);
     if (smaller_[n] == nullptr) return nullptr;
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, smaller_[n]);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
-    smaller_shown_[n] = SDL_CreateTextureWithProperties(renderer_, props);
-    SDL_DestroyProperties(props);
+    smaller_shown_[n] = as_shown(smaller_[n], width, height);
     if (smaller_shown_[n] == nullptr) return nullptr;
-    SDL_SetTextureBlendMode(smaller_shown_[n], SDL_BLENDMODE_NONE);
     SDL_SetTextureScaleMode(smaller_shown_[n], SDL_SCALEMODE_NEAREST);
     smaller_size_[n] = {width, height};
   }
@@ -1119,7 +1178,7 @@ bool Hardware3D::read_sides(std::vector<std::uint32_t>& pixels) {
 }
 
 bool Hardware3D::read_screen(int which, std::vector<std::uint32_t>& pixels) {
-  if (scale_ == 0) return false;
+  if (scale_ == 0 || whole(which) == nullptr) return false;
   const int width = width_, height = kScreenHeight * scale_;
   pixels.resize(static_cast<std::size_t>(width) * height);
   return download(outputs_[static_cast<std::size_t>(which & 1)], width, height, nullptr,
@@ -1170,7 +1229,7 @@ bool Hardware3D::download(SDL_GPUTexture* texture, int width, int height, SDL_GP
 
 bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SDL_GPUTexture* put,
                      SDL_GPUTexture* second, const std::vector<std::uint32_t>* bank, SDL_GPUTexture* target,
-                     const ComposeUniforms& given_uniforms, bool marks) {
+                     const ComposeUniforms& given_uniforms, bool marks, bool small) {
   // The 2D picture: drawn here from its lines, or the processor's.
   const nds::Frame2D* lines = picture.video != nullptr ? picture.lines : nullptr;
   if (lines != nullptr) {
@@ -1777,7 +1836,10 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   colour.cycle = true;
   const bool a_capture = given_uniforms.options[0] != 0.0f;
   SDL_GPURenderPass* pass =
-      begin_pass(commands, &colour, 1, nullptr, a_capture ? picture_pixels / kScreenHeight * 256 : picture_pixels);
+      begin_pass(commands, &colour, 1, nullptr,
+                 small       ? std::uint64_t{kScreenWidth} * kScreenHeight
+                 : a_capture ? picture_pixels / kScreenHeight * 256
+                             : picture_pixels);
   SDL_BindGPUGraphicsPipeline(pass, compose_pipeline_);
   const std::array<SDL_GPUTextureSamplerBinding, 8> sources{{{screen_, nearest_},
                                                              {scene_target_, nearest_},
@@ -1811,7 +1873,7 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
   // Widescreen: where the DS's screen is, and which lines show the scene at
   // the sides (those where the 3D layer is on, or the processor's picture
   // shows it).
-  if (wide_) {
+  if (wide_ && !small) {
     uniforms.wide[0] = 1;
     uniforms.wide[1] = static_cast<float>(width_ - kScreenWidth * scale_) / 2.0f / static_cast<float>(width_);
     uniforms.wide[2] = static_cast<float>(kScreenWidth * scale_) / static_cast<float>(width_);

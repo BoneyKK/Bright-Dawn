@@ -295,7 +295,7 @@ class GameScreen {
   std::string hardware_problem_;  // Why the graphics hardware cannot draw, when it is asked for.
   // The screens as the graphics hardware drew them (top, bottom), where it
   // did, and the last capture it made.
-  std::array<SDL_Texture*, 2> shown_3d_{};
+  std::array<SDL_Texture*, 2> shown_3d_{};  // (Of the DS's size where Hardware3D::small().)
   std::uint64_t capture_kept_ = 0;
   // Frame rate (Settings, Graphics): pictures a second for the bottom
   // screen's 3D, 0 for Original; the slot of time of the last picture

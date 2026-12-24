@@ -638,6 +638,37 @@ TEST(sharp_pixels_smooth_edges_mixes_only_one_window_pixel_where_two_pixels_meet
   CHECK(bd::gfx::enlarge_factor(ScreenFilter::Sharp, 2.5, 8192, 2) == 2);
 }
 
+// Where a picture of the DS's size can be shown without smoothing in place of
+// one made larger (shows_blocks): the larger one's columns then hold one DS
+// pixel each, the same as the small one's.
+TEST(blocks_are_shown_only_where_no_filter_mixes_two_of_the_ds_s_pixels) {
+  using bd::gfx::Rect;
+  using bd::gfx::ScreenFilter;
+  int as_blocks = 0, mixed = 0;
+  for (const ScreenFilter filter : {ScreenFilter::SharpSmoothEdges, ScreenFilter::Smooth, ScreenFilter::Sharp})
+    for (int made_at = 1; made_at <= 8; ++made_at)
+      for (const double scale : {1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 11.0, 1.5, 2.5, 3.7, 4.25})
+        for (const int largest : {8192, 1024}) {
+          const Rect at{40, 0, 256 * scale, 192 * scale};
+          bool blocks = true;
+          const auto columns = screen_columns(filter, scale, made_at, largest);
+          for (std::size_t x = 0; x < columns.size(); ++x)
+            for (const auto& [pixel, weight] : columns[x])
+              blocks = blocks && pixel / made_at == static_cast<int>(static_cast<double>(x) / scale);
+          const bool said = bd::gfx::shows_blocks(filter, scale, at, largest, made_at);
+          CHECK(!said || blocks);
+          // At whole scales it is said wherever it is so.
+          if (scale == std::floor(scale)) CHECK(said == blocks);
+          ++(said ? as_blocks : mixed);
+        }
+  CHECK(as_blocks > 100 && mixed > 100);
+  // Not between two window pixels, in either direction.
+  CHECK(bd::gfx::shows_blocks(ScreenFilter::Smooth, 3, {85.00001, 7, 768, 576}, 8192, 3));
+  CHECK(!bd::gfx::shows_blocks(ScreenFilter::Sharp, 3, {85.5, 7, 768, 576}, 8192, 3));
+  CHECK(!bd::gfx::shows_blocks(ScreenFilter::Sharp, 3, {85, 7.5, 768, 576}, 8192, 3));
+  CHECK(!bd::gfx::shows_blocks(ScreenFilter::Sharp, 0, {0, 0, 0, 0}, 8192, 3));
+}
+
 TEST(the_program_knows_its_own_file) {
   const auto path = bd::platform::executable_path();
   REQUIRE(path.ok());

@@ -1291,6 +1291,24 @@ of a pixel with MSAA) and `screens_reused`.
   nothing changed. How often a screen stands still in the game has not been
   measured: `screens_reused` says it.
 
+- **A screen with only 2D on it is made at the DS's size.** With no scene,
+  no kept capture and nothing at a wide picture's sides, compose has only
+  the DS's 256 by 192 pixels to show, but drew them at the 3D's scale.
+  Now it draws 49,152 pixels, not that times the scale squared
+  (`Hardware3D::small()`). In the window (`GameScreen::draw()`) that
+  picture is shown as it is, without smoothing, where every filter shows
+  each of its pixels as a plain block: at whole-number scales, on whole
+  window pixels (`gfx::shows_blocks()`; the default, *Scaling: whole
+  numbers*). Elsewhere (*Fill the window*, or bilinear with the 3D at a
+  lower scale than the window's) the filters mix neighbours by the size of
+  the picture they are given, so it is first enlarged to the size of the
+  others, each pixel a block (`Hardware3D::whole()`): a copy in place of
+  compose's work for each pixel, and the same picture. A copy of a wide
+  picture clears its sides first, as a pass of its own: SDL 3.4's Vulkan
+  blit, asked to clear and to cycle its target, clears one texture and
+  draws into another. `tests/test_hardware_3d.cpp` compares these with the
+  pictures composed at the full size, and what a window shows of them.
+
 ### The thread model
 
 Settings, Graphics, *Worker threads* (Auto, Off, 2, 4, 8; `--threads` for a

@@ -139,6 +139,12 @@ int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int m
   return factor < made_at ? made_at : factor;
 }
 
+bool shows_blocks(ScreenFilter filter, double scale, const Rect& at, int largest_texture, int made_at) {
+  const auto whole = [](double v, double near) { return std::abs(v - std::round(v)) < near; };
+  if (scale < 0.5 || !whole(scale, 1e-6) || !whole(at.x, 1e-3) || !whole(at.y, 1e-3)) return false;
+  return filter == ScreenFilter::Sharp || enlarge_factor(filter, scale, largest_texture, made_at) >= std::lround(scale);
+}
+
 double rim_fade(double past) {
   const double left = 1 - std::clamp(past, 0.0, 1.0);
   return kRimNearLight * left * left;

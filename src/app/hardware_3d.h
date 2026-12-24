@@ -42,6 +42,11 @@
 // the inputs of the last picture are kept, and whatever cannot be compared
 // is drawn.
 //
+// A screen with only 2D on it (no scene, no kept capture, nothing at its
+// sides) has no more to show than the DS's 256 by 192 pixels: it is made that
+// size (small()), and enlarged to the resolution of the others, each of its
+// pixels a block, only where the window needs it so (whole()).
+//
 // Widescreen (set_wide): the scene, from the geometry engine's wide frame
 // (nds::HardwareScene::wide), is drawn wider than the DS's screen, as the
 // aspect (nds::WideAspect, 16:9 or 16:10) makes it (picture_width()), the
@@ -174,11 +179,22 @@ class Hardware3D {
   // DisplayEngine::kCapturedBelow, as `lines` map it. With neither, nothing
   // is put in. The texture to show; null if it could not be made (`failed`)
   // or, without the scene, that capture is not kept.
+  // The texture is picture_width() by 192 * scale; or 256 by 192, where
+  // small() then says so.
   // `amount`, where not negative: how far the brightness goes, in
   // sixteenths, in place of the register's (blended by time).
   SDL_Texture* draw(int which, const Picture& picture, const nds::HardwareScene* scene, std::uint64_t capture,
                     const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed,
                     float amount = -1.0f);
+  // Whether the last picture draw() made of screen `which` is of the DS's
+  // size, the DS's screen alone: only 2D is on it.
+  bool small(int which) const { return small_[static_cast<std::size_t>(which & 1)]; }
+  // The last picture draw() made of screen `which` as large as the others,
+  // enlarged (without smoothing) if it is small(): the very pixels compose
+  // would have made at that size. Null if it cannot be made.
+  SDL_Texture* whole(int which);
+  // The scale the pictures are made at; 0 before the first.
+  int scale() const { return scale_; }
   // Whether the last draw() of screen `which` gave the picture made before,
   // because all that goes into it was the same.
   bool reused(int which) const { return reused_[static_cast<std::size_t>(which & 1)]; }
@@ -314,7 +330,7 @@ class Hardware3D {
     // As draw() works them out: whether there is a scene or a capture, the
     // brightness, the effects.
     ComposeUniforms uniforms{};
-    bool marks = false;
+    bool marks = false, small = false;
     // The scene in scene_target_ and what was made of it (0 for none), and
     // where its outlines are.
     std::uint64_t scene = 0;
@@ -337,7 +353,7 @@ class Hardware3D {
   // Makes `made` say what is given; false if it was so already, in all
   // parts, so that the picture made then is the one to be made now.
   bool update_made(Made& made, const Picture& picture, const nds::HardwareScene* scene, const Kept* put,
-                   const ComposeUniforms& uniforms, bool marks) const;
+                   const ComposeUniforms& uniforms, bool marks, bool small) const;
   // A render pass into `colours`, counted for the frame log: `pixels` in
   // each of them.
   static SDL_GPURenderPass* begin_pass(SDL_GPUCommandBuffer* commands, const SDL_GPUColorTargetInfo* colours,
@@ -372,10 +388,10 @@ class Hardware3D {
   // there, with `second` as its second source (`bank` uploaded to bank_
   // first, if given), as `uniforms` say.
   // Without `marks`, the 2D picture's marks are left out (nothing is put
-  // in).
+  // in). `small`: `target` is 256 by 192, for the DS's screen alone.
   bool run(const nds::HardwareScene* scene, const Picture& picture, SDL_GPUTexture* put, SDL_GPUTexture* second,
            const std::vector<std::uint32_t>* bank, SDL_GPUTexture* target, const ComposeUniforms& uniforms,
-           bool marks = true);
+           bool marks = true, bool small = false);
   // Draws the scene's polygons as the DS does (shaders/raster.comp), then
   // finishes them (shaders/finish.comp), into finished_.
   void rasterize_scene(SDL_GPUCommandBuffer* commands, const nds::HardwareScene& scene);
@@ -385,6 +401,9 @@ class Hardware3D {
   void find_edges(SDL_GPUCommandBuffer* commands, const nds::HardwareScene& scene,
                   const std::array<std::uint32_t, 4>& area);
   bool make_targets(int scale);
+  // `texture` as one of the renderer's, `width` by `height`; null if it
+  // cannot be made.
+  SDL_Texture* as_shown(SDL_GPUTexture* texture, int width, int height) const;
   void release_targets();
   // A place in the atlas for a texture, or false when it is full.
   bool allocate(int width, int height, Place& place);
@@ -504,6 +523,13 @@ class Hardware3D {
   SDL_GPUTexture* depth_ = nullptr;
   std::array<SDL_GPUTexture*, 2> outputs_{};  // For the top and the bottom screen,
   std::array<SDL_Texture*, 2> shown_{};       // as textures of the renderer.
+  // The same at the DS's size, for those that are small(); and whether
+  // outputs_ has that picture too, enlarged (whole()), over what shade of
+  // grey at the sides.
+  std::array<SDL_GPUTexture*, 2> small_outputs_{};
+  std::array<SDL_Texture*, 2> small_shown_{};
+  std::array<bool, 2> small_{}, enlarged_{};
+  std::array<float, 2> small_sides_{};
   std::array<Made, 2> made_{};                // What they were made of,
   std::array<bool, 2> reused_{};              // and whether draw() last gave them again.
   std::array<std::uint64_t, 2> picture_{};    // Another number for each picture made, for downscaled().

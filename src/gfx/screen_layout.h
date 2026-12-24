@@ -95,6 +95,16 @@ int prescale_factor(double scale, int largest_texture);
 // (smoothed but for Sharp). `made_at` when it is not enlarged.
 int enlarge_factor(ScreenFilter filter, double scale, int largest_texture, int made_at);
 
+// Whether `filter` shows every pixel of the DS's screen at `at` (the place of
+// its 256 columns, `scale` window pixels per DS pixel) as a plain block of
+// window pixels, when the screen's picture is made at `made_at` pixels per
+// DS pixel: then a picture of the DS's size, shown without smoothing, is the
+// same. So it is at whole-number scales on whole window pixels: no window
+// pixel lies on two of the DS's. For a filter that smooths, the picture
+// must also have, once enlarged (enlarge_factor), as many pixels as the
+// window shows, or the smoothing would mix neighbours.
+bool shows_blocks(ScreenFilter filter, double scale, const Rect& at, int largest_texture, int made_at);
+
 // The rim light beside a picture of the DS's size on a wide screen (one
 // that cannot be widened: a 4:3 picture in the wide place), as a video
 // site's ambient light: a little of the picture's colour near each edge,

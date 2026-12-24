@@ -18,6 +18,7 @@
 
 #include "app/hardware_3d.h"
 #include "debug/frame_log.h"
+#include "gfx/screen_layout.h"
 #include "nds/arm9_io.h"
 #include "nds/display_engine.h"
 #include "nds/geometry_engine.h"
@@ -2820,4 +2821,195 @@ TEST(hardware_checks_the_screens_shown_again) {
   h.set_check_reuse(false);
   CHECK(h.reuses_checked() == checked + 2 && h.reuses_wrong() == wrong);
   CHECK(!s.draw());
+}
+
+// A screen with only 2D on it is made at the DS's size (Hardware3D::small())
+// and enlarged only where the window needs it so (whole()).
+namespace {
+
+std::uint64_t pixels_drawn() { return bd::frame_log::state().counts.gpu_pixels; }
+
+// A picture with every six-bit part in it, no two pixels near each other the
+// same.
+ScreenInputs only_2d(int scale) {
+  ScreenInputs s;
+  s.scale = scale;
+  s.pixels.resize(static_cast<std::size_t>(kWidth) * kHeight);
+  for (std::size_t i = 0; i < s.pixels.size(); ++i) s.pixels[i] = static_cast<u32>(i * 7919 + i / kWidth * 31) & 0x3FFFF;
+  return s;
+}
+
+// The same put together at the full size: with a capture that is not kept,
+// to be shown at the sides only, compose has nothing to put in either, but
+// does not know so before.
+ScreenInputs at_full_size(ScreenInputs s) {
+  s.capture = 987654;
+  s.lines.sides_only = true;
+  return s;
+}
+
+}  // namespace
+
+TEST(hardware_makes_a_screen_with_only_2d_at_the_ds_s_size) {
+  Hardware3D& h = hardware();
+  Handmade2D made;
+  tiles_under_a_bar(made);
+  made.draw();
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9, bd::nds::kWide16x10}) {
+    h.set_wide(aspect);
+    for (const int scale : {1, 2, 3, 4, 7}) {
+      for (const std::uint16_t brightness : {0, 1 << 14 | 7, 2 << 14 | 7}) {
+        for (const bool by_lines : {false, true}) {
+          ScreenInputs s = only_2d(scale);
+          s.brightness = brightness;
+          s.by_lines = by_lines;
+          s.frame = made.frame;
+          s.video = made.video_2d;
+          s.frame.second_engine = true;
+          h.forget_screens();
+          std::uint64_t before = pixels_drawn();
+          CHECK(s.draw());
+          // At 1x there is nothing to spare but a wide picture's sides.
+          const bool small = scale > 1 || aspect.wide();
+          CHECK(h.small(0) == small);
+          const std::uint64_t ds = static_cast<std::uint64_t>(kWidth) * kHeight;
+          CHECK(pixels_drawn() - before == ds * (by_lines ? 2 : 1));
+          // Enlarged once.
+          before = pixels_drawn();
+          const std::vector<u32> pixels = read();
+          const std::uint64_t enlarged = ds * static_cast<unsigned>(scale * scale);
+          CHECK(pixels_drawn() - before ==
+                (small ? enlarged + (aspect.wide() ? pixels.size() : 0) : 0));  // (A wide one's sides cleared first.)
+          before = pixels_drawn();
+          CHECK(read() == pixels && !s.draw() && read() == pixels && pixels_drawn() == before);
+          const ScreenInputs full = at_full_size(s);
+          CHECK(full.draw() && !h.small(0));
+          CHECK(read() == pixels);
+          CHECK(s.draw() && h.small(0) == small && read() == pixels);
+        }
+      }
+      // With a scene, or something at a wide picture's sides, it is not.
+      ScreenInputs s = only_2d(scale);
+      Frame f;
+      cave(f);
+      s.scene = &f.fresh_scene(aspect.wide());
+      CHECK(s.draw() && !h.small(0));
+      if (aspect.wide()) {
+        s = only_2d(scale);
+        s.sides.assign(static_cast<std::size_t>(2 * bd::nds::DisplayEngine::kSideColumns) * kHeight, 63);
+        CHECK(s.draw() && !h.small(0));
+        s.by_lines = true;
+        s.frame = made.frame;
+        s.video = made.video_2d;
+        CHECK(s.draw() && !h.small(0));
+      }
+    }
+  }
+  h.set_wide(bd::nds::kNotWide);
+}
+
+namespace {
+
+using bd::gfx::ScreenFilter;
+
+// `texture`'s part `from` drawn at `to` of a window of the size of `width`
+// by `height` pixels, as GameScreen::draw() does it with `filter`; `made`:
+// it is the graphics hardware's own picture of screen 0, made at `scale`.
+std::vector<u32> in_a_window(SDL_Texture* texture, SDL_FRect from, const SDL_FRect& to, ScreenFilter filter, bool made,
+                             int scale, int width, int height) {
+  SDL_Renderer* renderer = Gpu::get().renderer;
+  SDL_Texture* enlarged = nullptr;
+  if (made && filter == ScreenFilter::SharpSmoothEdges) {
+    const int factor = bd::gfx::enlarge_factor(filter, to.h / kHeight, 8192, scale);
+    if (factor != scale) {
+      float w = 0, h = 0;
+      SDL_GetTextureSize(texture, &w, &h);
+      const float times = static_cast<float>(factor / scale);
+      enlarged = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, static_cast<int>(w * times),
+                                   static_cast<int>(h * times));
+      REQUIRE(enlarged != nullptr);
+      SDL_SetTextureBlendMode(enlarged, SDL_BLENDMODE_NONE);
+      SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+      SDL_SetRenderTarget(renderer, enlarged);
+      SDL_RenderTexture(renderer, texture, nullptr, nullptr);
+      from = {from.x * times, from.y * times, from.w * times, from.h * times};
+      texture = enlarged;
+      made = false;
+    }
+  }
+  SDL_Texture* window = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, width, height);
+  REQUIRE(window != nullptr);
+  SDL_FRect source = from, place = to;
+  if (made && filter != ScreenFilter::Sharp && from.h > to.h * 1.001f) {
+    texture = hardware().downscaled(0, from.x, from.w, static_cast<int>(to.w), static_cast<int>(to.h));
+    REQUIRE(texture != nullptr);
+    source = {0, 0, to.w, to.h};
+    place = {std::round(to.x), std::round(to.y), to.w, to.h};
+  } else {
+    SDL_SetTextureScaleMode(texture, filter == ScreenFilter::Sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+  }
+  SDL_SetRenderTarget(renderer, window);
+  SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+  SDL_RenderClear(renderer);
+  SDL_RenderTexture(renderer, texture, &source, &place);
+  SDL_Surface* surface = SDL_RenderReadPixels(renderer, nullptr);
+  REQUIRE(surface != nullptr && surface->format == SDL_PIXELFORMAT_RGBA32 && surface->w == width && surface->h == height);
+  std::vector<u32> pixels;
+  for (int y = 0; y < height; ++y) {
+    const auto* row = reinterpret_cast<const u32*>(static_cast<const std::uint8_t*>(surface->pixels) + y * surface->pitch);
+    pixels.insert(pixels.end(), row, row + width);
+  }
+  SDL_DestroySurface(surface);
+  SDL_SetRenderTarget(renderer, nullptr);
+  SDL_DestroyTexture(window);
+  if (enlarged != nullptr) SDL_DestroyTexture(enlarged);
+  return pixels;
+}
+
+}  // namespace
+
+// In the window, a picture of the DS's size shown without smoothing where
+// gfx::shows_blocks() says so is the same, pixel for pixel, as the one made
+// at the scale of the 3D and shown with the filter.
+TEST(hardware_s_small_pictures_look_the_same_in_the_window) {
+  Hardware3D& h = hardware();
+  int compared = 0;
+  for (const bd::nds::WideAspect aspect : {bd::nds::kNotWide, bd::nds::kWide16x9}) {
+    h.set_wide(aspect);
+    for (const int made_at : {2, 3, 4, 8})
+      for (const int shown_at : {1, 2, 3, 4, 5})
+        for (const ScreenFilter filter : {ScreenFilter::SharpSmoothEdges, ScreenFilter::Smooth, ScreenFilter::Sharp}) {
+          const int width = 256 * shown_at + 31, height = 192 * shown_at + 9;
+          // As the layout's arithmetic leaves it, a hair off.
+          const bd::gfx::Rect at{13.00001, 4, 256.0 * shown_at, 192.0 * shown_at};
+          if (!bd::gfx::shows_blocks(filter, shown_at, at, 8192, made_at)) {
+            CHECK(filter == ScreenFilter::Smooth && made_at < shown_at);
+            continue;
+          }
+          const SDL_FRect to{static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.w), static_cast<float>(at.h)};
+          const ScreenInputs s = only_2d(made_at);
+          at_full_size(s).draw();
+          REQUIRE(!h.small(0));
+          bool failed = false;
+          Hardware3D::Picture picture;
+          picture.pixels = &s.pixels;
+          const int full_width = Hardware3D::picture_width(made_at, aspect);
+          const SDL_FRect middle{static_cast<float>(full_width - 256 * made_at) / 2, 0, 256.0f * static_cast<float>(made_at),
+                                 192.0f * static_cast<float>(made_at)};
+          const std::vector<u32> large = in_a_window(h.whole(0), middle, to, filter, true, made_at, width, height);
+          SDL_Texture* small = h.draw(0, picture, nullptr, 0, nullptr, 0, made_at, failed);
+          REQUIRE(small != nullptr && h.small(0));
+          const std::vector<u32> blocks = in_a_window(small, {0, 0, 256, 192}, to, ScreenFilter::Sharp, false, 1, width, height);
+          int differ = 0;
+          for (std::size_t i = 0; i < large.size(); ++i) differ += large[i] != blocks[i] ? 1 : 0;
+          if (differ != 0)
+            std::printf("    made at %dx, shown at %dx, filter %d: %d pixels differ\n", made_at, shown_at,
+                        static_cast<int>(filter), differ);
+          CHECK(differ == 0);
+          ++compared;
+        }
+  }
+  h.set_wide(bd::nds::kNotWide);
+  std::printf("    %d windows compared\n", compared);
+  CHECK(compared > 80);
 }
