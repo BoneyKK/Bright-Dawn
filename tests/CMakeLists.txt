@@ -1,6 +1,6 @@
 # Test support: a synthetic ROM builder and reference encoders. No game data is
 # involved; every ROM the tests use is generated here.
-add_library(bd_test_support STATIC codecs.cpp rom_builder.cpp)
+add_library(bd_test_support STATIC codecs.cpp nitro_writer.cpp rom_builder.cpp)
 target_include_directories(bd_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bd_test_support PUBLIC bd_rom)
 
@@ -54,6 +54,7 @@ add_executable(bd_tests
   test_user_settings.cpp
   test_video_memory.cpp
   test_font.cpp
+  test_texture_set.cpp
   test_formats.cpp
   test_debug_tools.cpp
   test_frame_log.cpp
@@ -68,7 +69,7 @@ add_executable(bd_tests
   test_rom.cpp
 )
 target_compile_definitions(bd_tests PRIVATE BD_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
-target_link_libraries(bd_tests PRIVATE bd_test_support bd_mods bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_debug bd_asset_dump)
+target_link_libraries(bd_tests PRIVATE bd_test_support bd_mods bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_game_files bd_debug bd_asset_dump)
 add_test(NAME unit COMMAND bd_tests)
 
 # End-to-end checks of the command-line tool against a generated ROM.

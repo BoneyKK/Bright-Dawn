@@ -296,6 +296,15 @@ add_library(bd_ui STATIC src/ui/build_progress.cpp src/ui/game_settings.cpp src/
             src/ui/save_summary.cpp src/ui/update_check.cpp src/ui/music_download.cpp)
 target_link_libraries(bd_ui PUBLIC bd_platform bd_gfx bd_input bd_assets)
 
+# The game's 3D files and sounds, decoded from the player's ROM: its texture
+# sets, models, skeletal animations and samples, and their export to PNG,
+# glTF and WAV files (bdtool export). Apart from bd_assets, which the
+# launcher uses, because it shares the console's own decoders in bd_nds.
+add_library(bd_game_files STATIC
+  src/assets/nitro_file.cpp
+  src/assets/texture_set.cpp)
+target_link_libraries(bd_game_files PUBLIC bd_assets bd_nds bd_gfx)
+
 add_executable(bdtool tools/bdtool/main.cpp tools/bdtool/boot.cpp)
 target_link_libraries(bdtool PRIVATE bd_rom bd_mods bd_platform bd_nds)
 
