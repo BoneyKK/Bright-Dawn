@@ -129,6 +129,23 @@ TEST(music_pack_keeps_the_music_there_was_each_time) {
   }
 }
 
+// A download that cannot be started says why, where the launcher shows it.
+TEST(music_pack_says_why_it_could_not_be_started) {
+  Folder f("bd-test-fetch-start");
+  write(f.path / "user", "a file, not a folder");
+  MusicDownload music;
+  std::string error;
+  CHECK(!music.start("file:///nothing.zip", "", f.path / "user", error));
+  CHECK(!error.empty());
+  CHECK(music.state() == MusicDownload::State::Failed && music.error() == error);
+  // Nor is what curl says lost, whenever it says it.
+  need_curl();
+  for (int time = 0; time < 5; ++time) {
+    download(music, f.path / "missing.zip", f.path / "other");
+    CHECK(music.state() == MusicDownload::State::Failed && music.error().find("curl: (37)") != std::string::npos);
+  }
+}
+
 // Stopped while it runs: nothing is left, and it can be started again.
 TEST(music_pack_can_be_stopped_and_started_again) {
   need_curl();

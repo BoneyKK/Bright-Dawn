@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "app/app.h"
@@ -37,9 +38,16 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   if (busy()) return true;
   error_.clear();
   result_.clear();
+  printed_.clear();
+  // Failed, for the launcher to say so and why.
+  const auto failed = [&] {
+    state_ = State::Failed;
+    error_ = error;
+    return false;
+  };
   if (user_data.empty()) {
     error = "there is no user data folder for the music";
-    return false;
+    return failed();
   }
   user_data_ = user_data;
   sha256_ = sha256;
@@ -50,7 +58,7 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   std::filesystem::remove_all(work_, ec);
   if (!std::filesystem::create_directories(work_, ec)) {
     error = "cannot make " + utf8(work_) + (ec ? ": " + ec.message() : "");
-    return false;
+    return failed();
   }
   child_ = std::make_unique<ChildProcess>();
   const std::vector<std::string> args = {system_program("curl"), "--location", "--fail", "--silent", "--show-error",
@@ -60,7 +68,7 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
     error = "the download could not be started (" + args[0] + "): " + error;
     child_.reset();
     clean_up();
-    return false;
+    return failed();
   }
   state_ = State::Downloading;
   return true;
@@ -94,14 +102,15 @@ void MusicDownload::clean_up() {
 
 void MusicDownload::poll() {
   if (child_ == nullptr) return;
-  std::string printed;
   child_->poll([&](std::string_view line) {
     log::info("music", std::string(line));
-    if (printed.empty()) printed = std::string(line);
+    if (printed_.empty()) printed_ = std::string(line);
   });
   if (!child_->ended()) return;
   const int code = child_->exit_code();
   child_.reset();
+  // What it said first: read in this call or in an earlier one.
+  const std::string printed = std::exchange(printed_, {});
   if (state_ == State::Downloading) {
     if (ChildProcess::kExitCodeKnown && code != 0) {
       fail("the download failed (curl exit status " + std::to_string(code) + (printed.empty() ? "" : ": " + printed) +
