@@ -42,8 +42,8 @@ In `src/nds`:
 | Sound hardware (`sound_hardware`) | The sixteen channels (sampled sound in three formats, square waves, noise), the mixer, the two capture units and the output stage, in steps of one output sample. Registers after GBATEK, mixing arithmetic after NooDS. Its output is counted, not played: there is no audio device yet. Limits are listed in its header |
 | Save memory (`save_memory`) | The cartridge's 256 KiB serial flash chip, by what its commands do: read, write, program, erase a sector. Blank in a new cartridge; `save_keeper` keeps it in a file between runs. Every operation completes at once |
 | Console settings (`user_settings`) | Language, the owner's name, message, birthday and favourite colour, the console's network address and its wireless channels. See below |
-| BIOS calls (`bios`) | Nine of the seventeen the program has wrappers for, done natively: WaitByLoop, Div, CpuSet, CpuFastSet, Sqrt, GetCRC16, IsDebugger, LZ77UnCompWram, RLUnCompWram. Written from what the calls are documented to do; the console's BIOS is not used. A call that is not implemented ends the run, as do two cases whose result on a console is not known here (division by zero, a checksum over an odd length) |
-| BIOS code (`bios_rom.S`) | Three more calls, Halt, IntrWait and VBlankIntrWait, and the interrupt entry. See below |
+| BIOS calls (`bios`) | Eleven of the seventeen the program has wrappers for, done natively: WaitByLoop, Div, CpuSet, CpuFastSet, Sqrt, GetCRC16, IsDebugger, BitUnPack, LZ77UnCompWram, RLUnCompWram, and SoftReset (`console`). Written from what the calls are documented to do; the console's BIOS is not used. A call the console does not have ends the run, as do cases that have no useful result on a console or none that is known here (division by zero, where the console's own routine usually never ends; a checksum over an odd length; BitUnPack with a width that is not documented) |
+| BIOS code (`bios_rom.S`) | The other six calls: Halt, IntrWait and VBlankIntrWait, and LZ77UnCompVram, HuffUnComp and RLUnCompVram, which get their data from functions of the program; and the interrupt entry. See below |
 | Sleeping | The system coprocessor's "wait for interrupt" puts the processor to sleep until an enabled source requests an interrupt. A sleep of more than ten seconds of console time ends the run |
 | DMA (`dma`) | Transfers that start at once, transfers fed by the cartridge, transfers that start with the vertical blank or with the horizontal blank of each visible line, transfers in step with the display's lines (mode 3: each line from 2 to 193, then switched off), transfers that feed the display from main memory (mode 4: a line's pixels as the line begins, for one frame), and transfers that feed the 3D engine's queue, in every direction mode, with the fill registers, repeat and the completion interrupt request. After GBATEK, the lines of mode 3 after melonDS. **Not here:** the display does not take what mode 4 brings (it lands in register `0x04000068`); mode 6, the second cartridge slot, never starts, as that slot is empty. The runs below record transfers at once, at the horizontal blank and fed by the cartridge; none in modes 3, 4 or 6 |
 | Cartridge (`cartridge`) | The slot as a running game uses it: the "read data" and "read chip identifier" commands, the block sizes, the part of a cartridge that cannot be read, the completion interrupt, and delivery to a DMA channel. A transfer takes no console time. The encrypted exchange before a game starts is not needed and not modelled. The save memory is not reached through the slot's registers by the main program but through the second processor (below). The real program reads its file tables and overlays through it, and an overlay read this way passes the game's own check of its code |
@@ -188,12 +188,13 @@ without the main processor's fast memories in front.
 
 ## The code where the BIOS would be
 
-Most BIOS calls compute something and return, and are done natively. Four
-things cannot be: the program's own interrupt handler runs in the middle of
-them. They are the entry into an interrupt, which calls that handler, and the
-three calls that wait for an interrupt.
+Most BIOS calls compute something and return, and are done natively. Seven
+things cannot be: the program's own code runs in the middle of them. They are
+the entry into an interrupt, which calls the program's handler, the three
+calls that wait for an interrupt, and three that unpack data they read
+through functions of the program.
 
-For those the console has 304 bytes of code at the address of the real BIOS,
+For those the console has 912 bytes of code at the address of the real BIOS,
 `0xFFFF0000`, and the processor takes the exception for real: it changes mode
 and continues at the vector, as on hardware. The code is this project's own
 (`src/nds/bios_rom.S`); it is not Nintendo's BIOS and contains none of it. It
@@ -208,16 +209,31 @@ does what those parts of a BIOS are known to do:
   it. As on the console's main processor, asking not to discard interrupts
   already recorded does not return at once: at least one interrupt is waited
   for.
+- LZ77UnCompVram, HuffUnComp and RLUnCompVram: call the program's "open" for
+  the data's first word, unpack what its other functions hand over, a byte or
+  a word at a time, writing in halves of a word (Huffman: in words), call its
+  "close", and return the size, or the program's error. As on a console, LZ77
+  data with runs at distance 1 does not come out right this way.
+
+SoftReset is done natively as GBATEK describes it: the registers and the end
+of the data memory cleared, the stacks at their fixed places, and on to the
+entry point in the copy of the ROM header. Nothing is loaded again. When the
+game is reset (L, R, Start and Select) it does not get that far: it asks the
+second processor, and the console is started anew.
+
+None of the five calls added last (SoftReset, BitUnPack and these three) is in
+the runs recorded below; the game's log counts the BIOS calls of a run at its
+most detailed level.
 
 Its numbers are embedded in the program, and a test assembles the source and
 fails if they differ. The program also writes them beside the game's code
 for the game builder (`bios9.bin`, a `bios9` line in the code manifest), so
 the game library holds the interrupt entry as native code too.
 
-What this rests on: the source of NooDS, which does the same natively, and
-recollection of GBATEK, which could not be reached from the development
-environment for this part. One detail is from recollection alone and marked
-so in the source: that IntrWait turns the interrupt master switch on.
+What this rests on: GBATEK, and the source of NooDS, which does the same
+natively. The three calls that unpack were written from GBATEK's description
+of the data and of the program's functions; they were not compared with a
+console.
 
 ## The state a game starts in
 

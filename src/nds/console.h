@@ -171,6 +171,8 @@ class Console : private runtime::System {
                          std::uint32_t value) override;
   void unhandled(ds::Cpu& cpu, std::uint32_t address, const char* what) override;
   void stop(std::uint32_t address, const std::string& what);
+  // The BIOS call SoftReset. Returns where the program starts again.
+  std::uint32_t soft_reset(ds::Cpu& cpu);
 
   const Program& program_;
   // The main program as it is put in memory: what translations of the code

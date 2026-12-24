@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "codecs.h"
@@ -187,6 +188,48 @@ TEST(bios_run_length) {
   f.put(kB, std::vector<std::uint8_t>(4, 0xEE));
   CHECK(f.call(0x14, kA, kB).done);
   CHECK((f.get(kB, 4) == std::vector<std::uint8_t>{'Q', 'Q', 0xEE, 0xEE}));
+}
+
+TEST(bios_bit_unpack) {
+  Fixture f;
+  constexpr std::uint32_t kInfo = 0x02003000;
+  const auto info = [&](std::uint16_t length, std::uint8_t from, std::uint8_t to, std::uint32_t add) {
+    f.put(kInfo, {static_cast<std::uint8_t>(length), static_cast<std::uint8_t>(length >> 8), from, to});
+    f.bus.write32(kInfo + 4, add);
+    f.put(kB, std::vector<std::uint8_t>(24, 0xEE));
+  };
+  // One bit made four, as for a font: lowest bit first, and what is added
+  // goes to the set ones only.
+  f.put(kA, {0x05, 0x80});
+  info(2, 1, 4, 2);
+  CHECK(f.call(0x10, kA, kB, kInfo).done);
+  CHECK((f.get(kB, 9) == std::vector<std::uint8_t>{0x03, 0x03, 0, 0, 0, 0, 0, 0x30, 0xEE}));
+  // The same, added to the clear ones too.
+  info(2, 1, 4, 0x80000002);
+  CHECK(f.call(0x10, kA, kB, kInfo).done);
+  CHECK((f.get(kB, 9) == std::vector<std::uint8_t>{0x23, 0x23, 0x22, 0x22, 0x22, 0x22, 0x22, 0x32, 0xEE}));
+  // Four bits made eight and sixteen, two made thirty-two, from an odd address.
+  f.put(kA, {0xFF, 0x21, 0x43});
+  info(2, 4, 8, 0x10);
+  CHECK(f.call(0x10, kA + 1, kB, kInfo).done);
+  CHECK((f.get(kB, 5) == std::vector<std::uint8_t>{0x11, 0x12, 0x13, 0x14, 0xEE}));
+  info(1, 4, 16, 0x1000);
+  CHECK(f.call(0x10, kA + 1, kB, kInfo).done);
+  CHECK((f.get(kB, 5) == std::vector<std::uint8_t>{0x01, 0x10, 0x02, 0x10, 0xEE}));
+  info(1, 2, 32, 0);
+  CHECK(f.call(0x10, kA + 1, kB, kInfo).done);
+  CHECK(f.bus.read32(kB) == 1 && f.bus.read32(kB + 4) == 0 && f.bus.read32(kB + 8) == 2 && f.bus.read32(kB + 12) == 0);
+  CHECK(f.bus.read32(kB + 16) == 0xEEEEEEEE);
+  // Nothing for a length of zero, and a width that is not one is not guessed at.
+  info(0, 8, 8, 0);
+  CHECK(f.call(0x10, kA, kB, kInfo).done);
+  CHECK(f.bus.read32(kB) == 0xEEEEEEEE);
+  for (const auto& [from, to] : {std::pair<int, int>{3, 8}, {0, 8}, {16, 32}, {4, 0}, {4, 64}}) {
+    info(4, static_cast<std::uint8_t>(from), static_cast<std::uint8_t>(to), 0);
+    const auto result = f.call(0x10, kA, kB, kInfo);
+    CHECK(!result.done && result.problem.find("BitUnPack") != std::string::npos);
+    CHECK(f.bus.read32(kB) == 0xEEEEEEEE);
+  }
 }
 
 TEST(bios_calls_that_are_not_implemented_say_so) {

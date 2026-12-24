@@ -78,6 +78,7 @@ Bios::Result Bios::call(ds::Cpu& cpu, u32 number) {
     case 0x0F:
       cpu.r[0] = 0;  // Not a development unit.
       return done();
+    case 0x10: return bit_unpack(cpu);
     case 0x11: return lz77(cpu);
     case 0x14: return run_length(cpu);
     default: break;
@@ -148,6 +149,42 @@ Bios::Result Bios::crc16(ds::Cpu& cpu) {
     for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1u) ? 0xA001u : 0u);
   }
   cpu.r[0] = crc;
+  return done();
+}
+
+// r0 = source, r1 = destination, r2 = what to do: the source's length in
+// bytes (16 bits), the width of its units in bits (8), the width of the
+// result's (8), then in 32 bits what to add to each unit, whose top bit says
+// whether to add it to units that are zero too. Units come and go lowest bits
+// first; the result is written in words, and one that is not full at the end
+// is not written.
+Bios::Result Bios::bit_unpack(ds::Cpu& cpu) {
+  const u32 info = cpu.r[2];
+  const u32 length = bus_.read8(info) | (u32{bus_.read8(info + 1)} << 8);
+  const u32 from = bus_.read8(info + 2), to = bus_.read8(info + 3);
+  u32 add = 0;
+  for (u32 i = 0; i < 4; ++i) add |= u32{bus_.read8(info + 4 + i)} << (8 * i);
+  const bool zeros_too = (add & 0x80000000u) != 0;
+  add &= 0x7FFFFFFFu;
+  const auto one_bit = [](u32 v) { return v != 0 && (v & (v - 1)) == 0; };
+  if (!one_bit(from) || from > 8 || !one_bit(to) || to > 32)
+    return problem("BIOS call BitUnPack with a width of unit that is not documented: the result on a console is not known here");
+  u32 destination = cpu.r[1] & ~3u;
+  u32 word = 0, filled = 0;
+  for (u32 i = 0; i < length; ++i) {
+    u32 byte = bus_.read8(cpu.r[0] + i);
+    for (u32 bits = 0; bits < 8; bits += from, byte >>= from) {
+      u32 unit = byte & ((1u << from) - 1);
+      if (unit != 0 || zeros_too) unit += add;
+      word |= unit << filled;
+      filled += to;
+      if (filled == 32) {
+        bus_.write32(destination, word);
+        destination += 4;
+        word = filled = 0;
+      }
+    }
+  }
   return done();
 }
 
