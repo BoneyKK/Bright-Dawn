@@ -7,8 +7,8 @@ always preferred. This document describes how that is built, what has been
 tested, and what has not.
 
 Implemented in `src/runtime` (`machine.h`) and tested on this project's own
-test programs. Of the game, the interpreter alone has run the start-up code
-(BOOT.md). **No translated game code has been executed.**
+test programs. The game runs this way, from its start-up code to battles
+([STATUS.md](STATUS.md)).
 
 ## The rule
 
@@ -82,6 +82,13 @@ and the constants the translator read from next to them. A translation that
 belongs to an overlay is used only while exactly those bytes are in guest
 memory. If none matches, the code there is interpreted.
 
+The main program's code is always in memory, but the game changes some of it
+as it runs. The runtime is given the program as it was translated
+(`Machine::add_program_code`); a write to the code of one of its translations
+marks that translation as changed, and from then on it is used only while its
+bytes are there, also where the translator bound a call to it directly
+(`tests/test_machine_code_changes.cpp`).
+
 This is the same idea as the rule itself, applied to presence: a translation
 stands for particular bytes, so it is valid exactly when those bytes are
 there. It needs no knowledge of the game's loader, and it also covers memory
@@ -91,14 +98,9 @@ Comparing is not repeated needlessly. Writes to the overlay address range are
 counted per 4 KiB page, and a translation is compared with memory again only
 after a page holding its code has been written.
 
-Two things are deliberately not checked:
-
-- Calls that the translator binds directly, which it does only when a single
-  module can ever occupy the target address, and calls inside one module.
-- The main program's translations.
-
-So code that rewrites itself in place is not detected. Nothing suggests this
-game does that, but it has not been ruled out.
+One thing is not checked: a function that changes its own code while it
+runs, or the code of one that waits for it to return, goes on natively as it
+was translated until control next comes to a function through the check.
 
 ## The interpreter
 
@@ -151,21 +153,21 @@ are read by interpreted code and the reverse.
 
 ## What the tests show
 
-All on the guest corpus (`tests/guest`): 26 small programs, each built for
+All on the guest corpus (`tests/guest`): 28 small programs, each built for
 ARM state and for Thumb state, each run on 2,484 input pairs and compared
-with the same program built natively. Fifteen are compiled C; eleven are
+with the same program built natively. Fifteen are compiled C; thirteen are
 hand-written assembly for the control flow in the table above, software
 interrupts, processor modes and exception returns.
 
 | Test | What runs | Result |
 | --- | --- | --- |
-| `guest_interpreter` | The interpreter alone | All 52 cases give the reference result, except the software-interrupt test, which needs the runtime |
-| `guest_translated` | Translated code alone | 14 tests complete; 12 stop at something the translator does not cover; none gives a wrong result |
-| `guest_mixed` | Translated code with the interpreter behind it | All 52 cases give the reference result |
+| `guest_interpreter` | The interpreter alone | All 56 cases give the reference result, except the software-interrupt test, which needs the runtime |
+| `guest_translated` | Translated code alone | 15 tests complete; 13 stop at something the translator does not cover; none gives a wrong result |
+| `guest_mixed` | Translated code with the interpreter behind it | All 56 cases give the reference result |
 | `guest_overlays` | A program in four modules, two of them at one address, translated as a whole game is | Correct with either overlay loaded and when swapping between them; a function with one byte changed is interpreted, alone; an overlay with no registered image is interpreted |
 
-In `guest_mixed`, eleven tests are allowed to enter the interpreter and each
-of them must; the other fifteen must not, and do not. For the assembly tests
+In `guest_mixed`, ten tests are allowed to enter the interpreter and each
+of them must; the other eighteen must not, and do not. For the assembly tests
 the counters the runtime keeps (hand-backs to translated code, returns
 through jumps, calls that returned elsewhere, abandoned call sites) are
 checked against the exact number each test should produce.
@@ -195,8 +197,10 @@ registers.
 
 The owner supplied the game's extracted program files for analysis. They are
 kept outside the repository and none of their content appears here; only
-counts do. Everything below is translation and compilation. **None of it has
-been executed.**
+counts do. This section is the record of the first translation of the whole
+game, before any of it had been run. The figures are of that time: 18,271
+functions are translated now, and the built game runs
+([BOOT.md](BOOT.md#the-first-run-of-translated-game-code)).
 
 The whole ARM9 side, 7,954,272 bytes in 367 modules (the main program and
 366 overlays), translates in about 25 seconds:
@@ -238,14 +242,13 @@ What the numbers say:
 
 ## Limits
 
-- The game does not run yet, and no translated game code has been executed.
-  The interpreter has run the game's start-up code (BOOT.md).
-- Code that rewrites itself in place is not detected (see Overlays).
+- A function that changes its own code while it runs is not noticed until it
+  is next entered (see Overlays).
 - The DS's main memory repeats through its address range, and a write is
   matched against an overlay's pages by the address it was made at. A write
   to overlay code through one of the repeats would therefore go unnoticed,
-  and a stale translation could be used. No such write has been seen; to be
-  closed before translated game code is run.
+  and a stale translation could be used. The same goes for the main program's
+  code. No such write has been seen, but nothing looks for one.
 - Comparing an overlay translation with memory reads the bytes one at a time
   through the memory interface. Correct, and not repeated while memory is
   unchanged, but slow for large functions on first use.
@@ -256,10 +259,10 @@ What the numbers say:
 - An exception return in translated code leaves translated code: what follows
   it is interpreted until the next call into translated code, unless it lands
   on a translated entry (a saved context's resume address). Correct, and
-  the test checks it; what it costs depends on how interrupts are delivered,
-  which is not built.
-- At most 4,096 nested call sites are recorded; beyond that the runtime
-  stops with an error.
+  the test checks it.
+- Call sites that are never returned to pile up. When 1,024 of them wait, the
+  runtime lets go of all of them and goes on from the processor model
+  (`Machine::kDeepestNesting`); 4,096 are recorded at most.
 - The interpreter's search of the waiting call sites runs on every taken
   branch and is linear in the nesting depth.
 - The Windows build of the interpreter is checked only by CI.
