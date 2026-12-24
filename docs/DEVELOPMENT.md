@@ -236,7 +236,8 @@ in it yet. curl downloads it into
 `music.download` in the user data folder; Windows's tar, or elsewhere
 Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
 nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
-music folder with files in it already is kept as `music.before-pack`. A web
+music folder with files in it already is kept as `music.before-pack` (then
+`music.before-pack-2` and so on: one kept before is never deleted). A web
 page in place of the archive (Google Drive's answer when the file is not
 shared with everyone, or was downloaded too often) is reported as such. The
 link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share

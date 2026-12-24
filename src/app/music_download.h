@@ -6,8 +6,9 @@
 // Python's zipfile elsewhere (Python is there for the build), or unzip. All
 // of it happens in "music.download" in the user data folder, which is
 // removed afterwards. A music folder that has files in it already is kept
-// as "music.before-pack" (in place of an older one) before the pack takes
-// its place. The music is used from the next start of the game.
+// as "music.before-pack" (or "music.before-pack-2" and so on, beside older
+// ones) before the pack takes its place. The music is used from the next
+// start of the game.
 #pragma once
 
 #include <cstdint>

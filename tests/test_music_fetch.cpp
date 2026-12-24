@@ -1,0 +1,147 @@
+// The music pack's download from start to end (app/music_download.h), with
+// packs on this disk (file://): the system's curl fetches them, and Python
+// or unzip unpacks them. Without those the tests are skipped.
+#include <SDL3/SDL.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "app/child_process.h"
+#include "app/music_download.h"
+#include "test.h"
+
+namespace {
+
+using bd::app::MusicDownload;
+namespace fs = std::filesystem;
+
+struct Folder {
+  fs::path path;
+  explicit Folder(const char* name) : path(fs::temp_directory_path() / name) {
+    fs::remove_all(path);
+    fs::create_directories(path);
+  }
+  ~Folder() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+void write(const fs::path& file, const std::string& text) {
+  fs::create_directories(file.parent_path());
+  std::ofstream(file, std::ios::binary) << text;
+}
+
+std::string read(const fs::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// A ZIP archive of the files given (name, contents), not compressed.
+std::string zip(const std::vector<std::pair<std::string, std::string>>& files) {
+  std::string out, directory;
+  const auto put = [](std::string& to, std::uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i) to += static_cast<char>(value >> (8 * i));
+  };
+  for (const auto& [name, contents] : files) {
+    std::uint32_t crc = 0xFFFFFFFF;
+    for (const char c : contents) {
+      crc ^= static_cast<unsigned char>(c);
+      for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0u);
+    }
+    std::string entry;  // What a file's own header and the directory's have alike.
+    put(entry, 10, 2);
+    put(entry, 0, 2);
+    put(entry, 0, 2);
+    put(entry, 0x58210000, 4);  // The time and day.
+    put(entry, ~crc, 4);
+    put(entry, static_cast<std::uint32_t>(contents.size()), 4);
+    put(entry, static_cast<std::uint32_t>(contents.size()), 4);
+    put(entry, static_cast<std::uint32_t>(name.size()), 2);
+    put(entry, 0, 2);
+    put(directory, 0x02014B50, 4);
+    put(directory, 10, 2);
+    directory += entry;
+    put(directory, 0, 2);
+    put(directory, 0, 2);
+    put(directory, 0, 2);
+    put(directory, 0, 4);
+    put(directory, static_cast<std::uint32_t>(out.size()), 4);
+    directory += name;
+    put(out, 0x04034B50, 4);
+    out += entry + name + contents;
+  }
+  const auto at = static_cast<std::uint32_t>(out.size());
+  out += directory;
+  put(out, 0x06054B50, 4);
+  put(out, 0, 4);
+  put(out, static_cast<std::uint32_t>(files.size()), 2);
+  put(out, static_cast<std::uint32_t>(files.size()), 2);
+  put(out, static_cast<std::uint32_t>(directory.size()), 4);
+  put(out, at, 4);
+  put(out, 0, 2);
+  return out;
+}
+
+void need_curl() {
+  if (!bd::app::run_program({bd::app::system_program("curl"), "--version"}, 10000).started) SKIP("there is no curl");
+}
+
+// Downloads `pack`, a file, to the end.
+void download(MusicDownload& music, const fs::path& pack, const fs::path& user_data) {
+  std::string link = pack.generic_string();
+  link = (link.front() == '/' ? "file://" : "file:///") + link;
+  std::string error;
+  REQUIRE(music.start(link, "", user_data, error));
+  const std::uint64_t until = SDL_GetTicks() + 60000;
+  while (music.busy() && SDL_GetTicks() < until) {
+    music.poll();
+    SDL_Delay(5);
+  }
+  if (music.state() == MusicDownload::State::Failed) std::printf("    %s\n", music.error().c_str());
+}
+
+}  // namespace
+
+// The player's own music is never deleted: not by the first pack, nor by a
+// pack downloaded again.
+TEST(music_pack_keeps_the_music_there_was_each_time) {
+  need_curl();
+  Folder f("bd-test-fetch-kept");
+  const fs::path user = f.path / "user", pack = f.path / "pack.zip";
+  write(user / "music" / "SEQ_MAP1.ogg", "the player's own");
+  write(pack, zip({{"Pack/SEQ_MAP1.ogg", "the pack's"}, {"Pack/SEQ_MAP2.ogg", "another"}}));
+  for (int time = 0; time < 3; ++time) {
+    MusicDownload music;
+    download(music, pack, user);
+    CHECK(music.state() == MusicDownload::State::Done);
+    CHECK(read(user / "music" / "SEQ_MAP1.ogg") == "the pack's");
+    CHECK(read(user / "music" / "SEQ_MAP2.ogg") == "another");
+    CHECK(!fs::exists(user / "music.download"));
+    bool kept = false;
+    for (const auto& entry : fs::recursive_directory_iterator(user))
+      kept = kept || (entry.is_regular_file() && read(entry.path()) == "the player's own");
+    CHECK(kept);
+  }
+}
+
+// Stopped while it runs: nothing is left, and it can be started again.
+TEST(music_pack_can_be_stopped_and_started_again) {
+  need_curl();
+  Folder f("bd-test-fetch-stop");
+  const fs::path user = f.path / "user", pack = f.path / "pack.zip";
+  write(pack, zip({{"SEQ_MAP1.ogg", std::string(3000000, 'x')}}));
+  MusicDownload music;
+  std::string error;
+  REQUIRE(music.start("file://" + pack.generic_string(), "", user, error));
+  CHECK(music.start("file://" + pack.generic_string(), "", user, error));  // One runs: it goes on.
+  music.stop();
+  CHECK(music.state() == MusicDownload::State::Failed && music.error() == "stopped");
+  CHECK(!fs::exists(user / "music.download") && !fs::exists(user / "music"));
+  download(music, pack, user);
+  CHECK(music.state() == MusicDownload::State::Done);
+}

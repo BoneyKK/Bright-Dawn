@@ -176,11 +176,14 @@ void MusicDownload::install() {
     return;
   }
   const std::filesystem::path music = music_folder(user_data_);
-  const std::filesystem::path before = user_data_ / "music.before-pack";
+  std::filesystem::path before = user_data_ / "music.before-pack";
   std::error_code ec;
+  // Beside what was kept before: that can be the player's own music, and the
+  // folder now a pack downloaded since.
+  for (int n = 2; std::filesystem::exists(std::filesystem::symlink_status(before, ec)); ++n)
+    before = user_data_ / ("music.before-pack-" + std::to_string(n));
   bool kept = false;
   if (has_files(music)) {
-    std::filesystem::remove_all(before, ec);
     std::filesystem::rename(music, before, ec);
     if (ec) {
       fail("the music folder there is could not be put aside: " + ec.message());
@@ -200,7 +203,7 @@ void MusicDownload::install() {
   const std::size_t pieces = ui::music_files(music);
   result_ = "The music pack is in place: " + std::to_string(pieces) + (pieces == 1 ? " piece" : " pieces") +
             " of music, from the next start of the game." +
-            (kept ? " The music folder there was before is kept as \"music.before-pack\"." : "");
+            (kept ? " The music folder there was before is kept as \"" + utf8(before.filename()) + "\"." : "");
   log::info("music", result_ + " (" + utf8(music) + ")");
   state_ = State::Done;
   clean_up();
