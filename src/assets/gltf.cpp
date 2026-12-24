@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <utility>
@@ -131,7 +132,8 @@ double linear_light(double shown) {
 
 class GltfWriter {
  public:
-  GltfWriter(const Model& model, const TextureLookup& textures) : model_(model), lookup_(textures) {}
+  GltfWriter(const Model& model, const TextureLookup& textures, const std::vector<const SkeletalAnimation*>& animations)
+      : model_(model), lookup_(textures), animations_(animations) {}
   Result<GltfFile> write();
 
  private:
@@ -141,6 +143,7 @@ class GltfWriter {
            const std::string& extra = "");
   void write_nodes();
   void write_mesh(const ModelMesh& mesh);
+  void write_animation(const SkeletalAnimation& animation);
   int material(const ModelMesh& mesh);
   // A texture's place in the file, or -1; its size and transparency.
   struct Texture {
@@ -155,10 +158,15 @@ class GltfWriter {
 
   const Model& model_;
   const TextureLookup& lookup_;
+  const std::vector<const SkeletalAnimation*>& animations_;
   GltfFile file_;
   std::vector<std::uint8_t> binary_;
-  JsonList views_, accessors_, nodes_, meshes_, materials_, textures_, images_, samplers_, skins_;
+  JsonList views_, accessors_, nodes_, meshes_, materials_, textures_, images_, samplers_, skins_, moves_;
   std::vector<int> scene_;
+  // The glTF nodes of each of the model's: the one that is moved, and the one
+  // that is turned and scaled (mostly the same).
+  std::vector<int> first_, second_;
+  std::vector<bool> nothing_;  // Those scaled to nothing at rest.
   bool skinned_ = false;
   bool unlit_ = false;
   std::map<std::pair<int, bool>, int> written_materials_;
@@ -186,7 +194,10 @@ void GltfWriter::write_nodes() {
   const std::size_t count = model_.nodes.size();
   // A node its parent does not scale is two: the first undoes the parent's
   // scale at the node's place, the second turns and scales.
-  std::vector<int> first(count), second(count);
+  std::vector<int>&first = first_, &second = second_;
+  first.resize(count);
+  second.resize(count);
+  nothing_.assign(count, false);
   int next = 1;
   for (std::size_t i = 0; i < count; ++i) {
     first[i] = next++;
@@ -225,8 +236,9 @@ void GltfWriter::write_nodes() {
     }
   }
 
-  // One node or none moves everything together: no skeleton is needed.
-  skinned_ = count > 1;
+  // One node or none at rest has everything in one place: no skeleton is
+  // needed.
+  skinned_ = count > 1 || (count == 1 && !animations_.empty());
   if (!skinned_) return;
   std::vector<float> inverses;
   const auto add_inverse = [&](const Transform& t) {
@@ -244,7 +256,9 @@ void GltfWriter::write_nodes() {
       whole = places[static_cast<std::size_t>(up)] * whole;
     std::optional<Transform> back = inverse(whole);
     if (back && !std::all_of(back->m.begin(), back->m.end(), [](double v) { return std::abs(v) < 1e30; })) back.reset();
-    if (!back) note("Node " + model_.nodes[i].name + " is scaled to nothing at rest: what it moves will not move right.");
+    // Scaled to nothing, there is no way back from the model: what it moves
+    // is given in the node itself.
+    nothing_[i] = !back;
     add_inverse(back.value_or(Transform{}));
     joints.push_back(second[i]);
   }
@@ -341,22 +355,31 @@ void GltfWriter::write_mesh(const ModelMesh& mesh) {
 
   std::vector<float> positions, normals, colours, coordinates, weights;
   std::vector<std::uint16_t> joints;
-  std::array<float, 3> low = mesh.vertices[0].position, high = low;
+  std::array<float, 3> low, high;
+  low.fill(std::numeric_limits<float>::max());
+  high.fill(std::numeric_limits<float>::lowest());
   bool coloured = false;
   for (const ModelVertex& v : mesh.vertices) {
+    const std::vector<ModelInfluence>& moved_by = model_.matrices[v.matrix].influences;
+    const bool in_nothing =
+        skinned_ && std::any_of(moved_by.begin(), moved_by.end(),
+                                [&](const ModelInfluence& by) { return nothing_[static_cast<std::size_t>(by.node)]; });
+    if (in_nothing && moved_by.size() > 1)
+      note("Some corners are moved by several nodes of which one is scaled to nothing at rest: they will not move right.");
+    const std::array<float, 3>& position = in_nothing && moved_by.size() == 1 ? v.in_node : v.position;
     for (unsigned i = 0; i < 3; ++i) {
-      low[i] = std::min(low[i], v.position[i]);
-      high[i] = std::max(high[i], v.position[i]);
+      low[i] = std::min(low[i], position[i]);
+      high[i] = std::max(high[i], position[i]);
       colours.push_back(static_cast<float>(linear_light(v.colour[i] / 31.0)));
       coloured = coloured || v.colour[i] != 31;
     }
-    positions.insert(positions.end(), v.position.begin(), v.position.end());
+    positions.insert(positions.end(), position.begin(), position.end());
     normals.insert(normals.end(), v.normal.begin(), v.normal.end());
     coordinates.push_back(width > 0 ? static_cast<float>(v.texel[0] / width) : 0.0f);
     coordinates.push_back(height > 0 ? static_cast<float>(v.texel[1] / height) : 0.0f);
     if (!skinned_) continue;
     // The four nodes with the largest shares.
-    std::vector<ModelInfluence> shares = model_.matrices[v.matrix].influences;
+    std::vector<ModelInfluence> shares = moved_by;
     std::stable_sort(shares.begin(), shares.end(), [](const auto& a, const auto& b) { return a.weight > b.weight; });
     if (shares.size() > 4) {
       shares.resize(4);
@@ -393,10 +416,90 @@ void GltfWriter::write_mesh(const ModelMesh& mesh) {
                               (skinned_ ? ",\"skin\":0" : "") + "}"));
 }
 
+// An animation: for each node that does something else than rest, its
+// movement, turn and scale in every frame, or once when they stay the same.
+void GltfWriter::write_animation(const SkeletalAnimation& animation) {
+  std::vector<float> times(animation.frames);
+  for (std::size_t i = 0; i < times.size(); ++i) times[i] = static_cast<float>(static_cast<double>(i) / kAnimationRate);
+  const auto timeline = [&](std::size_t frames) {
+    const std::vector<float> used(times.begin(), times.begin() + static_cast<std::ptrdiff_t>(frames));
+    return data(used, 1, kFloat, "SCALAR", 0, ",\"min\":[0],\"max\":[" + number(used.back()) + "]");
+  };
+  int all = -1, one = -1;  // The times of every frame, and of the first.
+  JsonList channels, samplers;
+  // `values`: `width` numbers for each frame; `rest`: those of the node.
+  const auto channel = [&](int node, const char* path, std::vector<float> values, std::size_t width, const std::vector<float>& rest) {
+    bool still = true;
+    for (std::size_t i = width; still && i < values.size(); ++i) still = values[i] == values[i - width];
+    if (still) {
+      values.resize(width);
+      if (values == rest) return;
+    }
+    int& input = still ? one : all;
+    if (input < 0) input = timeline(still ? 1 : animation.frames);
+    const int output = data(values, width, kFloat, width == 4 ? "VEC4" : "VEC3", 0);
+    const int sampler = samplers.add("{\"input\":" + std::to_string(input) + ",\"output\":" + std::to_string(output) + "}");
+    channels.add("{\"sampler\":" + std::to_string(sampler) + ",\"target\":{\"node\":" + std::to_string(node) + ",\"path\":\"" +
+                 path + "\"}}");
+  };
+  // A node's value in a frame; nothing means as at rest.
+  const auto in_frame = [](const auto& values, std::size_t frame, const auto& rest) {
+    return values.empty() ? rest : values[std::min(frame, values.size() - 1)];
+  };
+  const auto append = [](std::vector<float>& out, const auto& values) {
+    for (const double v : values) out.push_back(static_cast<float>(v));
+  };
+  const auto undone = [](const Vector3& s) {
+    return Vector3{s[0] == 0 ? 1 : 1 / s[0], s[1] == 0 ? 1 : 1 / s[1], s[2] == 0 ? 1 : 1 / s[2]};
+  };
+
+  for (std::size_t n = 0; n < model_.nodes.size(); ++n) {
+    const ModelNode& node = model_.nodes[n];
+    const NodeMotion& motion = animation.nodes[n];
+    const std::size_t parent = static_cast<std::size_t>(std::max(node.parent, 0));
+    std::vector<float> moves, turns, scales, backs;
+    Quaternion before = {0, 0, 0, 0};
+    for (std::size_t frame = 0; frame < animation.frames; ++frame) {
+      append(moves, in_frame(motion.translation, frame, node.translation));
+      TurnAndScale own = turn_and_scale(in_frame(motion.rotation, frame, node.rotation), in_frame(motion.scale, frame, node.scale));
+      // Of the two quaternions of a turn, the one nearer to the last.
+      if (own.turn[0] * before[0] + own.turn[1] * before[1] + own.turn[2] * before[2] + own.turn[3] * before[3] < 0)
+        for (double& v : own.turn) v = -v;
+      before = own.turn;
+      append(turns, own.turn);
+      append(scales, own.scale);
+      if (node.without_parent_scale)
+        append(backs, undone(in_frame(animation.nodes[parent].scale, frame, model_.nodes[parent].scale)));
+    }
+    std::vector<float> move, turn, scale, back;
+    append(move, node.translation);
+    const TurnAndScale rest = turn_and_scale(node.rotation, node.scale);
+    append(turn, rest.turn);
+    append(scale, rest.scale);
+    channel(first_[n], "translation", std::move(moves), 3, move);
+    channel(second_[n], "rotation", std::move(turns), 4, turn);
+    channel(second_[n], "scale", std::move(scales), 3, scale);
+    if (node.without_parent_scale) {
+      append(back, undone(model_.nodes[parent].scale));
+      channel(first_[n], "scale", std::move(backs), 3, back);
+    }
+  }
+  if (channels.count == 0) {
+    note("Animation " + animation.name + " moves nothing and was left out.");
+    return;
+  }
+  moves_.add("{\"name\":" + quoted(animation.name) + ",\"channels\":[" + channels.text + "],\"samplers\":[" + samplers.text + "]}");
+}
+
 Result<GltfFile> GltfWriter::write() {
   write_nodes();
   for (const ModelMesh& mesh : model_.meshes) {
     write_mesh(mesh);
+    if (binary_.size() > kMostBytes) return Error{ErrorCode::Unsupported, "model " + model_.name + " is too large for a glTF file"};
+  }
+  for (const SkeletalAnimation* animation : animations_) {
+    if (animation->nodes.size() != model_.nodes.size()) note("Animation " + animation->name + " is for another model and was left out.");
+    else write_animation(*animation);
     if (binary_.size() > kMostBytes) return Error{ErrorCode::Unsupported, "model " + model_.name + " is too large for a glTF file"};
   }
   while (binary_.size() % 4 != 0) binary_.push_back(0);
@@ -409,6 +512,7 @@ Result<GltfFile> GltfWriter::write() {
   section("nodes", nodes_);
   section("meshes", meshes_);
   section("skins", skins_);
+  section("animations", moves_);
   section("materials", materials_);
   section("textures", textures_);
   section("images", images_);
@@ -443,8 +547,9 @@ Result<GltfFile> GltfWriter::write() {
 
 }  // namespace
 
-Result<GltfFile> write_gltf(const Model& model, const TextureLookup& textures) {
-  return GltfWriter(model, textures).write();
+Result<GltfFile> write_gltf(const Model& model, const TextureLookup& textures,
+                            const std::vector<const SkeletalAnimation*>& animations) {
+  return GltfWriter(model, textures, animations).write();
 }
 
 }  // namespace bd::assets

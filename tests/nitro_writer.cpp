@@ -166,7 +166,7 @@ Bytes node_bytes(const NodeSpec& node) {
   if (node.rotation.size() == 9)
     for (const std::size_t i : {3u, 6u, 1u, 4u, 7u, 2u, 5u, 8u}) w.fixed16(node.rotation[i]);
   for (const double v : node.scale) w.fixed32(v);
-  for (const double v : node.scale) w.fixed32(1 / v);
+  for (const double v : node.scale) w.fixed32(v != 0 ? 1 / v : 0);
   return w.bytes;
 }
 
@@ -175,7 +175,7 @@ Bytes material_bytes(const MaterialSpec& m) {
   const bool matrix = !m.texture_scale.empty() || !m.texture_move.empty();
   w.u16(0).u16(0).u32(m.diffuse_ambient).u32(m.specular_emission).u32(m.attributes).u32(0x3F1FF8FF);
   w.u32(m.texture_word).u32(0xFFFFFFFF).u16(0);
-  w.u16((matrix ? 1u : 0u) | (m.texture_scale.empty() ? 2u : 0u) | 4u | (m.texture_move.empty() ? 8u : 0u) | 0x1FC0);
+  w.u16((matrix ? 1u : 0u) | (m.texture_scale.empty() ? 2u : 0u) | 4u | (m.texture_move.empty() ? 8u : 0u) | 0x1FC0 | m.flags);
   w.u16(m.width).u16(m.height).fixed32(1).fixed32(1);
   for (const double v : m.texture_scale) w.fixed32(v);
   for (const double v : m.texture_move) w.fixed32(v);
@@ -289,6 +289,91 @@ ByteWriter sound_header(const std::string& stamp, unsigned blocks) {
 }
 
 }  // namespace
+
+namespace {
+
+Bytes animation_bytes(const AnimationSpec& a) {
+  ByteWriter w;
+  w.u8('J').u8(a.variant ? 1 : 0).text("AC").u16(a.frames).u16(static_cast<std::uint32_t>(a.tracks.size()));
+  w.u32(0).u32(0).u32(0);  // The lists of rotations, filled in below.
+  for (std::size_t i = 0; i < a.tracks.size(); ++i) w.u16(0);
+  w.align(4);
+  struct Waiting {
+    std::size_t at;  // The curve's second word.
+    CurveSpec curve;
+    bool rotation, scale;
+  };
+  std::vector<Waiting> waiting;
+  for (std::size_t i = 0; i < a.tracks.size(); ++i) {
+    const TrackSpec& track = a.tracks[i];
+    unsigned flags = track.flags;
+    if (track.flags == 0) flags = (track.translation.empty() ? 2u : 0u) | (track.rotation.empty() ? 0x40u : 0u) | (track.scale.empty() ? 0x200u : 0u);
+    for (std::size_t n = 0; n < track.translation.size(); ++n) flags |= track.translation[n].constant ? 8u << n : 0;
+    for (const CurveSpec& c : track.rotation) flags |= c.constant ? 0x100u : 0;
+    for (std::size_t n = 0; n < track.scale.size(); ++n) flags |= track.scale[n].constant ? 0x800u << n : 0;
+    w.set16(20 + i * 2, static_cast<std::uint32_t>(w.size()));
+    w.u16(flags).u8(0).u8(static_cast<std::uint32_t>(i));
+    const auto curve = [&](const CurveSpec& c, bool rotation, bool scale) {
+      if (c.constant) {
+        if (rotation) w.u16(static_cast<std::uint32_t>(c.samples[0])).u16(0);
+        else w.fixed32(c.samples[0]);
+        if (scale) w.fixed32(1 / c.samples[0]);
+        return;
+      }
+      const unsigned end = c.end != 0 ? c.end : a.frames;
+      w.u32(c.start | end << 16 | (c.narrow ? 2u << 28 : 0) | (c.keys.empty() ? c.step_code : 3u) << 30);
+      waiting.push_back({w.size(), c, rotation, scale});
+      w.u32(0);
+    };
+    for (const CurveSpec& c : track.translation) curve(c, false, false);
+    for (const CurveSpec& c : track.rotation) curve(c, true, false);
+    for (const CurveSpec& c : track.scale) curve(c, false, true);
+  }
+  // The variant has its one list of rotations before the samples; real files
+  // say one more for the first.
+  w.set32(12, static_cast<std::uint32_t>(w.size()) + (a.variant ? 1 : 0));
+  w.append(a.pivots);
+  w.set32(16, static_cast<std::uint32_t>(w.size()));
+  w.append(a.rotations).align(4);
+  for (const Waiting& c : waiting) {
+    w.set32(c.at, static_cast<std::uint32_t>(w.size()));
+    if (!c.curve.keys.empty()) {
+      w.u16(static_cast<std::uint32_t>(c.curve.keys.size()));
+      for (const auto& key : c.curve.keys) w.u16(key.first);
+      for (const auto& key : c.curve.keys) w.u16(key.second);
+      if (!c.rotation && !c.curve.narrow) w.align(4);
+    }
+    for (const double v : c.curve.samples) {
+      if (c.rotation) w.u16(static_cast<std::uint32_t>(v));
+      else if (c.curve.narrow) w.fixed16(v);
+      else w.fixed32(v);
+      if (!c.scale || !c.curve.keys.empty()) continue;
+      if (c.curve.narrow) w.fixed16(1 / v);
+      else w.fixed32(1 / v);
+    }
+    w.align(4);
+  }
+  return w.bytes;
+}
+
+}  // namespace
+
+Bytes jnt0_block(const std::vector<AnimationSpec>& animations) {
+  std::vector<std::pair<std::string, Bytes>> list;
+  std::vector<Bytes> parts;
+  std::size_t at = 8 + named_list_size(animations.size(), 4);
+  for (const AnimationSpec& a : animations) {
+    parts.push_back(animation_bytes(a));
+    ByteWriter offset;
+    offset.u32(static_cast<std::uint32_t>(at));
+    list.push_back({a.name, offset.bytes});
+    at += parts.back().size();
+  }
+  ByteWriter w;
+  w.text("JNT0").u32(static_cast<std::uint32_t>(at)).append(named_list(list));
+  for (const Bytes& part : parts) w.append(part);
+  return w.bytes;
+}
 
 Bytes swar_file(const std::vector<WaveSpec>& waves) {
   ByteWriter w = sound_header("SWAR", 1);

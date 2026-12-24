@@ -61,7 +61,7 @@ struct ModelMaterial {
   std::array<double, 3> diffuse{}, ambient{}, specular{}, emission{};
   double alpha = 1;
   bool draw_front = true, draw_back = false;
-  bool outlines = false;     // Drawn as outlines only (alpha 0 on the DS).
+  bool outlines = false;     // Drawn as outlines only.
   unsigned mode = 0;         // The DS's polygon mode: 0 modulation, 1 decal, 2 toon or highlight, 3 shadow.
   unsigned lights = 0;       // A bit for each of the four lights that light it.
   // Where texture coordinates come from: 0 as sent, 1 through the texture
@@ -86,6 +86,9 @@ struct ModelVertex {
   // The colour sent, 5 bits each as 0 to 31, or the material's diffuse colour
   // where the corner is lit.
   std::array<std::uint8_t, 3> colour = {31, 31, 31};
+  // Where one node moves it: its place in that node, before the node's own
+  // scale. The only place it has when the node is scaled to nothing at rest.
+  std::array<float, 3> in_node{};
   std::array<float, 2> texel{};          // In the texture, in texels from its top left.
   std::uint16_t matrix = 0;              // In Model::matrices.
 };
@@ -95,7 +98,9 @@ struct ModelVertex {
 struct ModelMesh {
   std::string name;
   int material = -1;
-  bool visible = true;       // Hidden at rest: an animation can show it.
+  // Not when its node is hidden at rest or its material has an alpha of 0:
+  // the game's animations can show it.
+  bool visible = true;
   bool lit = false;          // It has normals, for lighting.
   std::vector<ModelVertex> vertices;
   std::vector<std::uint32_t> triangles;  // Three corners each, in `vertices`.

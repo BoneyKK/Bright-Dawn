@@ -1,7 +1,7 @@
 // A model of the game's as a glTF 2.0 file (.glb, one file with everything
 // in it), which Blender and most other 3D programs open: its nodes as a
 // skeleton, its meshes moved by them, its materials, and its textures as PNG
-// pictures inside the file.
+// pictures inside the file. Animations of the model can go in it too.
 #pragma once
 
 #include <cstdint>
@@ -12,6 +12,7 @@
 
 #include "assets/model.h"
 #include "assets/screen_picture.h"
+#include "assets/skeletal_animation.h"
 #include "core/result.h"
 
 namespace bd::assets {
@@ -27,7 +28,15 @@ struct GltfFile {
   std::vector<std::string> notes;
 };
 
-// Makes the file. Fails only when it would be too large.
-Result<GltfFile> write_gltf(const Model& model, const TextureLookup& textures);
+// Frames of an animation in a second: the game steps its logic and draws a
+// new scene in every other of the DS's 59.83 frames (docs/DEVELOPMENT.md).
+// That its animations move on by one frame each time is an assumption.
+inline constexpr double kAnimationRate = 59.83 / 2;
+
+// Makes the file. The animations are for a model with as many nodes as they
+// have; others are left out with a note. Fails only when it would be too
+// large.
+Result<GltfFile> write_gltf(const Model& model, const TextureLookup& textures,
+                            const std::vector<const SkeletalAnimation*>& animations = {});
 
 }  // namespace bd::assets

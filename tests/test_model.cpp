@@ -288,6 +288,13 @@ TEST(model_materials_and_scales) {
   REQUIRE(m.meshes.size() == 2);
   CHECK(is_at(m.meshes[0].vertices[0], 4, 0, 0) && is_at(m.meshes[1].vertices[0], 1, 0, 0));
   CHECK(m.meshes[0].visible && !m.meshes[1].visible);
+  // An alpha of 0: nothing is drawn, or outlines where the material says so.
+  spec.materials[0].attributes = 0x000000C0;
+  Model unseen = read_one(spec);
+  CHECK(!unseen.meshes[0].visible && !unseen.materials[0].outlines);
+  spec.materials[0].flags = 0x20;
+  unseen = read_one(spec);
+  CHECK(unseen.meshes[0].visible && unseen.materials[0].outlines);
   CHECK(m.meshes[0].vertices[0].colour == (std::array<std::uint8_t, 3>{0, 31, 0}));
   // The texture matrix, from the bottom left as in Maya: s' = (1/16 - 1/4) *
   // 2, t' = 1 - (1 - 2/32 - 1/2) * 3, in textures.
@@ -369,6 +376,67 @@ TEST(gltf_has_the_model_s_materials_and_textures) {
   // The picture is a PNG.
   const Json& image = glb.json["bufferViews"][glb.json["images"][0]["bufferView"].index()];
   CHECK(std::memcmp(glb.binary.data() + image["byteOffset"].index(), "\x89PNG", 4) == 0);
+}
+
+TEST(gltf_animations_move_the_corners_as_the_model_would) {
+  // An animation of both nodes, the second of which its parent does not
+  // scale and is scaled to nothing at rest.
+  ModelSpec spec = arm();
+  spec.scaling_rule = 1;
+  spec.drawing[8] = 1;
+  spec.drawing.resize(10);
+  spec.drawing.insert(spec.drawing.end(), {0x02, 0, 1, 0x04, 0, 0x05, 0});
+  spec.meshes[0].commands = MeshCommands().begin(0).add(0x14, {0}).corner(0.5, 0, 0).add(0x14, {1}).corner(0.5, 1, 0).corner(0, 0, 3).bytes();
+  spec.nodes[1].scale = {0, 0, 0};
+  const Model rest = read_one(spec);
+
+  const std::vector<bd::assets::Rotation> turns = {{1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, -1, 0, 1, 0, 0, 0, 0, 1}, {-1, 0, 0, 0, -1, 0, 0, 0, 1}};
+  bd::assets::SkeletalAnimation reach{"reach", 3, {}}, other{"other", 1, {}}, nothing{"nothing", 1, {}};
+  reach.nodes.push_back({0, {{0, 1, 0}, {0, 2, 0}, {1, 3, 0}}, {turns[1]}, {{2, 1, 1}, {4, 1, 1}, {1, 1, 8}}});
+  reach.nodes.push_back({1, {}, turns, {{1, 1, 1}, {1, 2, 1}, {0, 0, 0}}});
+  other.nodes.resize(5);
+  nothing.nodes.resize(2);
+  auto file = bd::assets::write_gltf(rest, nullptr, {&reach, &other, &nothing});
+  REQUIRE(file.ok());
+  CHECK(file.value().notes.size() == 3);  // The texture, and two animations.
+  const Glb glb = read_glb(file.value().bytes);
+  REQUIRE(glb.json["animations"].size() == 1);
+  const Json& animation = glb.json["animations"][0];
+  CHECK(animation["name"].string == "reach");
+  for (std::size_t frame = 0; frame < 3; ++frame) {
+    Glb posed = glb;
+    for (const Json& channel : animation["channels"].list) {
+      const Json& sampler = animation["samplers"][channel["sampler"].index()];
+      const auto input = glb.data(sampler["input"].index()), output = glb.data(sampler["output"].index());
+      const std::string path = channel["target"]["path"].string;
+      const std::size_t width = path == "rotation" ? 4 : 3, key = std::min(frame, input.size() - 1);
+      REQUIRE(output.size() == input.size() * width);
+      CHECK(near(input[key], static_cast<double>(key) / bd::assets::kAnimationRate));
+      Json& value = posed.json.object.at("nodes").list.at(channel["target"]["node"].index()).object[path];
+      value.list.assign(width, Json{});
+      for (std::size_t i = 0; i < width; ++i) value.list[i].number = output[key * width + i];
+    }
+    // The model that has this pose at rest.
+    ModelSpec pose = spec;
+    for (std::size_t n = 0; n < 2; ++n) {
+      const auto& motion = reach.nodes[n];
+      const auto at = [&](const auto& list) { return list[std::min(frame, list.size() - 1)]; };
+      if (!motion.translation.empty()) {
+        const auto t = at(motion.translation);
+        pose.nodes[n].translation = {t[0], t[1], t[2]};
+      }
+      const auto r = at(motion.rotation);
+      pose.nodes[n].rotation.assign(r.begin(), r.end());
+      pose.nodes[n].form_and_signs = 0;
+      const auto s = at(motion.scale);
+      pose.nodes[n].scale = {s[0], s[1], s[2]};
+    }
+    const Model want = read_one(pose);
+    const auto shown = shown_corners(posed, 0);
+    REQUIRE(shown.size() == 3);
+    for (std::size_t v = 0; v < 3; ++v)
+      for (std::size_t i = 0; i < 3; ++i) CHECK(near(shown[v][i], want.meshes[0].vertices[v].position[i]));
+  }
 }
 
 TEST(gltf_of_a_model_with_one_node_has_no_skeleton) {

@@ -88,6 +88,7 @@ struct MaterialSpec {
   unsigned width = 8, height = 8;
   std::vector<double> texture_scale = {};  // Two numbers, or none.
   std::vector<double> texture_move = {};
+  unsigned flags = 0;  // More of them (0x20: outlines).
 };
 struct MeshSpec {
   std::string name;
@@ -105,6 +106,34 @@ struct ModelSpec {
   unsigned scaling_rule = 0;
 };
 Bytes mdl0_block(const std::vector<ModelSpec>& models);
+
+// A number that changes over an animation, by its samples: written as fixed
+// point, or as they are for rotations.
+struct CurveSpec {
+  std::vector<double> samples;
+  bool constant = false;  // The first sample is all there is.
+  bool narrow = false;    // 16 bits each.
+  // How the samples lie: `step_code` 0 to 2 (1, 2 or 4 frames apart), from
+  // the frame `start` to `end` (0: the last).
+  unsigned step_code = 0, start = 0, end = 0;
+  // The variant's: a frame and the number of its sample (0x8000: every frame
+  // up to the next key has one). Step code 3 then.
+  std::vector<std::pair<unsigned, unsigned>> keys = {};
+};
+struct TrackSpec {
+  // Three curves or none, one or none, three or none; what is not there gets
+  // the flag that says so, or `flags` with its own.
+  std::vector<CurveSpec> translation, rotation, scale;
+  unsigned flags = 0;
+};
+struct AnimationSpec {
+  std::string name;
+  unsigned frames = 1;
+  bool variant = false;  // The game's own (skeletal_animation.h).
+  std::vector<TrackSpec> tracks = {};
+  Bytes pivots = {}, rotations = {};  // The lists of rotations.
+};
+Bytes jnt0_block(const std::vector<AnimationSpec>& animations);
 
 // A wave of a wave archive: its 12 bytes of info (nds/wave.h), then its data.
 struct WaveSpec {

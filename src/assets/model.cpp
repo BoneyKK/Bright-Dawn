@@ -45,6 +45,7 @@ struct MaterialState {
   std::uint32_t diffuse_word = 0;  // Bit 15: the diffuse colour is the vertex colour too.
   // The texture matrix: scale and movement, in texels.
   double scale_s = 1, scale_t = 1, move_s = 0, move_t = 0;
+  bool gone = false;  // Not drawn at rest: seen through completely.
 };
 
 struct MeshData {
@@ -57,6 +58,7 @@ struct MeshData {
 struct Slot {
   Transform value;
   std::vector<ModelInfluence> influences;
+  Transform in_node;  // The part of it that is not the node's.
   int node = -1;      // The node whose matrix it is, unmixed.
   int written = -1;   // Its place in Model::matrices, once a corner used it.
 };
@@ -80,6 +82,7 @@ class ModelReader {
   Status run(std::uint64_t at);
   Status work_out_node(unsigned node, unsigned flags);
   Status mix(std::uint64_t at, unsigned terms);
+  void scale(const Vector3& by);
   Status draw(unsigned mesh);
   Status vertex(ModelMesh& mesh);
   void note(const std::string& text) {
@@ -195,7 +198,10 @@ Status ModelReader::read_materials(std::uint64_t at) {
     material.draw_back = (attributes & GeometryEngine::kDrawBack) != 0;
     material.draw_front = (attributes & GeometryEngine::kDrawFront) != 0;
     const unsigned alpha = (attributes >> 16) & 31;
-    material.outlines = alpha == 0;
+    // An alpha of 0 is an outline to the 3D engine, but the DS SDK draws one
+    // only for this bit; else it leaves the material's meshes out.
+    material.outlines = (flags & 0x20) != 0;
+    state.gone = alpha == 0 && !material.outlines;
     material.alpha = alpha == 0 ? 1 : alpha / 31.0;
     material.repeat_s = (texture & 1u << 16) != 0;
     material.repeat_t = (texture & 1u << 17) != 0;
@@ -346,9 +352,7 @@ Status ModelReader::run(std::uint64_t at) {
       }
       case 0x0B: {
         const double by = stores ? down_ : up_;
-        current_.value = current_.value * Transform::from({0, 0, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, {by, by, by});
-        current_.written = -1;
-        current_place_ = -1;
+        scale({by, by, by});
         at += 1;
         break;
       }
@@ -384,6 +388,7 @@ Status ModelReader::work_out_node(unsigned number, unsigned flags) {
   }
   current_.node = static_cast<int>(number);
   current_.influences = {{static_cast<int>(number), 1.0}};
+  current_.in_node = {};
   current_.written = -1;
   current_place_ = -1;
   return {};
@@ -407,6 +412,7 @@ Status ModelReader::mix(std::uint64_t at, unsigned terms) {
     for (unsigned n = 0; n < 12; ++n) back.m[(n % 3) * 4 + n / 3] = r_.fixed32(inverse + n * 4);
     if (r_.failed()) return corrupt("a mixed matrix runs past the end");
     const Transform term = from.value * back;
+    if (terms == 1) mixed.in_node = from.in_node * back;
     for (std::size_t n = 0; n < 12; ++n) mixed.value.m[n] += term.m[n] * weight;
     for (const ModelInfluence& influence : from.influences)
       shares[static_cast<std::size_t>(influence.node)] += influence.weight * weight;
@@ -417,6 +423,14 @@ Status ModelReader::mix(std::uint64_t at, unsigned terms) {
   return {};
 }
 
+void ModelReader::scale(const Vector3& by) {
+  const Transform t = Transform::from({0, 0, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, by);
+  current_.value = current_.value * t;
+  current_.in_node = current_.in_node * t;
+  current_.written = -1;
+  current_place_ = -1;
+}
+
 // Sends a mesh: the 3D engine's commands, four numbers to a word and then
 // what each needs.
 Status ModelReader::draw(unsigned number) {
@@ -425,8 +439,8 @@ Status ModelReader::draw(unsigned number) {
   ModelMesh mesh;
   mesh.name = data.name;
   mesh.material = material_;
-  mesh.visible = visible_;
   const MaterialState material = material_ >= 0 ? states_[static_cast<std::size_t>(material_)] : MaterialState{};
+  mesh.visible = visible_ && !material.gone;
   list_.clear();
   kind_ = 0;
 
@@ -449,10 +463,7 @@ Status ModelReader::draw(unsigned number) {
           current_place_ = static_cast<int>(p % kStackSize);
           break;
         case GeometryEngine::kMatrixScale:
-          current_.value = current_.value * Transform::from({0, 0, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1},
-                                                            {r_.fixed32(at), r_.fixed32(at + 4), r_.fixed32(at + 8)});
-          current_.written = -1;
-          current_place_ = -1;
+          scale({r_.fixed32(at), r_.fixed32(at + 4), r_.fixed32(at + 8)});
           break;
         case GeometryEngine::kColour:
           colour_ = five_bits_of(p);
@@ -526,8 +537,12 @@ Status ModelReader::vertex(ModelMesh& mesh) {
   }
   ModelVertex v;
   v.matrix = static_cast<std::uint16_t>(current_.written);
-  const Vector3 place = current_.value.point({position_[0] / 4096.0, position_[1] / 4096.0, position_[2] / 4096.0});
-  for (unsigned i = 0; i < 3; ++i) v.position[i] = static_cast<float>(place[i]);
+  const Vector3 sent = {position_[0] / 4096.0, position_[1] / 4096.0, position_[2] / 4096.0};
+  const Vector3 place = current_.value.point(sent), in_node = current_.in_node.point(sent);
+  for (unsigned i = 0; i < 3; ++i) {
+    v.position[i] = static_cast<float>(place[i]);
+    v.in_node[i] = static_cast<float>(in_node[i]);
+  }
   if (lit_) {
     // Normals go through the inverse of the matrix, turned over: up to its
     // size, the products of its columns.
@@ -544,6 +559,8 @@ Status ModelReader::vertex(ModelMesh& mesh) {
     const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     if (length > 1e-12 && std::isfinite(length))
       for (unsigned i = 0; i < 3; ++i) v.normal[i] = static_cast<float>(n[i] / length);
+    else  // Scaled to nothing: as sent.
+      for (unsigned i = 0; i < 3; ++i) v.normal[i] = static_cast<float>(normal_[i]);
     mesh.lit = true;
     if (material_ >= 0) v.colour = five_bits_of(states_[static_cast<std::size_t>(material_)].diffuse_word);
   } else {
