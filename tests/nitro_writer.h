@@ -106,4 +106,31 @@ struct ModelSpec {
 };
 Bytes mdl0_block(const std::vector<ModelSpec>& models);
 
+// A wave of a wave archive: its 12 bytes of info (nds/wave.h), then its data.
+struct WaveSpec {
+  unsigned format = 0;
+  bool loops = false;
+  unsigned timer = 760;
+  unsigned loop_words = 0;
+  Bytes data;  // Whole words.
+};
+Bytes swar_file(const std::vector<WaveSpec>& waves);
+Bytes swav_file(const WaveSpec& wave);
+
+// A stream, its samples as they are in the blocks: for each block, each
+// channel's bytes after the other's.
+struct StreamSpec {
+  unsigned format = 0;
+  bool loops = false;
+  unsigned channels = 1, rate = 16000;
+  unsigned loop_start = 0, frames = 0;
+  unsigned block_bytes = 0, block_frames = 0, last_bytes = 0, last_frames = 0, blocks = 1;
+  Bytes data;
+};
+Bytes strm_file(const StreamSpec& stream);
+
+// A sound archive (SDAT) with these wave archives and streams, by name.
+Bytes sdat_file(const std::vector<std::pair<std::string, Bytes>>& wave_archives,
+                const std::vector<std::pair<std::string, Bytes>>& streams);
+
 }  // namespace bd_test

@@ -272,4 +272,112 @@ Bytes mdl0_block(const std::vector<ModelSpec>& models) {
   return w.bytes;
 }
 
+namespace {
+
+ByteWriter wave_bytes(const WaveSpec& wave) {
+  ByteWriter w;
+  const std::size_t words = wave.data.size() / 4;
+  w.u8(wave.format).u8(wave.loops ? 1 : 0).u16(16756991 / wave.timer).u16(wave.timer).u16(wave.loop_words);
+  w.u32(static_cast<std::uint32_t>(words - wave.loop_words)).append(wave.data);
+  return w;
+}
+
+ByteWriter sound_header(const std::string& stamp, unsigned blocks) {
+  ByteWriter w;
+  w.text(stamp).u16(0xFEFF).u16(0x0100).u32(0).u16(16).u16(blocks);
+  return w;
+}
+
+}  // namespace
+
+Bytes swar_file(const std::vector<WaveSpec>& waves) {
+  ByteWriter w = sound_header("SWAR", 1);
+  w.text("DATA").u32(0);
+  for (int i = 0; i < 8; ++i) w.u32(0);
+  w.u32(static_cast<std::uint32_t>(waves.size()));
+  const std::size_t offsets = w.size();
+  for (std::size_t i = 0; i < waves.size(); ++i) w.u32(0);
+  for (std::size_t i = 0; i < waves.size(); ++i) {
+    w.set32(offsets + i * 4, static_cast<std::uint32_t>(w.size()));
+    w.append(wave_bytes(waves[i]).bytes);
+  }
+  w.set32(8, static_cast<std::uint32_t>(w.size()));
+  w.set32(0x14, static_cast<std::uint32_t>(w.size() - 0x10));
+  return w.bytes;
+}
+
+Bytes swav_file(const WaveSpec& wave) {
+  ByteWriter w = sound_header("SWAV", 1);
+  w.text("DATA").u32(static_cast<std::uint32_t>(wave.data.size() + 20)).append(wave_bytes(wave).bytes);
+  w.set32(8, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
+Bytes strm_file(const StreamSpec& s) {
+  ByteWriter w = sound_header("STRM", 2);
+  w.text("HEAD").u32(0x50).u8(s.format).u8(s.loops ? 1 : 0).u8(s.channels).u8(0);
+  w.u16(s.rate).u16(16756991 / s.rate).u32(s.loop_start).u32(s.frames).u32(0x68);
+  w.u32(s.blocks).u32(s.block_bytes).u32(s.block_frames).u32(s.last_bytes).u32(s.last_frames);
+  while (w.size() < 0x60) w.u8(0);
+  w.text("DATA").u32(static_cast<std::uint32_t>(s.data.size() + 8)).append(s.data);
+  w.set32(8, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
+Bytes sdat_file(const std::vector<std::pair<std::string, Bytes>>& wave_archives,
+                const std::vector<std::pair<std::string, Bytes>>& streams) {
+  // The two kinds are the fourth and the eighth of eight records, in the
+  // names' block and in the infos'.
+  const std::vector<std::pair<std::string, Bytes>>* kinds[8] = {nullptr, nullptr, nullptr, &wave_archives,
+                                                                nullptr, nullptr, nullptr, &streams};
+  ByteWriter names, infos, fat, files;
+  names.text("SYMB").u32(0);
+  infos.text("INFO").u32(0);
+  for (ByteWriter* b : {&names, &infos})
+    for (int i = 0; i < 14; ++i) b->u32(0);  // The eight records, and 24 bytes unused.
+  std::uint32_t file = 0;
+  for (std::size_t kind = 0; kind < 8; ++kind) {
+    const std::size_t count = kinds[kind] == nullptr ? 0 : kinds[kind]->size();
+    for (ByteWriter* b : {&names, &infos}) {
+      b->set32(8 + kind * 4, static_cast<std::uint32_t>(b->size()));
+      b->u32(static_cast<std::uint32_t>(count));
+      const std::size_t list = b->size();
+      for (std::size_t i = 0; i < count; ++i) b->u32(0);
+      for (std::size_t i = 0; i < count; ++i) {
+        b->set32(list + i * 4, static_cast<std::uint32_t>(b->size()));
+        if (b == &names) b->text((*kinds[kind])[i].first).u8(0);
+        else b->u16(file + static_cast<std::uint32_t>(i)).u16(0).u32(127).u32(0);
+      }
+      b->align(4);
+    }
+    file += static_cast<std::uint32_t>(count);
+  }
+  for (ByteWriter* b : {&names, &infos}) b->set32(4, static_cast<std::uint32_t>(b->size()));
+
+  const std::size_t fat_size = 12 + file * 16;
+  const std::size_t files_at = 0x40 + names.size() + infos.size() + fat_size;
+  files.text("FILE").u32(0).u32(file).u32(0);
+  fat.text("FAT ").u32(static_cast<std::uint32_t>(fat_size)).u32(file);
+  for (const auto* kind : kinds) {
+    if (kind == nullptr) continue;
+    for (const auto& entry : *kind) {
+      fat.u32(static_cast<std::uint32_t>(files_at + files.size())).u32(static_cast<std::uint32_t>(entry.second.size()));
+      fat.u32(0).u32(0);
+      files.append(entry.second).align(4);
+    }
+  }
+  files.set32(4, static_cast<std::uint32_t>(files.size()));
+  ByteWriter w;
+  w.text("SDAT").u16(0xFEFF).u16(0x0100).u32(0).u16(0x40).u16(4);
+  std::size_t at = 0x40;
+  for (const ByteWriter* b : {&names, &infos, &fat, &files}) {
+    w.u32(static_cast<std::uint32_t>(at)).u32(static_cast<std::uint32_t>(b->size()));
+    at += b->size();
+  }
+  while (w.size() < 0x40) w.u8(0);
+  w.append(names.bytes).append(infos.bytes).append(fat.bytes).append(files.bytes);
+  w.set32(8, static_cast<std::uint32_t>(w.size()));
+  return w.bytes;
+}
+
 }  // namespace bd_test

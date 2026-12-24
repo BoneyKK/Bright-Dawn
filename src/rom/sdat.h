@@ -5,7 +5,7 @@
 // when the game was built with them, the names its makers gave each (SYMB).
 //
 // Only what the program needs is read: the sequences, with their names and
-// their event data. Every offset is checked; a damaged archive is an error,
+// their event data, and the files with sampled sounds. Every offset is checked; a damaged archive is an error,
 // not a crash.
 #pragma once
 
@@ -30,5 +30,15 @@ struct SdatSequence {
 // The sequences in an archive, in their order; numbers without a sequence
 // are left out. The result refers to `sdat` and must not outlive it.
 Result<std::vector<SdatSequence>> sdat_sequences(ByteSpan sdat);
+
+// The files with sampled sounds: the wave archives (SWAR), whose waves the
+// sequences' instruments play, or the streams (STRM).
+struct SdatFile {
+  unsigned index = 0;  // Its number among its kind.
+  std::string name;    // Its name ("WAVE_BGM"), or empty when the archive has none.
+  ByteSpan data;       // The whole file.
+};
+enum class SdatFileKind { WaveArchive, Stream };
+Result<std::vector<SdatFile>> sdat_files(ByteSpan sdat, SdatFileKind kind);
 
 }  // namespace bd::rom
