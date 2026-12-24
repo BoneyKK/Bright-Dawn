@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nds/arm9_bus.h"
@@ -130,7 +131,11 @@ class Console : private runtime::System {
   Display& display() { return display_; }
   Cartridge& cartridge() { return cartridge_; }
   // Puts a cartridge in the slot: a ROM image, which must outlive the console.
-  void insert_cartridge(ByteSpan rom) { cartridge_.insert(rom); }
+  // `patches` hold other bytes in places (mods), and what they point to must
+  // outlive it too.
+  void insert_cartridge(ByteSpan rom, std::vector<rom::ImagePatch> patches = {}) {
+    cartridge_.insert(rom, std::move(patches));
+  }
   Timeline& timeline() { return timeline_; }
   VideoTiming& video_timing() { return video_timing_; }
   Timers& timers() { return timers_; }

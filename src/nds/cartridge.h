@@ -14,10 +14,12 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <vector>
 
 #include "core/bytes.h"
 #include "nds/arm9_io.h"
 #include "nds/interrupts.h"
+#include "rom/image_patch.h"
 
 namespace bd::nds {
 
@@ -31,7 +33,9 @@ class Cartridge {
 
   // The cartridge's contents: a ROM image, which must outlive this object.
   // Without one the slot is empty.
-  void insert(ByteSpan rom) { rom_ = rom; }
+  // `patches` hold other bytes in places (mods, mods/replacements.h): what
+  // they point to must outlive this object too, and they must not overlap.
+  void insert(ByteSpan rom, std::vector<rom::ImagePatch> patches = {});
   bool inserted() const { return !rom_.empty(); }
 
   // Registers: slot control (0x040001A0), transfer control (0x040001A4), the
@@ -64,10 +68,16 @@ class Cartridge {
   void start();
   std::uint32_t read_data();
   std::uint32_t next_word();
+  // The first patch that ends after `address`, or patches_.size().
+  std::size_t patch_after(std::uint32_t address) const;
+  // The word at `address`, whose bytes may come from the image and from
+  // several patches; where there is neither, as kNoData.
+  std::uint32_t patched_word(std::uint32_t address) const;
   void finish();
 
   Interrupts& interrupts_;
   ByteSpan rom_;
+  std::vector<rom::ImagePatch> patches_;  // By address; none is empty.
   std::uint32_t slot_control_ = 0, control_ = 0;
   std::uint8_t command_[8] = {};
   Reply reply_ = Reply::Nothing;
