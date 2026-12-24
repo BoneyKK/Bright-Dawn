@@ -2,8 +2,9 @@
 //
 // It is not Nintendo's BIOS and contains none of it: it is this project's
 // own code, assembled from bios_rom.S, for the small part of a BIOS that has
-// to run on the processor (the interrupt entry and the calls that wait for an
-// interrupt). Everything else a BIOS does is done natively in bios.cpp.
+// to run on the processor (the interrupt entry, the calls that wait for an
+// interrupt, and those that unpack data from functions of the program).
+// Everything else a BIOS does is done natively in bios.cpp.
 #pragma once
 
 #include <cstddef>
@@ -17,6 +18,7 @@ namespace bd::nds {
 // Where the code goes, and the addresses in it that the console uses.
 inline constexpr std::uint32_t kBiosRomAddress = 0xFFFF0000;
 inline constexpr std::uint32_t kBiosCallVector = kBiosRomAddress + 0x08;
+inline constexpr std::uint32_t kBiosUnpackVector = kBiosRomAddress + 0x14;
 inline constexpr std::uint32_t kBiosInterruptVector = kBiosRomAddress + 0x18;
 
 // The assembled code, as 32-bit little-endian words. A test assembles

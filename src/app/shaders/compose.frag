@@ -430,6 +430,7 @@ vec3 composed_from(vec4 screen, vec2 at, vec2 inside, bool lit, bool side) {
         const uvec3 mixed = min((six * weight_top + under * weight_3d) / 16u, uvec3(63u));
         c = vec3(mixed << 2u | mixed >> 4u) / 255.0;
       }
+      c = mix(below, c, covers(inside, scene));
     }
     return lit ? brightened(c, uint(u_brightness.x + 0.5) + 1u, u_brightness.y) : c;
   }
@@ -524,10 +525,11 @@ void main() {
   const vec2 inside = u_wide.x > 0.5 ? vec2(u_wide.y + at.x * u_wide.z, at.y) : at;
   vec3 first;
   if ((u_capture.x & 4u) != 0u) {
-    // The 3D alone, as the DS's capture takes it: moved by the scroll too.
+    // The 3D alone, as the DS's capture takes it: moved by the scroll too,
+    // and black where the scene has no pixel.
     vec2 moved = inside;
     vec4 scene = scrolled(moved, at.y) ? scene_at(moved) : vec4(0.0);
-    first = scene.a < 0.5 / 63.0 ? vec3(0.0) : scene.rgb / scene.a;
+    first = scene.a < 0.5 / 63.0 ? vec3(0.0) : scene.rgb / scene.a * covers(moved, scene);
   } else if (!in_bank) {
     vec4 pixel;
     first = u_put_info.w != 0u && side_pixel(at, pixel) ? composed_from(pixel, at, inside, false, true)

@@ -133,3 +133,78 @@ TEST(dma_addresses_are_28_bits) {
   f.bus.write32(0x040000B0, 0xF2001000);
   CHECK(f.bus.read32(0x040000B0) == 0x02001000);
 }
+
+namespace {
+
+constexpr std::uint32_t kRepeat = 1u << 25, kAtDisplay = 3u << 27, kFromMainMemory = 4u << 27, kAtSecondSlot = 6u << 27;
+
+// Every line of a frame, in turn.
+void frame(Fixture& f, unsigned from = 0, unsigned to = 262) {
+  for (unsigned line = from; line <= to; ++line) f.dma.line_begins(line);
+}
+
+}  // namespace
+
+TEST(dma_in_step_with_the_display_moves_a_line_at_a_time) {
+  Fixture f;
+  for (std::uint32_t i = 0; i < 0x1000; ++i) f.bus.write16(kA + 2 * i, static_cast<std::uint16_t>(i + 1));
+  // Four units for each line, one after the other in memory.
+  f.start(3, kA, kB + 0x8000, kEnable | kIrq | kRepeat | kAtDisplay | 4);
+  CHECK(f.dma.statistics().transfers == 0);
+  frame(f, 0, 1);  // It runs two lines behind the display.
+  CHECK(f.dma.statistics().transfers == 0);
+  frame(f, 2, 2);
+  CHECK(f.dma.statistics().transfers == 1 && f.dma.statistics().units == 4);
+  CHECK(f.bus.read16(kB + 0x8000 + 6) == 4 && f.bus.read16(kB + 0x8000 + 8) == 0);
+  CHECK(f.irq.requested() == (1u << 11));
+  frame(f, 3, 193);
+  CHECK(f.dma.statistics().transfers == 192);
+  CHECK(f.bus.read16(kB + 0x8000 + 2 * (192 * 4 - 1)) == 192 * 4);
+  // One picture is all it moves: after line 193 the channel is switched off,
+  // though it is set to repeat.
+  CHECK((f.control(3) & kEnable) != 0);
+  frame(f, 194, 194);
+  CHECK((f.control(3) & kEnable) == 0 && (f.control(3) & kRepeat) != 0);
+  frame(f, 195);
+  frame(f);
+  CHECK(f.dma.statistics().transfers == 192);
+}
+
+TEST(dma_in_step_with_the_display_without_repeat_is_one_line) {
+  Fixture f;
+  f.bus.write32(kA, 7);
+  f.start(0, kA, kB, kEnable | kWords | kAtDisplay | 1);
+  frame(f, 100, 100);  // Set up in the middle of a frame: the next line.
+  CHECK(f.bus.read32(kB) == 7 && (f.control(0) & kEnable) == 0);
+  frame(f, 101);
+  CHECK(f.dma.statistics().transfers == 1);
+}
+
+TEST(dma_feeds_the_display_from_main_memory) {
+  Fixture f;
+  constexpr std::uint32_t kPicture = 0x02100000, kFeed = 0x04000068;
+  for (std::uint32_t i = 0; i < 256 * 192 / 2; ++i) f.bus.write32(kPicture + 4 * i, 0x10000 + i);
+  // Four words, eight pixels, at a time, set up in the middle of a frame.
+  frame(f, 0, 100);
+  f.start(2, kPicture, kFeed, kEnable | kWords | kRepeat | kDestFixed | kFromMainMemory | 4);
+  frame(f, 101, 262);
+  CHECK(f.dma.statistics().transfers == 0 && (f.control(2) & kEnable) != 0);  // From the next frame.
+  frame(f, 0, 0);
+  CHECK(f.dma.statistics().units == 128);  // A line of 256 pixels.
+  CHECK(f.bus.read32(kFeed) == 0x10000 + 127);
+  frame(f, 1, 191);
+  CHECK(f.dma.statistics().units == 128 * 192);
+  CHECK(f.bus.read32(kFeed) == 0x10000 + 128 * 192 - 1);
+  frame(f, 192, 192);  // Over with the picture.
+  CHECK((f.control(2) & kEnable) == 0);
+  frame(f);
+  CHECK(f.dma.statistics().units == 128 * 192);
+}
+
+TEST(dma_for_the_empty_second_slot_never_starts) {
+  Fixture f;
+  f.start(1, kA, kB, kEnable | kIrq | kAtSecondSlot | 1);
+  frame(f);
+  CHECK(f.dma.statistics().transfers == 0 && (f.control(1) & kEnable) != 0 && f.irq.requested() == 0);
+  CHECK(f.dma.statistics().waiting_for_event[bd::nds::Dma::kStartSecondSlot] == 1);
+}

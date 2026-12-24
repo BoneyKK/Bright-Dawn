@@ -118,6 +118,11 @@ add_library(bd_rom STATIC
 )
 target_link_libraries(bd_rom PUBLIC bd_core)
 
+# Mods: files that take the place of the game's own, as another view of the
+# cartridge (docs/MODS.md).
+add_library(bd_mods STATIC src/mods/mod.cpp src/mods/replacements.cpp)
+target_link_libraries(bd_mods PUBLIC bd_rom)
+
 # Decodes the game's own formats, from the player's ROM, into what the
 # program can show.
 add_library(bd_assets STATIC src/assets/font.cpp src/assets/screen_picture.cpp)
@@ -292,7 +297,7 @@ add_library(bd_ui STATIC src/ui/build_progress.cpp src/ui/game_settings.cpp src/
 target_link_libraries(bd_ui PUBLIC bd_platform bd_gfx bd_input bd_assets)
 
 add_executable(bdtool tools/bdtool/main.cpp tools/bdtool/boot.cpp)
-target_link_libraries(bdtool PRIVATE bd_rom bd_platform bd_nds)
+target_link_libraries(bdtool PRIVATE bd_rom bd_mods bd_platform bd_nds)
 
 # The game in a window. SDL 3 (zlib licence) is the window, input and,
 # later, sound layer. Unless an installed one is asked for, a pinned release
@@ -362,7 +367,7 @@ if(BD_BUILD_APP)
   target_include_directories(bd_app PUBLIC src)
   # The build type, for the performance report (empty when none was named).
   target_compile_definitions(bd_app PRIVATE "BD_BUILD_TYPE=\"$<CONFIG>\"")
-  target_link_libraries(bd_app PUBLIC bd_audio bd_nds bd_gfx bd_input bd_game bd_platform bd_ui bd_imgui bd_game_library_host bd_assets bd_debug bd_asset_dump
+  target_link_libraries(bd_app PUBLIC bd_audio bd_mods bd_nds bd_gfx bd_input bd_game bd_platform bd_ui bd_imgui bd_game_library_host bd_assets bd_debug bd_asset_dump
                         ${BD_SDL_TARGET})
 
   # The game runs on the main thread, and translated code nests native calls

@@ -38,7 +38,8 @@ update, it opens the setup, in the program's own look: choose your ROM (it is
 remembered), and build the game from it (next section), following the build's
 log. Then it opens its launcher, in a 4 by 3 window that is not resized: its
 pages are listed down the left of its wooden board: Play, Build (building
-the game again), Settings, Updates, Log (where the log is) and Debug. Play,
+the game again), Settings, Mods ([MODS.md](MODS.md)), Updates, Log (where the
+log is) and Debug. Play,
 the first, shows what your save holds (name, level, time played, coins) and
 the ROM, each on a strip of parchment, and the Play button below them;
 Escape, or a click on the message bar, opens the settings. Every page is on
@@ -117,7 +118,7 @@ either way.
 The settings are kept in `settings.txt` in the per-user data directory
 (`%LOCALAPPDATA%\BrightDawn` on Windows, `~/.local/share/bright-dawn` on
 Linux), a text file with each setting described. Every run writes a log to
-`logs/` there, keeping the last ten: the system, the settings, what was done
+`logs/` there, keeping the last ten (*Logs kept*, Settings, Log): the system, the settings, what was done
 and how the run ended, including a crash (where it happened, in the program
 and in the game's code) or the game not finishing a frame for 10 seconds.
 With the built game, `logs/not-native-` and the same time lists where the
@@ -249,6 +250,11 @@ and the button then says that the pack is not available yet. Set
 `--music-pack-url URL` (a Drive link, `https://` or `file://`) tries a pack
 before its link is in.
 
+Mods put files of their own in place of the game's, without changing the ROM:
+folders in `mods` in the user data folder (made at start), switched on and off
+on the launcher's Mods page, or for one run with `--mods` and `--no-mods`. How
+to use and make them, and how it works: [MODS.md](MODS.md).
+
 To find out what makes a frame slow, switch on the *Frame log* on the
 launcher's Debug page (or start with `--frame-log`). From the next start of
 the game, `bright-dawn-frames.csv` next to the program has a line for each
@@ -292,7 +298,7 @@ brackets) and work only while their setting is on.
   (`src/debug/perf_report.h`). It runs the frame log's timing without
   writing the CSV; with `--frame-log-sync` (sync mode) the GPU's passes are
   timed too.
-- *GPU workarounds* (on by default): see the known GPU issues below. Off,
+- *Known GPU issue workarounds* (on by default): see the known GPU issues below. Off,
   none is applied, to check whether one is still needed.
 - *Dump assets* (`debug.dump_assets`: off, textures, sounds or both;
   `--dump-assets WHAT`): writes what the game uses, as it is first used, to
@@ -363,7 +369,7 @@ of data: a vendor ID, a device ID range, a part of the driver's name, the OS,
 a driver version range (compared as decoded), the problem, and the
 workarounds (the processor draws the 2D, or the 3D; vsync on). At start the
 running GPU and driver are matched against it; each match is written to the
-log and the report, and its workarounds are applied unless *GPU workarounds*
+log and the report, and its workarounds are applied unless *Known GPU issue workarounds*
 is off. An entry is added only when a report proves the issue; the table is
 empty for now.
 
@@ -428,8 +434,16 @@ where the DS's rule would put a pixel of the 3D in whole, so that a model's
 edge is smooth over a 2D background too, and the 2D does not show along an
 edge with something translucent behind it. A device without the count asked for gets the
 nearest it has (a software Vulkan device has 4x alone), and the log says
-so. The 2D stays sharp. In battles the 3D reaches the screen through a
-display capture at the DS's resolution, so MSAA changes little there.
+so. The 2D stays sharp. In battles the 3D reaches the screen through display
+captures, which the graphics hardware makes and keeps at the resolution it
+draws at (only the copy in video memory, for the game to read, is the DS's).
+MSAA is resolved before a capture is made, so its edges are as smooth as on a
+screen that shows the scene itself: `bd_gpu_tests` checks it with a made-up
+scene shown through the trail's captures, at 2x, 4x and 2x widescreen, and
+with the 3D captured alone and under a layer that fades into it. An outline
+stays stepped on its outer side, in battles as elsewhere: it is found from
+one point a pixel, and past it a pixel the model covers in part shows the
+model's colour. Nobody has yet looked at the game's own battles with MSAA.
 *Widescreen (3D)* (Settings, Graphics: *Off*, the default,
 *16:9* or *16:10*; `--widescreen` for 16:9, `--widescreen 16:10` for
 16:10) shows the touch screen (the bottom screen) with the 3D scene at that
@@ -1042,7 +1056,13 @@ scene that differs.
 
 `bright-dawn --help` lists the options. Some change a setting for one run
 (`--scale`, `--side-by-side`, `--textures smooth` or `n64`, ...); `--no-settings` uses
-the defaults. `--hold` and `--touch` press a button or touch the screen over
+the defaults. Those for the window: `--bottom-only`, `--touch-screen-first`,
+`--gap N` (DS pixels between the screens), `--fit` (fill the window, not whole
+numbers), `--screen-filter` (`sharp_smooth_edges`, `smooth` or `sharp`),
+`--fullscreen` and `--no-vsync`; `--mute` is without sound. For tests:
+`--unthrottled` runs as fast as it can, `--log-to-stderr` writes the log to the
+terminal too, `--capture-from F` starts `--capture-every` at frame F, and
+`--version` prints the version and stops. `--hold` and `--touch` press a button or touch the screen over
 given frames (`--touch-wide` also at the sides of a wide touch screen, X from
 -64 to 319), and `--frames` with `--capture` write the window's last frame to
 a file: together they reproduce a run without a person at the keyboard.
@@ -1442,8 +1462,8 @@ millisecond at most, on the emulation thread.
 
 ## Building the game from your ROM
 
-`bright-dawn` interprets every instruction of the game. The game builder makes
-the game library instead (`bright-dawn-game.dll` on Windows,
+Without more, `bright-dawn` interprets every instruction of the game. The game
+builder makes the game library (`bright-dawn-game.dll` on Windows,
 `bright-dawn-game.so` on Linux): the game's code translated to C++ and
 compiled for your computer, which `bright-dawn` loads when it plays, with the
 interpreter behind it for whatever was not translated. The translation is
@@ -1481,9 +1501,10 @@ out of the ROM (`bright-dawn --extract-code ROM FOLDER`) and names the version.
 `--out` chooses where the library goes, `--compiler` a compiler of your own,
 `--keep-temp` keeps the temporary folder for a look inside.
 
-The built game gets as far as the interpreted one, to the name entry, and
-runs about twice as fast (a release build on four cores: 600 frames in 11
-seconds instead of 24, unthrottled). See [docs/BOOT.md](BOOT.md).
+The built game was compared with the interpreted one from the start to the
+name entry: the same, and about twice as fast (a release build on four
+cores: 600 frames in 11 seconds instead of 24, unthrottled). It has been
+played on from there, to battles. See [docs/BOOT.md](BOOT.md).
 
 ## Building
 
@@ -1535,6 +1556,7 @@ build/bdtool survey path/to/your-rom.nds
 | `list <rom>` | Every file in the ROM file system |
 | `survey <rom>` | Classifies the contents by format, including archive members and compressed data, and summarises the overlays |
 | `extract <rom> [--out DIR] [--code] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads |
+| `mods <rom> [FOLDER]` | Which of the game's files the mods in a folder (or one mod) replace, and what of them is not used and why ([MODS.md](MODS.md)) |
 | `boot <rom or code directory> [--instructions N]` | Runs the game's start-up code in the interpreter and reports what it asked of the machine. A development diagnostic; it does not run the game |
 
 ### How you can help
@@ -1581,18 +1603,26 @@ src/core       Error handling, bounds-checked byte access, checksums, the log
 src/platform   Operating-system services: per-user data directory, frame pacing,
                the settings file, crashes noted in the log
 src/rom        ROM validation, file system, archives, decompression, format detection
+src/mods       Mods: their folders, and their files in the place of the game's
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
+src/assets     The game's own formats decoded: the menus' font and screen-sized pictures
 src/gfx        Where the screens go in a window; their pixels for the window system
+src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input
+src/game       What is known of the game's memory: skipping the opening, analog walking
 src/ui         Bright Dawn's settings, described; following the game builder
 src/debug      The frame log, the frame stepper, the performance report, the known GPU issues and the asset dump
 src/app        bright-dawn: the window (SDL 3), launcher, settings book, game screen
-tools/gamebuilder  Builds bright-dawn-game from the user's ROM
+src/app/shaders    The shaders; hardware_shaders.h holds them compiled
+tools/gamebuilder  Builds the game library from the user's ROM
 tools/translator   Machine code to C++
 tools/release      Writes the description of each pre-release
 tools/status       The project map: its data, and what makes the README's part and the page
-third_party    SkyEmu's ARM core (the interpreter) and Dear ImGui, MIT licence
+tools/shaders      Compiles the shaders
+tools/icon         Makes the program's icon files from the SVG
+tools/perf         Compares runs with and without worker threads
+third_party    SkyEmu's ARM core (the interpreter), Dear ImGui and stb (each with its licence), melonDS's notice
 tools/bdtool   Command-line inspection tool
 tests          Unit and end-to-end tests, with a synthetic ROM generator
 tests/guest    Guest test corpus: reference results for executors of DS code

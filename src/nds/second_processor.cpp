@@ -1,8 +1,11 @@
 #include "nds/second_processor.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
 
 #include "debug/frame_log.h"
+#include "nds/video_timing.h"
 
 namespace bd::nds {
 
@@ -36,6 +39,11 @@ void SecondProcessor::connect_sound(SoundDriver& sound) {
   sound.on_memory_written = [this](std::uint32_t address, std::size_t size) {
     if (on_memory_written) on_memory_written(address, size);
   };
+}
+
+void SecondProcessor::connect_time(Timeline& timeline) {
+  timeline_ = &timeline;
+  timeline.add(*this);
 }
 
 void SecondProcessor::write(std::uint32_t address, unsigned size, std::uint32_t value) {
@@ -111,10 +119,49 @@ void SecondProcessor::word_sent(std::uint32_t word) {
   }
   if ((kServices >> service) & 1u) {
     ++unanswered_by_service_[service];
+    note_unanswered(service, flag, data);
     return;
   }
   // No handler: the word goes back marked, unless it came marked.
   if (!flag) send(word | 0x20u);
+}
+
+void SecondProcessor::note_unanswered(unsigned service, bool flag, std::uint32_t data) {
+  const char* const name = service == kFirmwareService     ? " (firmware storage)"
+                           : service == kMicrophoneService ? " (microphone)"
+                           : service == kPowerService      ? " (power)"
+                                                           : "";
+  std::string what = "service " + std::to_string(service) + name + ": ";
+  char number[24];
+  if (*name != '\0' && !flag) {
+    // These take their requests as the touch screen's service does.
+    std::vector<std::uint16_t>& pieces = pieces_[service];
+    if (data & kPieceFirst) pieces.clear();
+    const std::size_t at = (data >> 16) & 0xFu;
+    if (pieces.size() <= at) pieces.resize(at + 1);
+    pieces[at] = static_cast<std::uint16_t>(data);
+    if ((data & kPieceLast) == 0) return;
+    std::snprintf(number, sizeof number, "request 0x%02X (", static_cast<unsigned>(pieces[0] >> 8));
+    what += number;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+      std::snprintf(number, sizeof number, "%s0x%04X", i == 0 ? "" : " ", static_cast<unsigned>(pieces[i]));
+      what += number;
+    }
+    what += ")";
+    pieces.clear();
+  } else {
+    std::snprintf(number, sizeof number, "word 0x%08" PRIX32, word(service, flag, data));
+    what += number;
+  }
+  what += ", which has no stand-in";
+  if (not_carried_out_.find(what) == not_carried_out_.end()) {
+    if (requests_named_ == kRequestsNamed) {
+      what = "further requests to services that have no stand-in";
+    } else {
+      ++requests_named_;
+    }
+  }
+  ++not_carried_out_[what];
 }
 
 void SecondProcessor::second_slot_word(std::uint32_t data) {
@@ -149,6 +196,48 @@ void SecondProcessor::set_touch(bool touched, unsigned x, unsigned y) {
   touch_y_ = y > 191 ? 191 : y;
 }
 
+void SecondProcessor::write_touch_sample() {
+  // A touched screen is read five times in each direction and the readings
+  // combined; with no noise that gives the reading itself, less its low
+  // three bits, which the program clears.
+  // (The top five bits of a sample are whatever the program's stack held;
+  // here they are zero.)
+  std::uint32_t sample = 0x06000000;  // Not touched: no reading, neither direction usable.
+  if (touched_) {
+    const std::uint32_t x = (touch_x_ * kTouchReadingPerPixel) & 0xFF8u;
+    const std::uint32_t y = (touch_y_ * kTouchReadingPerPixel) & 0xFF8u;
+    sample = x | (y << 12) | 0x01000000;
+  }
+  write(kTouchSample, 2, sample & 0xFFFFu);
+  write(kTouchSample + 2, 2, sample >> 16);
+}
+
+Timeline::Time SecondProcessor::sample_after(Timeline::Time now) const {
+  // The samples of a frame are spread evenly over its lines, the first at
+  // the line asked for. The first of them after `now`, in this frame or the
+  // next.
+  const Timeline::Time frame = now / VideoTiming::kCyclesPerFrame * VideoTiming::kCyclesPerFrame;
+  Timeline::Time first = Timeline::kNever;
+  for (unsigned i = 0; i < samples_per_frame_; ++i) {
+    const unsigned line = (sample_line_ + i * VideoTiming::kLines / samples_per_frame_) % VideoTiming::kLines;
+    Timeline::Time at = frame + line * VideoTiming::kCyclesPerLine;
+    if (at <= now) at += VideoTiming::kCyclesPerFrame;
+    first = std::min(first, at);
+  }
+  return first;
+}
+
+void SecondProcessor::run_until(Timeline::Time now) {
+  while (next_sample_ <= now) {
+    frame_log::Scope frame_log_scope(frame_log::kArm7);
+    write_touch_sample();
+    // The announcement NooDS sends for these. With the queue to the main
+    // program full it is left out; the sample itself is there to be read.
+    if (ipc_ != nullptr && ipc_->peer_try_send(group_answer(kTouchRegularSample, kTouchDone))) ++words_answered_;
+    next_sample_ = sample_after(next_sample_);
+  }
+}
+
 // The touch screen service's handler, and what its thread then does.
 void SecondProcessor::touch_word(std::uint32_t data) {
   if (data & kPieceFirst) {
@@ -160,35 +249,39 @@ void SecondProcessor::touch_word(std::uint32_t data) {
   const unsigned request = touch_pieces_[0] >> 8;
   const unsigned argument = touch_pieces_[0] & 0xFFu;
   switch (request) {
-    case kTouchSampleOnce: {
-      // A touched screen is read five times in each direction and the
-      // readings combined; with no noise that gives the reading itself, less
-      // its low three bits, which the program clears.
-      // (The top five bits of a sample are whatever the program's stack
-      // held; here they are zero.)
-      std::uint32_t sample = 0x06000000;  // Not touched: no reading, neither direction usable.
-      if (touched_) {
-        const std::uint32_t x = (touch_x_ * kTouchReadingPerPixel) & 0xFF8u;
-        const std::uint32_t y = (touch_y_ * kTouchReadingPerPixel) & 0xFF8u;
-        sample = x | (y << 12) | 0x01000000;
-      }
-      write(kTouchSample, 2, sample & 0xFFFFu);
-      write(kTouchSample + 2, 2, sample >> 16);
+    case kTouchSampleOnce:
+      write_touch_sample();
       send(group_answer(request, kTouchDone));
       break;
-    }
     case kTouchSampleRegularly: {
       // Samples per frame (1 to 4) and the display line to start on.
-      if (argument == 0 || argument > 4 || touch_pieces_[1] >= 263) {
+      if (argument == 0 || argument > kTouchMostSamplesPerFrame || touch_pieces_[1] >= VideoTiming::kLines) {
         send(group_answer(request, kTouchBadArgument));
         break;
       }
-      ++not_carried_out_["service 6: sampling at regular intervals, which is not implemented"];
+      if (timeline_ == nullptr) {
+        ++not_carried_out_["service 6: sampling at regular intervals, which is not implemented without the console's time"];
+        break;
+      }
+      // (Asked for while it runs, it goes on with the new values, as NooDS
+      // does. What the program does then has not been read.)
+      timeline_->refresh();
+      samples_per_frame_ = argument;
+      sample_line_ = touch_pieces_[1];
+      next_sample_ = sample_after(timeline_->now());
+      timeline_->rescheduled();
+      send(group_answer(request, kTouchDone));
       break;
     }
     case kTouchStopSampling:
-      // Regular sampling is never running here.
-      send(group_answer(request, kTouchWrongState));
+      if (samples_per_frame_ == 0) {
+        send(group_answer(request, kTouchWrongState));
+        break;
+      }
+      samples_per_frame_ = 0;
+      next_sample_ = Timeline::kNever;
+      timeline_->rescheduled();
+      send(group_answer(request, kTouchDone));
       break;
     case kTouchSetTolerance:
       // How far apart readings may lie and still count as one. Without noise

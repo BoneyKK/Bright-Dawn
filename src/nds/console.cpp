@@ -48,7 +48,10 @@ Console::Console(const Program& program, const TranslatedEntry* translated)
   polygon_renderer_.attach(io_);
   display_.attach(io_);
   display_.main_engine().set_main_memory(bus_.main_memory(), Arm9Bus::kMainRamSize);
-  video_timing_.on_line_begins = [this](unsigned line) { display_.line_begins(line); };
+  video_timing_.on_line_begins = [this](unsigned line) {
+    display_.line_begins(line);
+    dma_.line_begins(line);
+  };
   video_timing_.on_line_done = [this](unsigned line) { display_.line_done(line); };
   // A DMA channel can be set to feed the 3D engine's queue whenever it is
   // less than half full.
@@ -89,6 +92,7 @@ Console::Console(const Program& program, const TranslatedEntry* translated)
   };
   second_processor_.connect(ipc_);
   second_processor_.connect_sound(sound_driver_);
+  second_processor_.connect_time(timeline_);
   second_processor_.on_memory_written = [this](std::uint32_t address, std::size_t size) {
     // By the address the memory has in its first copy, where programs are.
     machine_.note_memory_written(0x02000000u | (address & (Arm9Bus::kMainRamSize - 1)), size);
@@ -324,6 +328,38 @@ void Console::stop(u32 address, const std::string& what) {
   stop_detail_ = what;
 }
 
+// As GBATEK describes it for the main processor: the end of the data memory
+// (with the program's stacks and the address of its interrupt handler) and
+// the registers cleared, the three stacks at fixed places, the system
+// coprocessor's control register set, and on to the entry point named in the
+// copy of the ROM header. Nothing is loaded again: that is what the system
+// service's reset is for (SecondProcessor::reset_asked()), which is what
+// this game asks for when it is reset. That interrupts are masked then is
+// taken from how a game is started, as nothing is said about it.
+u32 Console::soft_reset(ds::Cpu& cpu) {
+  const u32 entry = bus_.main_read(kHeaderCopy + 0x24, 4);
+  if (!Arm9Bus::in_main_memory(entry)) {
+    stop(0, "BIOS call SoftReset, with no entry point in main memory to start again at");
+    machine_.stop();
+    return entry;
+  }
+  const u32 data_memory = system_control_.read(9, 1, 0) & ~0xFFFu;
+  for (u32 at = 0x3E00; at < 0x4000; at += 4) watched_bus_.write32(data_memory + at, 0);
+  ds::switch_mode(cpu, 0x12);
+  cpu.r[13] = 0x00803FA0;
+  cpu.r[14] = cpu.spsr = 0;
+  ds::switch_mode(cpu, 0x13);
+  cpu.r[13] = 0x00803FC0;
+  cpu.r[14] = cpu.spsr = 0;
+  ds::switch_mode(cpu, 0x1F);
+  cpu.r[13] = 0x00803EC0;
+  for (int n = 0; n < 13; ++n) cpu.r[n] = 0;
+  cpu.cpsr_ctrl |= 0xC0;
+  system_control_.write(1, 0, 0, 0x00012078);
+  cpu.r[14] = entry;
+  return entry;
+}
+
 u32 Console::software_interrupt(ds::Cpu& cpu, u32 number, u32 return_address) {
   ++software_interrupts_[number];
   // The three calls that wait for an interrupt run as code on the processor
@@ -333,6 +369,12 @@ u32 Console::software_interrupt(ds::Cpu& cpu, u32 number, u32 return_address) {
     machine_.enter_exception(0x13, return_address & ~1u, (return_address & 1u) != 0);
     return exception_vectors() + 0x08;
   }
+  // So do the three that get what they unpack from functions of the program.
+  if (number == 0x12 || number == 0x13 || number == 0x15) {
+    machine_.enter_exception(0x13, return_address & ~1u, (return_address & 1u) != 0);
+    return exception_vectors() + (kBiosUnpackVector - kBiosRomAddress);
+  }
+  if (number == 0x00) return soft_reset(cpu);
   const Bios::Result result = bios_.call(cpu, number);
   if (result.done) return return_address;
   // Carrying on with registers the call should have changed would only

@@ -1,5 +1,8 @@
 #include "nds/cartridge.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace bd::nds {
 namespace {
 
@@ -21,6 +24,37 @@ constexpr u32 kControlWritable = 0xDF7F7FFF;
 constexpr u32 kProtectedEnd = 0x8000;
 
 }  // namespace
+
+void Cartridge::insert(ByteSpan rom, std::vector<rom::ImagePatch> patches) {
+  rom_ = rom;
+  patches_ = std::move(patches);
+  std::erase_if(patches_, [](const rom::ImagePatch& p) { return p.bytes.empty(); });
+  std::sort(patches_.begin(), patches_.end(),
+            [](const rom::ImagePatch& a, const rom::ImagePatch& b) { return a.address < b.address; });
+}
+
+std::size_t Cartridge::patch_after(u32 address) const {
+  const auto it = std::partition_point(patches_.begin(), patches_.end(), [address](const rom::ImagePatch& p) {
+    return p.address + std::uint64_t{p.bytes.size()} <= address;
+  });
+  return static_cast<std::size_t>(it - patches_.begin());
+}
+
+u32 Cartridge::patched_word(u32 address) const {
+  u32 word = 0;
+  std::size_t patch = patch_after(address);
+  for (unsigned i = 0; i < 4; ++i) {
+    const std::uint64_t at = std::uint64_t{address} + i;
+    while (patch < patches_.size() && patches_[patch].address + std::uint64_t{patches_[patch].bytes.size()} <= at) ++patch;
+    u32 byte = kNoData & 0xFFu;
+    if (patch < patches_.size() && patches_[patch].address <= at)
+      byte = patches_[patch].bytes[static_cast<std::size_t>(at - patches_[patch].address)];
+    else if (at < rom_.size())
+      byte = rom_[static_cast<std::size_t>(at)];
+    word |= byte << (8 * i);
+  }
+  return word;
+}
 
 void Cartridge::attach(Arm9Io& io) {
   io.add(0x040001A0, 2, [this] { return slot_control_; },
@@ -91,13 +125,19 @@ u32 Cartridge::next_word() {
       address_ += 4;
       if (!inserted()) return kNoData;
       if (address < kProtectedEnd) address = kProtectedEnd + (address & 0x1FFu);
-      if (address > rom_.size() || rom_.size() - address < 4) {
+      bool patched = false;
+      if (!patches_.empty()) {
+        const std::size_t patch = patch_after(address);
+        patched = patch < patches_.size() && patches_[patch].address < std::uint64_t{address} + 4;
+      }
+      if (!patched && (address > rom_.size() || rom_.size() - address < 4)) {
         ++statistics_.reads_beyond_the_end;
         return kNoData;
       }
       statistics_.data_bytes += 4;
       if (address < statistics_.lowest_address) statistics_.lowest_address = address;
       if (address + 3 > statistics_.highest_address) statistics_.highest_address = address + 3;
+      if (patched) return patched_word(address);
       return static_cast<u32>(rom_[address]) | (static_cast<u32>(rom_[address + 1]) << 8) |
              (static_cast<u32>(rom_[address + 2]) << 16) | (static_cast<u32>(rom_[address + 3]) << 24);
     }

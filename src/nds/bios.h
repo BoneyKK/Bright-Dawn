@@ -7,8 +7,13 @@
 // is not known, is reported and not guessed at.
 //
 // Implemented: WaitByLoop (0x03), Div (0x09), CpuSet (0x0B), CpuFastSet
-// (0x0C), Sqrt (0x0D), GetCRC16 (0x0E), IsDebugger (0x0F), LZ77UnCompWram
-// (0x11) and RLUnCompWram (0x14).
+// (0x0C), Sqrt (0x0D), GetCRC16 (0x0E), IsDebugger (0x0F), BitUnPack (0x10),
+// LZ77UnCompWram (0x11) and RLUnCompWram (0x14).
+//
+// The calls in the middle of which the program's own code runs are not here
+// but in bios_rom.S, as code on the processor: IntrWait, VBlankIntrWait and
+// Halt, LZ77UnCompVram, HuffUnComp and RLUnCompVram. SoftReset is the
+// console's (Console::software_interrupt), as it sets the processor up anew.
 #pragma once
 
 #include <cstdint>
@@ -40,6 +45,7 @@ class Bios {
   Result cpu_fast_set(ds::Cpu& cpu);
   Result divide(ds::Cpu& cpu);
   Result crc16(ds::Cpu& cpu);
+  Result bit_unpack(ds::Cpu& cpu);
   Result lz77(ds::Cpu& cpu);
   Result run_length(ds::Cpu& cpu);
 

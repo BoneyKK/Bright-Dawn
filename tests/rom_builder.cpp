@@ -166,6 +166,9 @@ BuiltRom build_rom(const RomSpec& spec) {
   append(image, arm7);
   align(image, 0x200);
 
+  if (image.size() < spec.tables_from) image.resize(spec.tables_from, 0xFF);
+  align(image, 0x200);
+
   built.overlay_table_offset = static_cast<std::uint32_t>(image.size());
   for (std::size_t i = 0; i < overlay_count; ++i) {
     const OverlaySpec& overlay = spec.overlays[i];

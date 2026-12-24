@@ -17,6 +17,8 @@
 
 #include "core/checksum.h"
 #include "core/version.h"
+#include "mods/mod.h"
+#include "mods/replacements.h"
 #include "nds/bios_rom.h"
 #include "platform/paths.h"
 #include "rom/export_path.h"
@@ -57,6 +59,10 @@ void print_usage(std::FILE* out) {
       "      --code                       Also write decompressed program code and a\n"
       "                                   manifest of where each file loads\n"
       "      --code-only                  Only the program code and its manifest\n"
+      "  bdtool mods <rom> [FOLDER]       Which of the game's files the mods in FOLDER\n"
+      "                                   replace, and what of them is not used and why.\n"
+      "                                   FOLDER is one mod or a folder of mods (default:\n"
+      "                                   \"mods\" in the per-user data directory)\n"
       "  bdtool boot <rom or code directory> [--instructions N] [--frames F]\n"
       "                                   Run the game's start-up code in the interpreter\n"
       "                                   and report what it asks of the machine (a\n"
@@ -498,6 +504,44 @@ int cmd_extract(const std::filesystem::path& path, std::filesystem::path out_dir
   return kExitOk;
 }
 
+// Every mod counts as switched on here.
+int cmd_mods(const std::filesystem::path& path, std::filesystem::path folder) {
+  auto rom = Rom::open(path);
+  if (!rom) return report(rom.error());
+  note_if_other_game(rom.value());
+  if (folder.empty()) {
+    auto base = bd::platform::user_data_dir();
+    if (!base) return report(base.error());
+    folder = base.value() / "mods";
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(folder, ec))
+    return report({bd::ErrorCode::NotFound, "no such folder: " + folder.string()});
+  bd::mods::ModList list;
+  if (std::filesystem::exists(folder / "files", ec) || std::filesystem::exists(folder / "mod.ini", ec))
+    list.mods.push_back(bd::mods::read_mod(folder));
+  else
+    list = bd::mods::find_mods(folder);
+  std::size_t problems = list.problems.size();
+  for (const std::string& p : list.problems) std::printf("NOT USED  %s\n", printable(p).c_str());
+  for (const auto& mod : list.mods) {
+    std::printf("Mod: %s, %zu file(s)\n", printable(mod.title()).c_str(), mod.files.size());
+    for (const std::string& p : mod.problems) std::printf("  problem: %s\n", printable(p).c_str());
+    problems += mod.problems.size();
+  }
+  const bd::mods::Replacements files(rom.value(), list.mods);
+  for (const std::string& p : files.problems()) std::printf("problem: %s\n", printable(p).c_str());
+  problems += files.problems().size();
+  for (const auto& r : files.replaced()) {
+    std::printf("%s: %u bytes from %s in place of %u\n", printable(r.path).c_str(), static_cast<unsigned>(r.size),
+                printable(list.mods[r.mod].name).c_str(), static_cast<unsigned>(r.original_size));
+    for (std::size_t other : r.not_used)
+      std::printf("  %s has it too, and comes earlier: not used\n", printable(list.mods[other].name).c_str());
+  }
+  std::printf("%zu file(s) replaced, %zu problem(s)\n", files.replaced().size(), problems);
+  return problems == 0 ? kExitOk : kExitFailure;
+}
+
 int usage_error(const char* message) {
   std::fprintf(stderr, "error: %s\n\n", message);
   print_usage(stderr);
@@ -522,7 +566,7 @@ int main(int argc, char** argv) {
     return kExitOk;
   }
   if (command != "validate" && command != "info" && command != "list" && command != "survey" &&
-      command != "extract" && command != "boot") {
+      command != "extract" && command != "mods" && command != "boot") {
     return usage_error(("unknown command: " + command).c_str());
   }
 
@@ -580,18 +624,21 @@ int main(int argc, char** argv) {
     }
   }
   if (positional.empty()) return usage_error("no ROM file given");
-  if (command != "extract" && positional.size() > 1)
+  if (command == "mods") {
+    if (positional.size() > 2) return usage_error("'mods' takes a ROM file and a folder");
+  } else if (command != "extract" && positional.size() > 1)
     return usage_error(("'" + command + "' takes exactly one ROM file").c_str());
 
   const std::filesystem::path rom_path = positional[0];
   // Output from these commands gets pasted into reports; say which build made it.
-  if (command == "validate" || command == "info" || command == "survey")
+  if (command == "validate" || command == "info" || command == "survey" || command == "mods")
     std::printf("bdtool %s\n", BD_VERSION);
   if (command == "boot") return cmd_boot(rom_path, instructions, frames, wireframe, picture, screens);
   if (command == "validate") return cmd_validate(rom_path);
   if (command == "info") return cmd_info(rom_path);
   if (command == "list") return cmd_list(rom_path);
   if (command == "survey") return cmd_survey(rom_path, top);
+  if (command == "mods") return cmd_mods(rom_path, positional.size() > 1 ? positional[1] : std::string());
   return cmd_extract(rom_path, out_dir, with_code, code_only,
                      std::vector<std::string>(positional.begin() + 1, positional.end()));
 }
