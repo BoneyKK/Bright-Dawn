@@ -387,12 +387,12 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
     Page page;
     const char* name;
   } pages[] = {{Page::Play, "Play"},       {Page::Build, "Build the game"}, {Page::Settings, "Settings"},
-               {Page::Updates, "Updates"}, {Page::Log, "Log"},              {Page::Debug, "Debug"}};
+               {Page::Mods, "Mods"},       {Page::Updates, "Updates"},      {Page::Log, "Log"},
+               {Page::Debug, "Debug"}};
   for (const auto& p : pages) {
     if (p.page == Page::Build && app_.translated_build) continue;
     if (ImGui::Selectable(p.name, page_ == p.page)) {
-      page_ = p.page;
-      if (page_ == Page::Build && !tools_checked_) check_tools();
+      go_to(p.page);
     }
   }
   ImGui::EndChild();
@@ -402,6 +402,7 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
     case Page::Play: draw_start(choice, done); break;
     case Page::Build: draw_build(); break;
     case Page::Settings: app_.settings_changed(book_.draw(app_.settings)); break;
+    case Page::Mods: draw_mods(); break;
     case Page::Updates: draw_updates(); break;
     case Page::Log: draw_log(); break;
     case Page::Debug: draw_debug(); break;
@@ -673,14 +674,14 @@ void Launcher::draw_pages_dressed(LauncherChoice& choice, bool& done) {
   } pages[] = {{Page::Play, "Play", "Your save, and the Play button."},
                {Page::Build, "Build", "Build the game from your ROM, so that its code runs natively."},
                {Page::Settings, "Settings", "How the game is shown and played, and how it is built."},
+               {Page::Mods, "Mods", "Files of your own in place of the game's, without changing your ROM."},
                {Page::Updates, "Updates", "Whether a newer version of Bright Dawn is out."},
                {Page::Log, "Log", "Where this run's log is, for when something goes wrong."},
                {Page::Debug, "Debug", "The frame log: what each frame of the game costs."}};
   for (const auto& p : pages) {
     if (p.page == Page::Build && app_.translated_build) continue;
     if (menu::choice_button(look(), p.name, page_ == p.page, ImVec2(-1.0f, em * 1.7f))) {
-      page_ = p.page;
-      if (page_ == Page::Build && !tools_checked_) check_tools();
+      go_to(p.page);
     }
     explain(p.hint);
   }
@@ -706,6 +707,7 @@ void Launcher::draw_pages_dressed(LauncherChoice& choice, bool& done) {
     case Page::Play: break;
     case Page::Build: draw_build(); break;
     case Page::Settings: break;
+    case Page::Mods: draw_mods(); break;
     case Page::Updates: draw_updates(); break;
     case Page::Log: draw_log(); break;
     case Page::Debug: draw_debug(); break;
@@ -772,6 +774,7 @@ std::string Launcher::standing_hint() const {
       return "Choose a page on the left; Escape goes to the settings.";
     case Page::Build: return "The game is built from your ROM, and its code then runs natively.";
     case Page::Settings: return "Point at a setting to see what it does.";
+    case Page::Mods: return "Mods are used from the next start of the game.";
     case Page::Updates: return name + (update_found() ? ": a newer version is out." : ".");
     case Page::Log: return "Attach the log when you report a problem.";
     case Page::Debug: return "Point at a switch to see what it does.";
@@ -1085,6 +1088,69 @@ void Launcher::draw_log() {
           "log folder. Attach the log; never the ROM, saves or other game files.");
 }
 
+void Launcher::go_to(Page page) {
+  page_ = page;
+  if (page_ == Page::Build && !tools_checked_) check_tools();
+  if (page_ == Page::Mods) mods_ = mods::find_mods(mods_folder(app_.user_data));
+}
+
+void Launcher::draw_mods() {
+  heading("Mods");
+  const std::filesystem::path folder = mods_folder(app_.user_data);
+  if (folder.empty()) {
+    coloured(false, "There is no user data folder on this computer, so there are no mods.");
+    return;
+  }
+  note("Each mod is a folder of files for the game. Bright Dawn runs nothing of a mod, but one can make the game stop, "
+       "or spoil your save.");
+  ImGui::Spacing();
+  draw_toggle(ui::key::kMods, {ui::key::kMods});
+  if (button("Open the folder")) open_folder(folder);
+  explain("Open the mods folder: put each mod into it as a folder of its own, unpacked.");
+  ImGui::SameLine();
+  if (button("Look again")) mods_ = mods::find_mods(folder);
+  explain("Look through the mods folder again, after a change to it.");
+  ImGui::Spacing();
+  if (mods_.mods.empty()) note("There are no mods in the folder.");
+  const bool all = app_.settings.toggle(ui::key::kMods);
+  for (const mods::Mod& mod : mods_.mods) {
+    ImGui::PushID(mod.folder.c_str());
+    ImGui::Separator();
+    const std::string off = app_.settings.value(ui::key::kModsOff);
+    const bool on = mods::is_on(off, mod.folder);
+    bool clicked = false;
+    const char* hint = all ? "This mod, on or off. When two mods have the same file, the lower one on this page has its way."
+                           : "This mod, on or off. No mod is used while \"Use mods\" above is off.";
+    if (look() != nullptr) {
+      clicked = switch_buttons(on, hint);
+    } else {
+      bool ticked = on;
+      clicked = ImGui::Checkbox("##on", &ticked);
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextWrapped("%s", mod.name.c_str());
+    if (clicked) app_.set_setting(ui::key::kModsOff, mods::with_switch(off, mod.folder, !on));
+    std::string about = mod.version.empty() ? "" : "Version " + mod.version;
+    if (!mod.author.empty()) about += (about.empty() ? "By " : ", by ") + mod.author;
+    if (!about.empty()) about += ". ";
+    about += std::to_string(mod.files.size()) + (mod.files.size() == 1 ? " file" : " files") + ", folder " + mod.folder;
+    note(about);
+    if (!mod.description.empty()) ImGui::TextWrapped("%s", mod.description.c_str());
+    for (const std::string& p : mod.problems) coloured(false, p);
+    ImGui::PopID();
+  }
+  if (!mods_.problems.empty()) {
+    ImGui::Separator();
+    ImGui::TextUnformatted("Also in the folder:");
+    for (const std::string& p : mods_.problems) coloured(false, p);
+  }
+  if (!mods_.mods.empty()) {
+    ImGui::Separator();
+    note("Which files are used, and which mod wins where two have the same one, is in the log of the game's next run.");
+  }
+}
+
 bool Launcher::update_found() const {
   return app_.update.state() == UpdateCheck::State::Done && app_.update.result().kind == ui::UpdateResult::Newer;
 }
@@ -1137,6 +1203,15 @@ void Launcher::draw_updates() {
        "where they are; the game is built again from your ROM for the new version.");
 }
 
+bool Launcher::switch_buttons(bool on, const char* hint) {
+  bool clicked = menu::choice_button(look(), "On", on) && !on;
+  explain(hint);
+  ImGui::SameLine();
+  if (menu::choice_button(look(), "Off", !on) && on) clicked = true;
+  explain(hint);
+  return clicked;
+}
+
 void Launcher::draw_toggle(std::string_view key, std::initializer_list<std::string_view> columns) {
   const platform::SettingDef* def = app_.settings.find(key);
   if (def == nullptr) return;
@@ -1157,11 +1232,7 @@ void Launcher::draw_toggle(std::string_view key, std::initializer_list<std::stri
     }
     ImGui::PopFont();
     ImGui::SameLine(std::max(ImGui::GetFontSize() * 9, ImGui::GetCursorStartPos().x + widest + ImGui::GetStyle().ItemSpacing.x * 2));
-    if (menu::choice_button(look(), "On", on) && !on) clicked = true;
-    explain(def->help.c_str());
-    ImGui::SameLine();
-    if (menu::choice_button(look(), "Off", !on) && on) clicked = true;
-    explain(def->help.c_str());
+    clicked = switch_buttons(on, def->help.c_str());
   } else {
     clicked = ImGui::Checkbox(def->label.c_str(), &on);
     note(def->help);

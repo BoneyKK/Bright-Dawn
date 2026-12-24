@@ -42,6 +42,8 @@
 #include "game_library_host.h"
 #include "gfx/screen_layout.h"
 #include "input/bindings.h"
+#include "mods/mod.h"
+#include "mods/replacements.h"
 #include "nds/bios_rom.h"
 #include "nds/console.h"
 #include "nds/keypad.h"
@@ -134,6 +136,8 @@ constexpr const char* kUsage =
     "                        none (as the DS), linear, cosine, cubic (the default)\n"
     "                        or gaussian\n"
     "  --no-music-pack       the game's own music, not the replacement music\n"
+    "  --mods                use the mods in the mods folder of the user data directory\n"
+    "  --no-mods             the game's own files only (the default)\n"
     "  --language LANGUAGE   the console's language, which the game shows its text in:\n"
     "                        english, french, german, italian, spanish or japanese\n"
     "  --renderer WAY        drawing the window: vulkan (the default; the system's own\n"
@@ -227,6 +231,7 @@ void start_log(const App& a, const CommandLine& cl, int argc, char** argv,
     std::filesystem::create_directories(folder, ec);
     // The music folder is there from the start, to be filled.
     std::filesystem::create_directories(app::music_folder(a.user_data), ec);
+    std::filesystem::create_directories(app::mods_folder(a.user_data), ec);
     const std::filesystem::path file = log::new_file_name(folder, "bright-dawn-");
     if (Status opened = log::open_file(file); !opened) {
       log_problem = opened.error().message;
@@ -390,7 +395,9 @@ struct Played {
 // ROM's sound archive, by name, and the pack in the user data folder's
 // "music" folder (which may be empty: the log still names the music the
 // game plays, for whoever makes a pack). Nothing without named sequences.
-std::unique_ptr<audio::MusicReplacer> replacement_music(const rom::Rom& rom, const std::filesystem::path& user_data) {
+// A sound archive that a mod replaces is the one the game plays from.
+std::unique_ptr<audio::MusicReplacer> replacement_music(const rom::Rom& rom, const mods::Replacements& replacements,
+                                                        const std::filesystem::path& user_data) {
   if (user_data.empty()) return nullptr;
   const std::filesystem::path folder = app::music_folder(user_data);
   std::vector<std::string> problems;
@@ -402,6 +409,7 @@ std::unique_ptr<audio::MusicReplacer> replacement_music(const rom::Rom& rom, con
     const std::string& path = f.path;
     if (path.size() < 5 || path.compare(path.size() - 5, 5, ".sdat") != 0) continue;
     Result<ByteSpan> bytes = rom.file(f.file_id);
+    if (const std::optional<ByteSpan> replaced = replacements.file(f.file_id)) bytes = *replaced;
     if (!bytes) continue;
     Result<std::vector<rom::SdatSequence>> found = rom::sdat_sequences(bytes.value());
     if (!found) {
@@ -421,6 +429,40 @@ std::unique_ptr<audio::MusicReplacer> replacement_music(const rom::Rom& rom, con
     if (!known) log::warning("music", app::utf8(track.file.filename()) + ": the game has no sequence " + name);
   }
   return std::make_unique<audio::MusicReplacer>(std::move(catalog), std::move(pack));
+}
+
+// The files of the mods in use (mods/replacements.h), read once, before the
+// game starts. The log says which mods there are, whose file is used in
+// place of which of the game's, and what is not used and why.
+mods::Replacements mod_files(const App& a, const rom::Rom& rom) {
+  if (a.user_data.empty() || !a.settings.toggle(ui::key::kMods)) return {};
+  const std::filesystem::path folder = app::mods_folder(a.user_data);
+  mods::ModList found = mods::find_mods(folder);
+  for (const std::string& p : found.problems) log::warning("mods", p);
+  const std::string switched_off = a.settings.value(ui::key::kModsOff);
+  std::vector<mods::Mod> in_use;
+  for (mods::Mod& mod : found.mods) {
+    if (!mods::is_on(switched_off, mod.folder)) {
+      log::info("mods", mod.title() + ": switched off");
+      continue;
+    }
+    log::info("mods", mod.title() + ": " + std::to_string(mod.files.size()) + (mod.files.size() == 1 ? " file" : " files"));
+    for (const std::string& p : mod.problems) log::warning("mods", mod.name + ": " + p);
+    in_use.push_back(std::move(mod));
+  }
+  mods::Replacements files(rom, in_use);
+  for (const std::string& p : files.problems()) log::warning("mods", p);
+  for (const mods::Replaced& r : files.replaced()) {
+    log::info("mods", r.path + ": " + std::to_string(r.size) + " bytes from " + in_use[r.mod].name + " in place of " +
+                          std::to_string(r.original_size));
+    for (std::size_t other : r.not_used)
+      log::warning("mods", r.path + ": " + in_use[other].name + " has it too; " + in_use[r.mod].name +
+                               " comes later, so its file is used");
+  }
+  log::info("mods", files.replaced().empty()
+                        ? "no file of the game is replaced (the mods folder: " + app::utf8(folder) + ")"
+                        : "files of the game replaced by mods: " + std::to_string(files.replaced().size()));
+  return files;
 }
 
 // Plays the game from `source` until the run ends.
@@ -483,6 +525,10 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
               translated_functions == 0 ? ": every instruction is interpreted" : "");
   a.report.code = translated_functions == 0 ? "The interpreter" : "The built game";
   a.native_code = translated_functions != 0;
+  // Before the consoles, which read the mods' files from here.
+  mods::Replacements replacements;
+  if (rom) replacements = mod_files(a, rom.value());
+
   // The console: started anew whenever the game asks for a reset, as a reset
   // loads the game from the cartridge again; the save is kept in its file
   // between the two.
@@ -493,7 +539,7 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
   bool reset = false;
   for (;;) {
     nds::Console console(loaded.value(), translation);
-    if (rom) console.insert_cartridge(rom.value().bytes());
+    if (rom) console.insert_cartridge(rom.value().bytes(), replacements.patches());
     nds::UserSettings user = console.user_settings();
     user.language = ui::game_language(a.settings);
     console.set_user_settings(user);
@@ -537,7 +583,7 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
         played.status = 1;
         return played;
       }
-      if (rom) screen->set_music(replacement_music(rom.value(), a.user_data));
+      if (rom) screen->set_music(replacement_music(rom.value(), replacements, a.user_data));
       log::info("game", "started");
     } else {
       screen->attach(console);
@@ -904,6 +950,10 @@ int main(int argc, char** argv) {
       cl.overrides.emplace_back(ui::key::kInterpolation, argv[++i]);
     } else if (arg == "--dump-assets" && has_value) {
       cl.overrides.emplace_back(ui::key::kDumpAssets, argv[++i]);
+    } else if (arg == "--mods") {
+      cl.overrides.emplace_back(ui::key::kMods, "on");
+    } else if (arg == "--no-mods") {
+      cl.overrides.emplace_back(ui::key::kMods, "off");
     } else if (arg == "--no-music-pack") {
       cl.overrides.emplace_back(ui::key::kReplaceMusic, "off");
     } else if (arg == "--log-level" && has_value) {

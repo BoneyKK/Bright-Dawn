@@ -329,6 +329,23 @@ TEST(settings_keep_the_version_skipped_in_the_launcher) {
   CHECK(t.toggle(key::kCheckUpdates));
 }
 
+TEST(settings_keep_which_mods_are_used) {
+  namespace key = bd::ui::key;
+  bd_test::TempDir dir;
+  Settings s(bd::ui::game_setting_definitions());
+  // No mod is used until the player says so; then each is, unless switched off.
+  CHECK(!s.toggle(key::kMods) && s.value(key::kModsOff).empty());
+  REQUIRE(s.find(key::kMods) != nullptr && s.find(key::kModsOff) != nullptr);
+  CHECK(s.find(key::kMods)->chapter.empty() && s.find(key::kModsOff)->chapter.empty());
+  CHECK(s.set(key::kMods, "on").ok());
+  CHECK(s.set(key::kModsOff, "/ a mod = #1; /b/").ok());
+  CHECK(s.save(dir.path() / "settings.txt").ok());
+  Settings t(bd::ui::game_setting_definitions());
+  REQUIRE(t.load(dir.path() / "settings.txt").ok());
+  CHECK(t.toggle(key::kMods));
+  CHECK(t.value(key::kModsOff) == "/ a mod = #1; /b/");
+}
+
 TEST(settings_show_the_title_logo_on_the_touch_screen_by_default) {
   namespace key = bd::ui::key;
   Settings s(bd::ui::game_setting_definitions());

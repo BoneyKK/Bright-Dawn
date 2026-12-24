@@ -38,7 +38,8 @@ update, it opens the setup, in the program's own look: choose your ROM (it is
 remembered), and build the game from it (next section), following the build's
 log. Then it opens its launcher, in a 4 by 3 window that is not resized: its
 pages are listed down the left of its wooden board: Play, Build (building
-the game again), Settings, Updates, Log (where the log is) and Debug. Play,
+the game again), Settings, Mods ([MODS.md](MODS.md)), Updates, Log (where the
+log is) and Debug. Play,
 the first, shows what your save holds (name, level, time played, coins) and
 the ROM, each on a strip of parchment, and the Play button below them;
 Escape, or a click on the message bar, opens the settings. Every page is on
@@ -246,6 +247,11 @@ and the button then says that the pack is not available yet. Set
 `kMusicPackSha256` there too to have the download checked.
 `--music-pack-url URL` (a Drive link, `https://` or `file://`) tries a pack
 before its link is in.
+
+Mods put files of their own in place of the game's, without changing the ROM:
+folders in `mods` in the user data folder (made at start), switched on and off
+on the launcher's Mods page, or for one run with `--mods` and `--no-mods`. How
+to use and make them, and how it works: [MODS.md](MODS.md).
 
 To find out what makes a frame slow, switch on the *Frame log* on the
 launcher's Debug page (or start with `--frame-log`). From the next start of
@@ -1528,6 +1534,7 @@ build/bdtool survey path/to/your-rom.nds
 | `list <rom>` | Every file in the ROM file system |
 | `survey <rom>` | Classifies the contents by format, including archive members and compressed data, and summarises the overlays |
 | `extract <rom> [--out DIR] [--code] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads |
+| `mods <rom> [FOLDER]` | Which of the game's files the mods in a folder (or one mod) replace, and what of them is not used and why ([MODS.md](MODS.md)) |
 | `boot <rom or code directory> [--instructions N]` | Runs the game's start-up code in the interpreter and reports what it asked of the machine. A development diagnostic; it does not run the game |
 
 ### How you can help
@@ -1574,6 +1581,7 @@ src/core       Error handling, bounds-checked byte access, checksums, the log
 src/platform   Operating-system services: per-user data directory, frame pacing,
                the settings file, crashes noted in the log
 src/rom        ROM validation, file system, archives, decompression, format detection
+src/mods       Mods: their folders, and their files in the place of the game's
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
 src/gfx        Where the screens go in a window; their pixels for the window system

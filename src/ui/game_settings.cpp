@@ -212,6 +212,18 @@ std::vector<SettingDef> game_setting_definitions() {
                          {"debug", "In detail"}},
                         "info"));
   defs.push_back(number(key::kLogsKept, "Log", "Logs kept", "Sets how many runs' logs are kept.", 1, 100, 10));
+  // Shown on the launcher's Mods page, not in a chapter.
+  defs.push_back(toggle(key::kMods, "", "Use mods",
+                        "Uses the files of the mods below in place of the game's own, from the next start of the game. "
+                        "Your ROM is not changed.",
+                        false));
+  SettingDef mods_off;
+  mods_off.key = std::string(key::kModsOff);
+  mods_off.label = "Mods switched off";
+  mods_off.help = "Holds the folders of the mods that are switched off, each between slashes (/one/two/); the others "
+                  "are used.";
+  mods_off.kind = SettingKind::Text;
+  defs.push_back(mods_off);
   // Shown on the launcher's Updates page, not in a chapter.
   defs.push_back(toggle(key::kCheckUpdates, "", "Check for updates",
                         "When the launcher starts, asks GitHub whether a newer version of Bright Dawn is out. "

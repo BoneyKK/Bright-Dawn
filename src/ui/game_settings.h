@@ -56,6 +56,10 @@ inline constexpr std::string_view kBuildJobs = "builder.jobs";
 inline constexpr std::string_view kBuildCompiler = "builder.compiler";
 inline constexpr std::string_view kLogLevel = "log.level";
 inline constexpr std::string_view kLogsKept = "log.kept";
+// The launcher's Mods page: not in the settings book. The second holds the
+// folders of the mods switched off (mods::is_on).
+inline constexpr std::string_view kMods = "mods.enabled";
+inline constexpr std::string_view kModsOff = "mods.switched_off";
 // The launcher's Updates page: not in the settings book.
 inline constexpr std::string_view kCheckUpdates = "updates.check";
 // The version turned down in the launcher's popup ("Skip this version"): a
