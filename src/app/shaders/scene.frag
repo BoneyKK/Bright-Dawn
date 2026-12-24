@@ -64,7 +64,9 @@ layout(set = 3, binding = 0) uniform Scene {
   vec4 u_options;
   // x: how many pixels a DS pixel is wide; y: for a polygon drawn where it
   // is as near, how much further it may be (the DS's margin, 0 to 1); z: 1
-  // where the depth buffer holds 1 / w (scene.vert); w: 1 for MSAA.
+  // where the depth buffer holds 1 / w (scene.vert); w: 1 for a polygon
+  // drawn where it is as near with MSAA, over depths of the graphics
+  // hardware's own.
   vec4 u_edge;
   // The textures read from u_capture, by v_info.z from bit 12 (four bits)
   // less 1: x, the pixel of its bank that texel (0, 0) is in; y, how many
@@ -212,7 +214,7 @@ void main() {
   // Before anything is discarded, while the pixels around are there.
   const float edge = on_edge();
 #ifdef WRITES_DEPTH
-  const float slope = 0.5 * (u_options.w > 0.5 ? fwidth(v_w_depth) : fwidth(gl_FragCoord.z));
+  const float slope = u_edge.w > 0.5 ? 0.5 * fwidth(gl_FragCoord.z) : 0.0;
 #endif
   // Without perspective (nds::HardwareScene::kFlat), the texel coordinates
   // at the top left corner of this DS pixel, where the DS takes them: how
@@ -270,9 +272,13 @@ void main() {
   // Tested (as near or nearer) less the margin; the depth kept is the same
   // within it. With MSAA, what is below has a depth for each point of the
   // pixel and this has one for all: less how far it goes to the farthest.
-  const float kept = max(d - u_edge.y - (u_edge.w > 0.5 ? slope : 0.0), 0.0);
+  // That is taken of the depth as the buffer holds it, z or 1 / w: it goes
+  // in proportion across the screen, so it slopes the same everywhere. How
+  // far w itself goes from a pixel to the next has no end at the horizon,
+  // where it would bring a polygon in front of everything.
   const float kNearest = 1.0 / 16777216.0;
-  gl_FragDepth = u_edge.z > 0.5 ? kNearest / max(kept, kNearest) : kept;
+  const float kept = max(d - u_edge.y, 0.0);
+  gl_FragDepth = u_edge.z > 0.5 ? min(kNearest / max(kept, kNearest) + slope, 1.0) : max(kept - slope, 0.0);
 #endif
   uint depth = uint(d * 16777215.0 + 0.5);
   o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 0.0, 1.0);

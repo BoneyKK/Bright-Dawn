@@ -936,8 +936,10 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   textures have no see-through texel (`whole`) has a shader that never
   leaves a pixel out: with one that may, some devices test the depth only
   at the end. Polygons drawn where they are as near (above) still write
-  their depth, with MSAA less how far it slopes in half a pixel, so that a
-  glow on steep ground is not broken up. The order drawn is the DS's: what
+  their depth, with MSAA nearer by as far as the depth kept (z, or 1 / w)
+  goes in half a pixel, so that a glow on steep ground is not broken up (not
+  by how far w goes, which has no end at the horizon). The order drawn is the
+  DS's: what
   is drawn from far to near is not left out. Measured on made-up scenes of 1
   to 4 sheets over the whole picture, 4x, llvmpipe, sync mode, the median of
   the 3D pass (the lower of two runs, before and after; two runs differ by

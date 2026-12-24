@@ -84,8 +84,10 @@ class Hardware3D {
   ~Hardware3D();
 
   // Makes what it needs on the renderer's GPU device. False, with the
-  // reason, where the renderer has none or it cannot be used.
-  bool open(SDL_Renderer* renderer, std::string& error);
+  // reason, where the renderer has none or it cannot be used. For tests,
+  // without `float_depth`: as on a device that has no floating point depth
+  // buffer.
+  bool open(SDL_Renderer* renderer, std::string& error, bool float_depth = true);
   bool is_open() const { return device_ != nullptr; }
 
   // Widescreen (see above), at `aspect` (nds::kNotWide: off). Changing it

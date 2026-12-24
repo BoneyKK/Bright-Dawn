@@ -30,7 +30,8 @@ struct SceneUniforms {
   float options[4];  // The alpha under which nothing is drawn; 1 for highlight; 1 for opaque; 1 for depth by w.
   float edge[4];     // x: how many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge);
                      // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1);
-                     // z: 1 where the depth buffer holds 1 / w; w: 1 for MSAA.
+                     // z: 1 where the depth buffer holds 1 / w; w: 1 for such a polygon with MSAA, over depths
+                     // of the graphics hardware's own.
   // The textures read from a kept capture (Scene::Texture::capture), by
   // their index in kCapturedShift's bits less 1: the pixel of the bank
   // that texel (0, 0) is in, and how many texels are the capture's.
@@ -320,7 +321,7 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
   return made;
 }
 
-bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
+bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_depth) {
   SDL_GPUDevice* device = SDL_GetGPURendererDevice(renderer);
   if (device == nullptr) {
     error = "the window is not drawn through SDL's GPU API";
@@ -370,6 +371,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   for (SDL_GPUTextureFormat f : {SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
                                  SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM,
                                  SDL_GPU_TEXTUREFORMAT_D16_UNORM}) {
+    if (!float_depth && (f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT || f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT)) continue;
     if (SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
       depth_format_ = f;
       stencil_ = f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT || f == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
@@ -1499,7 +1501,6 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       uniforms.options[3] = scene.depth_is_w ? 1.0f : 0.0f;
       uniforms.edge[0] = static_cast<float>(scale_);
       uniforms.edge[2] = inverse_w ? 1.0f : 0.0f;
-      uniforms.edge[3] = msaa ? 1.0f : 0.0f;
       // x times this: the DS's screen in the middle of a wide picture. The
       // triangle over all of it for a shadow mask stays as it is.
       const float across[4] = {static_cast<float>(kScreenWidth * scale_) / static_cast<float>(width_),
@@ -1515,6 +1516,9 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         // (a glow on the ground) is lost where their depths differ a little,
         // as in a scene drawn between two of the game's.
         uniforms.edge[1] = run.depth_equal ? (scene.depth_is_w ? 255.0f : 512.0f) / 16777216.0f : 0.0f;
+        // Where the shader writes every polygon's depth (by w, without a
+        // floating point depth buffer), all have one depth a pixel.
+        uniforms.edge[3] = msaa && run.depth_equal && (inverse_w || !scene.depth_is_w) ? 1.0f : 0.0f;
         SDL_BindGPUGraphicsPipeline(pass, pipelines[(scene.depth_is_w ? kScenePipelines / 2 : 0) +
                                                     (run.whole && !run.depth_equal
                                                          ? kWholePipeline

@@ -126,8 +126,8 @@ struct Frame {
   std::vector<u32> processor() { return r.draw(frame, video); }
   // The graphics hardware's, at the DS's resolution, as the screen shows
   // it: eight bits a part. The screen is all 3D, or `given`.
-  std::vector<u32> graphics_hardware(int scale = 1, const std::vector<u32>* given = nullptr) {
-    Hardware3D& h = hardware();
+  std::vector<u32> graphics_hardware(int scale = 1, const std::vector<u32>* given = nullptr, Hardware3D* on = nullptr) {
+    Hardware3D& h = on != nullptr ? *on : hardware();
     const std::vector<u32> all_3d(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
     const std::vector<u32>& screen = given != nullptr ? *given : all_3d;
     const bd::nds::HardwareScene* scene = &fresh_scene();
@@ -602,6 +602,56 @@ TEST(hardware_draws_a_polygon_as_near_whole_on_steep_ground) {
       CHECK(missing == 0);
     }
   h.set_anti_aliasing(1);
+}
+
+// With MSAA a glow on the ground (drawn where it is as near) is given some of
+// the ground's slope, but never so much that it shows through what stands in
+// front: not even at the horizon, where the ground's w grows without end from
+// one pixel to the next and there is no ground past it. Nor is the ground
+// itself, on a device without a floating point depth buffer, where the shader
+// writes every polygon's depth.
+TEST(hardware_msaa_hides_the_ground_behind_a_wall_at_the_horizon) {
+  constexpr int kScale = 4, kRow = kWidth * kScale;
+  hardware();
+  for (const bool float_depth : {true, false}) {
+    Hardware3D h;
+    std::string error;
+    if (!h.open(Gpu::get().renderer, error, float_depth)) SKIP(error.c_str());
+    h.set_anti_aliasing(4);
+    for (const bool with_glow : {false, true})
+      for (int horizon = 80 * 16; horizon < 82 * 16; horizon += 4) {
+        Frame f;
+        f.r.set_fine_positions(true);
+        f.frame.depth_is_w = true;
+        f.control(0);
+        const auto at = [&](int x, int fine_y, u32 colour, int w) {
+          Vertex v = Frame::vertex(x, fine_y / 16, colour, 0x123456, w);
+          v.fine_y = fine_y;
+          return v;
+        };
+        // The ground from the player's feet to the horizon, and the glow on it.
+        for (const bool glow : {false, true}) {
+          if (glow && !with_glow) continue;
+          const u32 colour = glow ? 63 : 63 << 12;
+          f.polygon({at(0, horizon, colour, 0x7FF000), at(0, 192 * 16, colour, 0x1000),
+                     at(256, 192 * 16, colour, 0x1000), at(256, horizon, colour, 0x7FF000)},
+                    kOpaque | number(1) | (glow ? 1u << 14 : 0u));
+        }
+        // A wall far in front of the horizon.
+        f.polygon({at(40, 60 * 16, 63 << 6, 0x2000), at(40, 90 * 16, 63 << 6, 0x2000),
+                   at(200, 90 * 16, 63 << 6, 0x2000), at(200, 60 * 16, 63 << 6, 0x2000)},
+                  kOpaque | number(2));
+        const std::vector<u32> pixels = f.graphics_hardware(kScale, nullptr, &h);
+        int through = 0;
+        for (int y = 62 * kScale; y < 88 * kScale; ++y)
+          for (int x = 42 * kScale; x < 198 * kScale; ++x)
+            through += (pixels[static_cast<std::size_t>(y * kRow + x)] & 0xFFFFFF) != 0x00FF00 ? 1 : 0;
+        if (through != 0)
+          std::printf("    %s depths, horizon at %d / 16: %d pixels of the %s show through the wall\n",
+                      float_depth ? "floating point" : "whole number", horizon, through, with_glow ? "glow" : "ground");
+        CHECK(through == 0);
+      }
+  }
 }
 
 // Above 1x, outlines are as thick on every side: one DS pixel (4 pixels at
