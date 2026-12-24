@@ -418,10 +418,13 @@ the rest in `hardware_3d.h`), and resolved (averaged) into the scene's
 colour target. The depths and polygon numbers stay as one point a pixel
 draws them, so fog and outlines are as without it. The numbers' alpha (1
 where an opaque polygon is drawn) is resolved too, into `coverage_`: how
-much of each pixel opaque polygons cover. Compose puts such a pixel over
-the 2D below it by that much (`covers()` in `compose.frag`), where the DS's
-rule would put a pixel of the 3D in whole, so that a model's edge is smooth
-over a 2D background too. A device without the count asked for gets the
+much of each pixel opaque polygons cover; and their blue (1 where anything
+of the scene is, translucent polygons too): how much of it the scene covers
+at all. Compose puts a pixel that opaque polygons cover in part over the 2D
+below it by as much as the scene covers (`covers()` in `compose.frag`),
+where the DS's rule would put a pixel of the 3D in whole, so that a model's
+edge is smooth over a 2D background too, and the 2D does not show along an
+edge with something translucent behind it. A device without the count asked for gets the
 nearest it has (a software Vulkan device has 4x alone), and the log says
 so. The 2D stays sharp. In battles the 3D reaches the screen through a
 display capture at the DS's resolution, so MSAA changes little there.

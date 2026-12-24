@@ -211,14 +211,15 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     // The colour, and the depths and fog marks (the depth where the
     // polygon keeps its depth, the mark times the polygon's: kept where
     // every polygon drawn on the pixel takes fog), and the numbers of
-    // opaque polygons (for outlines above the DS's resolution).
+    // opaque polygons (for outlines above the DS's resolution), with a
+    // mark in blue for any polygon (for MSAA's coverage).
     std::array<SDL_GPUColorTargetDescription, 3> targets{};
     SDL_GPUColorTargetDescription& target = targets[0];
     for (SDL_GPUColorTargetDescription& t : targets) t.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     SDL_GPUColorTargetBlendState& fog = targets[1].blend_state;
     if (kind != Kind::Opaque) {
       targets[2].blend_state.enable_color_write_mask = true;
-      targets[2].blend_state.color_write_mask = 0;
+      targets[2].blend_state.color_write_mask = coloured ? SDL_GPU_COLORCOMPONENT_B : 0;
     }
     if (!coloured) {
       fog.enable_color_write_mask = true;
@@ -1463,10 +1464,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     colours[1].clear_color = {static_cast<float>(clear_depth >> 16) / 255.0f,
                               static_cast<float>((clear_depth >> 8) & 255) / 255.0f,
                               static_cast<float>(clear_depth & 255) / 255.0f, scene.clear_fog ? 1.0f : 0.0f};
-    // The clear plane's polygon number; no opaque polygon there yet.
+    // The clear plane's polygon number; no opaque polygon there yet; in
+    // blue, whether it is part of the picture itself.
     colours[2] = colour;
     colours[2].texture = numbers_;
-    colours[2].clear_color = {static_cast<float>(scene.clear_number & 63) / 63.0f, 0.0f, 0.0f, 0.0f};
+    colours[2].clear_color = {static_cast<float>(scene.clear_number & 63) / 63.0f, 0.0f, a > 0.0f ? 1.0f : 0.0f, 0.0f};
     SDL_GPUDepthStencilTargetInfo depth{};
     depth.texture = depth_;
     // Depths by w as 1 / w (keeps_inverse_w), of 24 bits.
@@ -1537,7 +1539,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     // again, with msaa_samples_ points a pixel, resolved into scene_target_;
     // the depths and numbers above stay as one point a pixel draws them.
     // The numbers' alpha (1 where an opaque polygon is drawn, 0 cleared) is
-    // resolved into coverage_: how much of each pixel they cover.
+    // resolved into coverage_: how much of each pixel they cover; and their
+    // blue: how much of it anything of the scene covers.
     covered_now_ = false;
     if (msaa_samples_ > 1 && msaa_colour_ != nullptr && (scale_ > 1 || wide_)) {
       std::array<SDL_GPUColorTargetInfo, 3> many = colours;

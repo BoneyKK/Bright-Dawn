@@ -654,6 +654,43 @@ TEST(hardware_msaa_hides_the_ground_behind_a_wall_at_the_horizon) {
   }
 }
 
+// MSAA puts an opaque polygon's edge over the 2D as far as anything of the
+// 3D covers the pixel: where a translucent polygon, or a clear colour with an
+// alpha of its own, is behind the edge, the DS shows the 3D whole there on
+// either side of it, and nothing of the 2D shows along the edge.
+TEST(hardware_msaa_shows_no_2d_along_an_edge_over_translucent_3d) {
+  constexpr int kScale = 4, kRow = kWidth * kScale;
+  Hardware3D& h = hardware();
+  h.set_anti_aliasing(4);
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D | 63 << 6);
+  for (const bool sheet : {true, false}) {
+    Frame f;
+    f.control(PolygonRenderer::kAlphaBlending);
+    f.io.write(PolygonRenderer::kClearColour, 4, sheet ? 0 : 31u << 10 | 8u << 16);
+    // Red, a slanting edge; behind it all blue, translucent.
+    f.polygon({Frame::vertex(40, 20, 63, 0x100000), Frame::vertex(70, 170, 63, 0x100000),
+               Frame::vertex(200, 150, 63, 0x100000)},
+              kOpaque | number(1));
+    if (sheet)
+      f.polygon({Frame::vertex(0, 0, 63 << 12, 0x400000), Frame::vertex(0, 192, 63 << 12, 0x400000),
+                 Frame::vertex(256, 192, 63 << 12, 0x400000), Frame::vertex(256, 0, 63 << 12, 0x400000)},
+                alpha(8) | number(2));
+    const std::vector<u32> pixels = f.graphics_hardware(kScale, &screen);
+    int green = 0;
+    for (const u32 p : pixels) green += ((p >> 8) & 255) > 8 ? 1 : 0;
+    if (green != 0) {
+      std::printf("    %s: the 2D shows on %d pixels\n", sheet ? "a translucent polygon" : "the clear colour", green);
+      for (std::size_t i = 0; i < pixels.size(); ++i)
+        if (((pixels[i] >> 8) & 255) > 8) {
+          std::printf("      (%d, %d): %06x\n", static_cast<int>(i % kRow), static_cast<int>(i / kRow), pixels[i] & 0xFFFFFF);
+          break;
+        }
+    }
+    CHECK(green == 0);
+  }
+  h.set_anti_aliasing(1);
+}
+
 // Above 1x, outlines are as thick on every side: one DS pixel (4 pixels at
 // 4x) across a straight edge and across a slanting one, measured square to
 // the edge, soft on the inner side; none along an edge two polygons of one

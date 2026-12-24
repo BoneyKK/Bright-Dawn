@@ -42,7 +42,7 @@ layout(location = 5) noperspective in vec2 v_place;
 
 layout(location = 0) out vec4 o_colour;
 layout(location = 1) out vec4 o_fog;
-layout(location = 2) out vec4 o_number;  // r: the polygon number / 63; g: 1 on its edge; a: 1.
+layout(location = 2) out vec4 o_number;  // r: the polygon number / 63; g: 1 on its edge; b: 1 (kept for any polygon); a: 1.
 
 layout(set = 2, binding = 0) uniform sampler2D u_atlas;
 // The kept capture textures are read from (app/hardware_3d.h): its bank
@@ -281,6 +281,6 @@ void main() {
   gl_FragDepth = u_edge.z > 0.5 ? min(kNearest / max(kept, kNearest) + slope, 1.0) : max(kept - slope, 0.0);
 #endif
   uint depth = uint(d * 16777215.0 + 0.5);
-  o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 0.0, 1.0);
+  o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 1.0, 1.0);
   o_fog = vec4(vec3(uvec3(depth >> 16, (depth >> 8) & 255u, depth & 255u)) / 255.0, (flags & 128u) != 0u ? 1.0 : 0.0);
 }
