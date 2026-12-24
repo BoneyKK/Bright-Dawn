@@ -117,7 +117,7 @@ either way.
 The settings are kept in `settings.txt` in the per-user data directory
 (`%LOCALAPPDATA%\BrightDawn` on Windows, `~/.local/share/bright-dawn` on
 Linux), a text file with each setting described. Every run writes a log to
-`logs/` there, keeping the last ten: the system, the settings, what was done
+`logs/` there, keeping the last ten (*Logs kept*, Settings, Log): the system, the settings, what was done
 and how the run ended, including a crash (where it happened, in the program
 and in the game's code) or the game not finishing a frame for 10 seconds.
 With the built game, `logs/not-native-` and the same time lists where the
@@ -290,7 +290,7 @@ brackets) and work only while their setting is on.
   (`src/debug/perf_report.h`). It runs the frame log's timing without
   writing the CSV; with `--frame-log-sync` (sync mode) the GPU's passes are
   timed too.
-- *GPU workarounds* (on by default): see the known GPU issues below. Off,
+- *Known GPU issue workarounds* (on by default): see the known GPU issues below. Off,
   none is applied, to check whether one is still needed.
 - *Dump assets* (`debug.dump_assets`: off, textures, sounds or both;
   `--dump-assets WHAT`): writes what the game uses, as it is first used, to
@@ -361,7 +361,7 @@ of data: a vendor ID, a device ID range, a part of the driver's name, the OS,
 a driver version range (compared as decoded), the problem, and the
 workarounds (the processor draws the 2D, or the 3D; vsync on). At start the
 running GPU and driver are matched against it; each match is written to the
-log and the report, and its workarounds are applied unless *GPU workarounds*
+log and the report, and its workarounds are applied unless *Known GPU issue workarounds*
 is off. An entry is added only when a report proves the issue; the table is
 empty for now.
 
@@ -1043,7 +1043,13 @@ scene that differs.
 
 `bright-dawn --help` lists the options. Some change a setting for one run
 (`--scale`, `--side-by-side`, `--textures smooth` or `n64`, ...); `--no-settings` uses
-the defaults. `--hold` and `--touch` press a button or touch the screen over
+the defaults. Those for the window: `--bottom-only`, `--touch-screen-first`,
+`--gap N` (DS pixels between the screens), `--fit` (fill the window, not whole
+numbers), `--screen-filter` (`sharp_smooth_edges`, `smooth` or `sharp`),
+`--fullscreen` and `--no-vsync`; `--mute` is without sound. For tests:
+`--unthrottled` runs as fast as it can, `--log-to-stderr` writes the log to the
+terminal too, `--capture-from F` starts `--capture-every` at frame F, and
+`--version` prints the version and stops. `--hold` and `--touch` press a button or touch the screen over
 given frames (`--touch-wide` also at the sides of a wide touch screen, X from
 -64 to 319), and `--frames` with `--capture` write the window's last frame to
 a file: together they reproduce a run without a person at the keyboard.
@@ -1443,8 +1449,8 @@ millisecond at most, on the emulation thread.
 
 ## Building the game from your ROM
 
-`bright-dawn` interprets every instruction of the game. The game builder makes
-the game library instead (`bright-dawn-game.dll` on Windows,
+Without more, `bright-dawn` interprets every instruction of the game. The game
+builder makes the game library (`bright-dawn-game.dll` on Windows,
 `bright-dawn-game.so` on Linux): the game's code translated to C++ and
 compiled for your computer, which `bright-dawn` loads when it plays, with the
 interpreter behind it for whatever was not translated. The translation is
@@ -1482,9 +1488,10 @@ out of the ROM (`bright-dawn --extract-code ROM FOLDER`) and names the version.
 `--out` chooses where the library goes, `--compiler` a compiler of your own,
 `--keep-temp` keeps the temporary folder for a look inside.
 
-The built game gets as far as the interpreted one, to the name entry, and
-runs about twice as fast (a release build on four cores: 600 frames in 11
-seconds instead of 24, unthrottled). See [docs/BOOT.md](BOOT.md).
+The built game was compared with the interpreted one from the start to the
+name entry: the same, and about twice as fast (a release build on four
+cores: 600 frames in 11 seconds instead of 24, unthrottled). It has been
+played on from there, to battles. See [docs/BOOT.md](BOOT.md).
 
 ## Building
 
@@ -1584,16 +1591,23 @@ src/platform   Operating-system services: per-user data directory, frame pacing,
 src/rom        ROM validation, file system, archives, decompression, format detection
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
+src/assets     The game's own formats decoded: the menus' font and screen-sized pictures
 src/gfx        Where the screens go in a window; their pixels for the window system
+src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input
+src/game       What is known of the game's memory: skipping the opening, analog walking
 src/ui         Bright Dawn's settings, described; following the game builder
 src/debug      The frame log, the frame stepper, the performance report, the known GPU issues and the asset dump
 src/app        bright-dawn: the window (SDL 3), launcher, settings book, game screen
-tools/gamebuilder  Builds bright-dawn-game from the user's ROM
+src/app/shaders    The shaders; hardware_shaders.h holds them compiled
+tools/gamebuilder  Builds the game library from the user's ROM
 tools/translator   Machine code to C++
 tools/release      Writes the description of each pre-release
 tools/status       The project map: its data, and what makes the README's part and the page
-third_party    SkyEmu's ARM core (the interpreter) and Dear ImGui, MIT licence
+tools/shaders      Compiles the shaders
+tools/icon         Makes the program's icon files from the SVG
+tools/perf         Compares runs with and without worker threads
+third_party    SkyEmu's ARM core (the interpreter), Dear ImGui and stb (each with its licence), melonDS's notice
 tools/bdtool   Command-line inspection tool
 tests          Unit and end-to-end tests, with a synthetic ROM generator
 tests/guest    Guest test corpus: reference results for executors of DS code

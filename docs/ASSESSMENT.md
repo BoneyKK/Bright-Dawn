@@ -5,7 +5,9 @@ marked **unverified** where they come from general knowledge rather than from
 inspecting a ROM; none could be checked at the time, because no ROM is
 available in the development environment. Facts since established from a real
 ROM are recorded in [ROM_SURVEY.md](ROM_SURVEY.md), which takes precedence over
-the guesses here.
+the guesses here. What works today is in [STATUS.md](STATUS.md): apart from the
+"Status" and "Done when" columns below, this document is kept as it was
+written.
 
 ## 1. What the repository contained
 
@@ -132,10 +134,10 @@ dealt with for the test corpus; the rest are the work ahead.
 | The dispatcher cannot tell which overlay is loaded | **Solved.** A translation belonging to an overlay is used only while the bytes it was made from are in guest memory; otherwise the code is interpreted |
 | A call was bound directly to a function whenever only one module had found one at that address | **Fixed.** Another overlay could be loaded there. Direct binding now requires that only one module can ever occupy the address |
 | Functions reached only from another module were not found | **Fixed.** Call targets are fed between modules until nothing new turns up |
-| Nothing delivers interrupts | Partly. Interpreted code takes interrupts, from the display's timing and the timers, and the real program runs on them (BOOT.md). Translated code is not interrupted yet |
+| Nothing delivers interrupts | **Solved.** Interpreted code takes interrupts before any instruction, translated code where it polls for them, and the real program runs on them (BOOT.md) |
 | The processor model has one set of registers, not one per processor mode | **Solved.** Each mode has its registers, in the model and across the boundary to the interpreter |
-| System calls, coprocessor access, hardware registers | Partly. The system coprocessor, the memory map, 12 of the game's 17 BIOS calls, DMA, timers, display timing, the cartridge slot and the console's settings are modelled, and the game's start-up code runs on them, on the real ROM (BOOT.md). Most hardware registers are not: they are recorded only |
-| ARM7 program | Open. Plan: do not run it; answer the ARM9 side's requests natively. Done so far: the start-up handshake, the console settings it leaves in memory, the cartridge service with the save memory, and touch screen samples. The game reaches its frame loop (BOOT.md) |
+| System calls, coprocessor access, hardware registers | Partly. The system coprocessor, the memory map, 12 of the game's 17 BIOS calls, DMA, timers, display timing, the 2D and 3D engines, sound, the cartridge slot and the console's settings are modelled, and the game runs on them (STATUS.md). A register nobody models is recorded only |
+| ARM7 program | Mostly solved, as planned: it is not run, and the ARM9 side's requests are answered natively: the start-up handshake, the console settings it leaves in memory, the cartridge service with the save memory, touch screen samples, sound with its sequences, and a request for a reset. Not answered: the clock, power, microphone and wireless |
 | Names are addresses | Open. Plan: identify SDK functions by signature against SDK 5.4 |
 
 ## 6. Roadmap
@@ -153,25 +155,23 @@ step that touches the real game is run by the owner and reported back.
 | --- | --- | --- |
 | 0 | **ROM ingestion and survey** (done) | Validation, file system, decompression and survey tool pass their tests |
 | 1 | **Survey of the real game** (done) | Program code and the standard asset formats are accounted for on the real ROM; see ROM_SURVEY.md for the minor questions left |
-| 2 | **Bring in the translator** (done) | Its source is in this repository; its output is compared with the guest test corpus in CI; a driver translates the whole game from `bdtool extract --code` output. The real game translates, compiles and links: 17,076 functions |
-| 3 | **Runtime core** (dispatcher, interpreter and overlay selection done; memory map pending) | The guest test corpus gives the reference results under translated code, under the interpreter, and under the two together; overlays sharing an address are told apart by content (done). Guest memory map (pending) |
-| 4 | **Boot without graphics** | With SDK services answered natively (threads, files, cartridge, timers, the ARM7's duties), the game's start-up runs on the owner's machine and its graphics commands are captured to a log |
-| 5 | **Platform shell and reference renderer** | Window, input and audio device via SDL; captured frames drawn correctly at native resolution (accuracy first) |
-| 6 | **Unified screen, high resolution, widescreen** | Per-situation layout rules replace the two-screen output; 3D renders at selectable resolution with corrected projection; effects catalogue started |
-| 7 | **Audio** | Original music and sound effects play; music and effects volumes are separate |
-| 8 | **Controllers** | Hot-plug, remapping, dead zones, button prompts, and replacements for every touch interaction |
+| 2 | **Bring in the translator** (done) | Its source is in this repository; its output is compared with the guest test corpus in CI; a driver translates the whole game from `bdtool extract --code` output. The real game translates, compiles and links: 17,076 functions at the time |
+| 3 | **Runtime core** (done) | The guest test corpus gives the reference results under translated code, under the interpreter, and under the two together; overlays sharing an address are told apart by content. Guest memory map |
+| 4 | **Boot without graphics** (done) | With SDK services answered natively (threads, files, cartridge, timers, the ARM7's duties), the game's start-up runs on the owner's machine and its graphics commands are captured to a log |
+| 5 | **Platform shell and reference renderer** (done) | Window, input and audio device via SDL; captured frames drawn correctly at native resolution (accuracy first) |
+| 6 | **Unified screen, high resolution, widescreen** (high resolution and a first widescreen done; the touch screen can be shown alone, layout rules not begun) | Per-situation layout rules replace the two-screen output; 3D renders at selectable resolution with corrected projection; effects catalogue started |
+| 7 | **Audio** (done, but for separate volumes of music and effects) | Original music and sound effects play; music and effects volumes are separate |
+| 8 | **Controllers** (hot-plug and remapping done; replacements for touch not begun) | Hot-plug, remapping, dead zones, button prompts, and replacements for every touch interaction |
 | 9 | **Mod framework** | Manifests, load order, fallbacks; texture packs first, then music, then models |
-| 10 | **Book-style settings menu** | Built from fonts and UI graphics read from the user's ROM |
-| 11 | **Optimisation and release engineering** | Performance, crash reporting, save management, packaging |
+| 10 | **Book-style settings menu** (done) | Built from fonts and UI graphics read from the user's ROM |
+| 11 | **Optimisation and release engineering** (begun: performance, the crash log, saves, packages) | Performance, crash reporting, save management, packaging |
 
-Milestone 4 now carries the most technical risk. Translated code has been
-executed on test programs, including calls between functions, the dispatcher
-and stack switches, but none of the game's own code has run. The first
-attempt is where the SDK's start-up, thread and interrupt code meets the
-runtime.
+Milestone 4 carried the most technical risk: the first run is where the SDK's
+start-up, thread and interrupt code met the runtime. How it went is in
+[BOOT.md](BOOT.md).
 
-Milestone 7 has been started early, because the game's start-up waits on
-its sound. What is now known about it: the game drives sound the standard
+Milestone 7 was started early, because the game's start-up waits on
+its sound. What is known about it: the game drives sound the standard
 way, by commands to the second processor's sound program, and that program
 is where music is played, from sequence and instrument data. The hardware
 underneath, the simpler commands and the music player (sequences, banks,
