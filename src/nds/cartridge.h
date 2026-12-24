@@ -5,8 +5,8 @@
 // Only the state after start-up is modelled, in which a cartridge accepts two
 // commands: read data and read the chip identifier. The encrypted exchange
 // the firmware performs before that is not needed, because the game is
-// started directly. The cartridge's save memory, which is reached through
-// separate registers, is not modelled.
+// started directly. The cartridge's save memory is not here: the second
+// processor's stand-in reads and writes it (second_processor.h, save_memory.h).
 //
 // Words are ready at once: a transfer takes no console time.
 #pragma once

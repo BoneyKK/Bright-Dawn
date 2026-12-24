@@ -179,7 +179,7 @@ constexpr const char* kUsage =
     "                        48,000 samples a second)\n"
     "  --music-pack-url URL  the launcher's music pack from URL (a Google Drive link,\n"
     "                        https:// or file://), to try a pack before its link is in\n"
-    "  --interpret-only      do not use the translated code (bright-dawn-game only)\n"
+    "  --interpret-only      interpret the game's code, even where the game is built\n"
     "  --video-drivers       list the window systems this build can use, and stop\n"
     "  --extract-code ROM DIR  check the ROM, write its program code to DIR (for the\n"
     "                        game builder), and stop\n"

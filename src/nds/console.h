@@ -2,12 +2,12 @@
 // coprocessor and hardware registers, put together and started the way the
 // console's firmware starts a game.
 //
-// This is a first assembly. Interrupts are taken, from the display's timing,
-// the timers, DMA and the channel to the second processor; time passes with
-// the instructions interpreted and jumps ahead when the processor sleeps.
+// Interrupts are taken, from the display's timing, the timers, DMA and the
+// channel to the second processor; time passes with the instructions run,
+// interpreted or translated, and jumps ahead when the processor sleeps.
 // Some BIOS calls are implemented (bios.h, bios_rom.S). The second
-// processor's program is not run: a stand-in answers for it, as far as it
-// goes (second_processor.h), and another drives the sound hardware as that
+// processor's program is not run: a stand-in answers for it (which services,
+// second_processor.h says), and another drives the sound hardware as that
 // program's sound part does (sound_driver.h). Whatever the program asks for
 // that is not there is recorded, and a BIOS call that is not implemented
 // stops the run.
@@ -158,7 +158,7 @@ class Console : private runtime::System {
   std::uint32_t software_interrupt(ds::Cpu& cpu, std::uint32_t number, std::uint32_t return_address) override;
   std::uint32_t exception_vectors() override;
   void alarm() override;
-  // Accounts for the instructions interpreted since the last call as time
+  // Accounts for the instructions run since the last call as time
   // passed, and sets the alarm for the next event.
   void catch_up();
   void set_alarm();

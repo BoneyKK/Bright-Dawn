@@ -4,10 +4,9 @@
 // are read from video memory at the same moment.
 //
 // Made for speed, not to be exact: the polygons become triangles with a
-// depth buffer, and polygons drawn as lines only are left out. Where a frame
-// asks for outlines (edge marking) or anti-aliasing, the polygons are also
-// handed over as the DS draws them (`raster`), so that those come out as the
-// processor draws them.
+// depth buffer, and polygons drawn as lines only are left out. The polygons are also
+// handed over as the DS draws them (`raster`): at the DS's resolution every
+// pixel is drawn from those, so that it comes out as the processor's.
 #pragma once
 
 #include <array>
