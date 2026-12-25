@@ -1995,9 +1995,10 @@ struct Handmade2D {
     for (int y = 0; y < kHeight; ++y) frame.lines[static_cast<std::size_t>(y) * bd::nds::Frame2D::kWords + word] = value;
   }
   u32& at(int line, int word) { return frame.lines[static_cast<std::size_t>(line) * bd::nds::Frame2D::kWords + word]; }
-  // Drawn (wide if the hardware is), with no scene; a kept capture put in
-  // as `lines` say.
-  std::vector<u32> draw(std::uint64_t capture = 0, const bd::nds::CaptureLines* lines = nullptr) {
+  // Drawn (wide if the hardware is), with no scene unless one is given; a
+  // kept capture put in as `lines` say.
+  std::vector<u32> draw(std::uint64_t capture = 0, const bd::nds::CaptureLines* lines = nullptr,
+                        const bd::nds::HardwareScene* scene = nullptr) {
     frame.palettes.assign(palette.begin(), palette.end());
     bd::nds::Video2DRecorder recorder;
     REQUIRE(recorder.place(video));
@@ -2012,7 +2013,7 @@ struct Handmade2D {
     picture.lines = &frame;
     picture.video = &video_2d;
     bool failed = false;
-    REQUIRE(h.draw(0, picture, nullptr, capture, lines, 0, 1, failed) != nullptr && !failed);
+    REQUIRE(h.draw(0, picture, scene, capture, lines, 0, 1, failed) != nullptr && !failed);
     std::vector<u32> pixels;
     REQUIRE(h.read_screen(0, pixels));
     REQUIRE(pixels.size() == static_cast<std::size_t>(Hardware3D::picture_width(1, h.aspect())) * kHeight);
@@ -2157,6 +2158,41 @@ TEST(hardware_2d_a_fixed_background_covers_those_under_it_at_the_sides) {
       for (int x = -left; x < kWidth + left; ++x)
         if (at(x, y) != green && differ++ < 5) std::printf("    scrolled (%d, %d): %06x, not %06x\n", x, y, at(x, y), green);
     CHECK(differ == 0);
+  }
+  h.set_wide(bd::nds::kNotWide);
+}
+
+// The same background under a 3D layer with nothing on it: the rim light at
+// the sides, not black, also where the game has the 3D layer made brighter
+// or darker by 0 (display_widescreen_rim_light_under_a_3d_layer_...).
+TEST(hardware_2d_rim_light_under_a_3d_layer_made_brighter_by_nothing) {
+  Hardware3D& h = hardware();
+  Frame empty;
+  const bd::nds::HardwareScene& scene = empty.r.build_scene(empty.frame, empty.video, true);
+  for (const bd::nds::WideAspect aspect : kAspects) {
+    h.set_wide(aspect);
+    Handmade2D m;
+    // Background 2: tiles of 256 colours, map at 0xB000 (block 22), tile 41
+    // but for a see-through column near each edge, priority 2.
+    for (u32 i = 0; i < 64; i += 4) m.video.write(0x06000000 + 41 * 64 + i, 4, 41 * 0x01010101u);
+    m.colour(41, 0x3E0u);
+    for (u32 row = 0; row < 32; ++row)
+      for (u32 column = 0; column < 32; ++column)
+        m.video.write(0x0600B000 + (row * 32 + column) * 2, 2, column == 2 || column == 29 ? 0 : 41);
+    m.all(0, 1u << 16 | 1u << 3 | 1u << 8 | 1u << 10);  // Mode 0, the 3D, background 2, the picture.
+    m.all(1, 1);                                        // The 3D's priority: 1.
+    m.all(2, 0x1682u);
+    std::vector<std::vector<u32>> pictures;
+    for (const u32 effect : {0u, 2u, 3u}) {
+      m.all(19, 1u | effect << 6);
+      m.all(20, 0);
+      pictures.push_back(m.draw(0, nullptr, &scene));
+    }
+    const int width = Hardware3D::picture_width(1, aspect), left = (width - kWidth) / 2;
+    const auto green = [&](int x) { return pictures[0][static_cast<std::size_t>(96) * width + left + x] >> 8 & 0xFF; };
+    CHECK(green(-1) > 60 && green(kWidth) > 60 && green(-left) < green(-1));
+    CHECK(pictures[1] == pictures[0]);
+    CHECK(pictures[2] == pictures[0]);
   }
   h.set_wide(bd::nds::kNotWide);
 }

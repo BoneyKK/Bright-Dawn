@@ -1326,6 +1326,38 @@ TEST(engine_with_an_empty_hud_plan_draws_as_without_one) {
   CHECK(f.engine.screen() == screen && f.engine.side_mixed() == sides);
 }
 
+// A menu's fixed background just under the 3D layer, with nothing of its
+// own past the screen's edge: the rim light is at the sides, also while the
+// game has the 3D layer made brighter or darker by 0, which is neither (the
+// opening's book has it so once it has faded in).
+TEST(display_widescreen_rim_light_under_a_3d_layer_made_brighter_by_nothing) {
+  using E = bd::nds::DisplayEngine;
+  Fixture f;
+  f.background(0, 1);  // The 3D, priority 1.
+  f.background(1, 1 | 2u << 8 | 1u << 2);
+  // Red but for a see-through column of tiles near each edge: not plain.
+  for (unsigned row = 0; row < 32; ++row)
+    for (unsigned column = 0; column < 32; ++column) f.map(2, column, row, column == 2 || column == 29 ? 0x3004u : 0x3002u);
+  for (unsigned row = 0; row < 8; ++row) f.tile_row(1, 2, row, 0x11111111);
+  f.colour(49, kRed15);
+  f.engine.set_hardware_3d(true);
+  f.control(0 | E::kBackground0Is3D | show(0) | show(1) | kPicture);
+  f.engine.set_sides(true);
+  const auto left = [&f] { return f.engine.side_mixed()[E::kSideColumns - 1]; };
+  const auto right = [&f] { return f.engine.side_mixed()[E::kSideColumns]; };
+  for (const unsigned effect : {0u, 2u, 3u}) {
+    f.reg(E::kBlendControl, 2, 1u | effect << 6);
+    f.reg(E::kBlendBrightness, 2, 0);
+    f.draw();
+    CHECK(E::is_rim(left()) && E::is_rim(right()));
+    CHECK((f.at(0) & E::kMark3D) != 0);
+  }
+  // By more than nothing: the 3D's own mark says how much.
+  f.reg(E::kBlendBrightness, 2, 8);
+  f.draw();
+  CHECK(!E::is_rim(left()) && (left() >> E::kMarkEffectShift & 3) == 3 && (left() >> E::kMarkFactorShift & 31) == 8);
+}
+
 // The rim light's mark at a side: alone, or under the 3D layer (where its
 // factor, else not used, says so); a 3D pixel made brighter or darker
 // keeps its own mark.

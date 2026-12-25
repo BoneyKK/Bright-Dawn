@@ -724,7 +724,9 @@ void DisplayEngine::mark_3d() {
       mark = kMark3D;
       if ((blend_control_ & (1u << (8 + top.layer))) != 0)
         mark |= 1u << kMarkEffectShift;
-      else if (effect >= 2 && (blend_control_ & 1) != 0 && (inside & 0x20) != 0)
+      // (Brighter or darker by 0 is neither: marked so, there would be no
+      // rim light under it, with_rim().)
+      else if (effect >= 2 && blend_brightness_ != 0 && (blend_control_ & 1) != 0 && (inside & 0x20) != 0)
         mark |= effect << kMarkEffectShift | u32{blend_brightness_} << kMarkFactorShift;
     } else if ((blend_control_ & (1u << 8)) != 0 &&
                (top.translucent || (effect == 1 && (blend_control_ & (1u << top.layer)) != 0 && (inside & 0x20) != 0))) {

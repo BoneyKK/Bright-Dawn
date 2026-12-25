@@ -386,7 +386,7 @@ uint mark_3d() {
     uint mark = kMark3D;
     if ((bc & (1u << (8u + top.layer))) != 0u)
       mark |= 1u << 24;
-    else if (effect >= 2u && (bc & 1u) != 0u && (inside & 0x20u) != 0u)
+    else if (effect >= 2u && blend_brightness() != 0u && (bc & 1u) != 0u && (inside & 0x20u) != 0u)
       mark |= effect << 24 | blend_brightness() << 26;
     return mark;
   }
