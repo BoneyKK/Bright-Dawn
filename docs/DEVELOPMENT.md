@@ -436,7 +436,9 @@ where the DS's rule would put a pixel of the 3D in whole, so that a model's
 edge is smooth over a 2D background too, and the 2D does not show along an
 edge with something translucent behind it. A device without the count asked for gets the
 nearest it has (a software Vulkan device has 4x alone), and the log says
-so. The 2D stays sharp. In battles the 3D reaches the screen through display
+so. Where MSAA's targets do not fit in the graphics memory, the scene is
+drawn without it, with a line in the log, until the scale, the aspect or the
+setting changes. The 2D stays sharp. In battles the 3D reaches the screen through display
 captures, which the graphics hardware makes and keeps at the resolution it
 draws at (only the copy in video memory, for the game to read, is the DS's).
 MSAA is resolved before a capture is made, so its edges are as smooth as on a

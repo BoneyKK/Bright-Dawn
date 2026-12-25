@@ -122,9 +122,14 @@ class Hardware3D {
   // outlines and fog) still from one point a pixel. Compose puts an edge
   // pixel over the 2D by how much opaque polygons cover it (coverage_). The
   // 2D is put over the scene afterwards, so it stays sharp. A change draws
-  // the scene again.
+  // the scene again. Where its targets cannot be made (too little graphics
+  // memory), the scene is drawn without it until the targets are made anew
+  // (another scale, aspect or number of points).
   void set_anti_aliasing(int samples);
-  int msaa_samples() const { return msaa_samples_; }  // As in use: 1 for none.
+  int msaa_samples() const { return msaa_missing_ ? 1 : msaa_samples_; }  // As in use: 1 for none.
+  // For tests: as on a device with too little memory for MSAA's targets,
+  // the next time they are made.
+  void refuse_msaa_targets(bool refuse) { refuse_msaa_targets_ = refuse; }
 
   // At most `most` of its passes handed to the GPU and not yet done; 0 for
   // no limit (the default). With more, a pass waits for the oldest. The
@@ -415,6 +420,7 @@ class Hardware3D {
   // cannot be made.
   SDL_Texture* as_shown(SDL_GPUTexture* texture, int width, int height) const;
   void release_targets();
+  void release_msaa_targets();
   // A place in the atlas for a texture, or false when it is full.
   bool allocate(int width, int height, Place& place);
   bool ensure_transfer(std::uint32_t bytes);
@@ -471,6 +477,8 @@ class Hardware3D {
   // which theirs is taken for.
   SDL_GPUGraphicsPipeline* marks_pipelines_[kScenePipelines] = {};
   int msaa_samples_ = 1;
+  bool msaa_missing_ = false;  // Its targets could not be made at this scale and aspect.
+  bool refuse_msaa_targets_ = false;
   SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the
   SDL_GPUTexture* msaa_numbers_ = nullptr;  // colour is kept (resolved into scene_target_).
