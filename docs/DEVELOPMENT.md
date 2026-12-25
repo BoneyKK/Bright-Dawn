@@ -1548,9 +1548,10 @@ build/bdtool survey path/to/your-rom.nds
 | `info <rom>` | Header, program sizes, SDK version, and how the overlays are stored and whether they decode to the expected size |
 | `list <rom>` | Every file in the ROM file system |
 | `survey <rom>` | Classifies the contents by format, including archive members and compressed data, and summarises the overlays |
-| `extract <rom> [--out DIR] [--code] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads |
+| `extract <rom> [--out DIR] [--code] [--members] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads; with `--members`, an archive as a folder with its files in it |
 | `export <rom> PATH OUT` | Writes the textures, models, animations and sampled sounds of a file or folder of the ROM (`/` for all of it) as files other programs open ([below](#exporting-the-games-pictures-models-and-sounds)) |
 | `mods <rom> [FOLDER]` | Which of the game's files the mods in a folder (or one mod) replace, and what of them is not used and why ([MODS.md](MODS.md)) |
+| `pack <lz10\|lz11\|lz40> <file> <new file>` | Compresses a file the way the game's files are |
 | `boot <rom or code directory> [--instructions N]` | Runs the game's start-up code in the interpreter and reports what it asked of the machine. A development diagnostic; it does not run the game |
 
 ### Exporting the game's pictures, models and sounds

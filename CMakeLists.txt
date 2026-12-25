@@ -112,6 +112,7 @@ add_library(bd_rom STATIC
   src/rom/nds_header.cpp
   src/rom/nitrofs.cpp
   src/rom/overlay.cpp
+  src/rom/pack.cpp
   src/rom/program_code.cpp
   src/rom/rom.cpp
   src/rom/sdat.cpp

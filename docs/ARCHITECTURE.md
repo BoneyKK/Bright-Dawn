@@ -174,8 +174,8 @@ with how each differs from the DS, in
 [DEVELOPMENT.md](DEVELOPMENT.md#using-bright-dawn), "Rendering functions of our
 own".
 
-**Mods.** Built: whole files of the ROM's file system, replaced in the
-console's cartridge ([MODS.md](MODS.md)). Planned beyond that: `assets` gives
+**Mods.** Built: files of the ROM's file system and of its archives,
+replaced in the console's cartridge ([MODS.md](MODS.md)). Planned beyond that: `assets` gives
 every original asset a stable identifier (ROM path, index within its container, and a content hash). `mods` is an ordered stack of
 packs that may supply a replacement for an identifier; lookup falls through to
 the original. Packs are directories with a versioned manifest; they contain

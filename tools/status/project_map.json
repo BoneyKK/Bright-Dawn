@@ -2,7 +2,7 @@
   "title": "Bright Dawn project map",
   "artifact": "https://claude.ai/artifact/Gt9rSTaUus5uaPnmhWNwN8",
   "last_change": {
-    "what": "Mods, a first version: folders in the mods folder whose files are used in place of the game's, without changing the ROM, switched on the launcher's Mods page (not yet tried with the real game). The hardware renderer leaves out the colour work of hidden 3D pixels, and MSAA also smooths 3D that is captured alone or lies under a fading layer.",
+    "what": "Mods, a first version: folders in the mods folder whose files are used in place of the game's, without changing the ROM, switched on the launcher's Mods page (tried with the real game up to its first scene). The hardware renderer leaves out the colour work of hidden 3D pixels, and MSAA also smooths 3D that is captured alone or lies under a fading layer.",
     "date": "2026-12-24"
   },
   "statuses": {
@@ -365,7 +365,7 @@
     {
       "part": "mods",
       "status": "part",
-      "now": "Files of your own in place of the game's, without changing the ROM: folders in the mods folder, switched on the launcher's Mods page. Tested with generated ROMs only, not yet tried with the real game."
+      "now": "Files of your own in place of the game's, without changing the ROM: folders in the mods folder, also single files inside its archives, compressed for the game by itself; switched on the launcher's Mods page. Tried with the real game up to its first scene."
     },
     {
       "part": "translator",
@@ -424,6 +424,6 @@
     }
   ],
   "next": [
-    "Try mods with the real game; then single files in an archive, and pictures and models in common formats."
+    "Mods: pictures and models in common formats."
   ]
 }

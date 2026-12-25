@@ -191,3 +191,22 @@ TEST(lz40_rejects_bad_streams) {
   for (std::size_t cut = 0; cut < packed.size(); cut += 5)
     CHECK(!bd::rom::lz40_decompress(bd::ByteSpan(packed).first(cut)).ok());
 }
+
+TEST(lz40_mark_for_the_end) {
+  const auto ended = [](const Bytes& stream) {
+    bool mark = true;
+    std::size_t consumed = 0;
+    CHECK(bd::rom::lz40_decompress(stream, &consumed, &mark).ok());
+    return mark;
+  };
+  // Two bytes as they are, then a copy with distance 0.
+  CHECK(ended({0x40, 2, 0, 0, 0xE0, 1, 2, 0, 0}));
+  CHECK(!ended({0x40, 2, 0, 0, 0xE0, 1, 2, 0}));        // Cut short.
+  CHECK(!ended({0x40, 2, 0, 0, 0xE0, 1, 2, 0x10, 0}));  // Another distance.
+  CHECK(!ended({0x40, 2, 0, 0, 0x00, 1, 2, 0, 0}));     // A byte as it is follows.
+  CHECK(!ended({0x40, 2, 0, 0, 0x00, 1, 2}));
+  // After eight steps it has a byte of flags of its own.
+  CHECK(ended({0x40, 8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0x80, 0, 0}));
+  CHECK(!ended({0x40, 8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}));
+  CHECK(!ended({0x40, 8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0}));
+}

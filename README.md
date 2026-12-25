@@ -47,7 +47,7 @@ The project map below shows each part of Bright Dawn, how the parts connect,
 the state of each, and what comes next. 
 
 <!-- project-map:start: made by tools/status/render_map.py from tools/status/project_map.json; change that file, not this part -->
-**Last change** (24 December 2026): Mods, a first version: folders in the mods folder whose files are used in place of the game's, without changing the ROM, switched on the launcher's Mods page (not yet tried with the real game). The hardware renderer leaves out the colour work of hidden 3D pixels, and MSAA also smooths 3D that is captured alone or lies under a fading layer.
+**Last change** (24 December 2026): Mods, a first version: folders in the mods folder whose files are used in place of the game's, without changing the ROM, switched on the launcher's Mods page (tried with the real game up to its first scene). The hardware renderer leaves out the colour work of hidden 3D pixels, and MSAA also smooths 3D that is captured alone or lies under a fading layer.
 
 ![Bright Dawn project map: each part and its status](docs/status/project-map.svg)
 
@@ -55,7 +55,7 @@ the state of each, and what comes next.
 | --- | --- | --- |
 | `rom` | 🟢 Works | Checks the ROM, reads its file system, archives and every kind of compression the game uses. |
 | `assets` | 🟡 Partly works | Decodes the menus' pictures and the game's font (NFTR) for the launcher, and the game's 3D textures, models, skeletal animations and sampled sounds: bdtool export writes them from your own ROM as PNG, glTF and WAV, for your own use only. All of them decode on the real game. Texture, material and visibility animations: not yet. The game does not use replacements for them yet. |
-| `mods` | 🟡 Partly works | Files of your own in place of the game's, without changing the ROM: folders in the mods folder, switched on the launcher's Mods page. Tested with generated ROMs only, not yet tried with the real game. |
+| `mods` | 🟡 Partly works | Files of your own in place of the game's, without changing the ROM: folders in the mods folder, also single files inside its archives, compressed for the game by itself; switched on the launcher's Mods page. Tried with the real game up to its first scene. |
 | `translator` | 🟢 Works | Translates 18,271 functions of the game's code, and the interrupt entry of Bright Dawn's own BIOS, to C++, on your computer, with interrupt polls and instruction counts. Where code puts its own return address in lr before a jump, that address is translated too, and so is the place a saved thread context is resumed at, and code whose address the program loads as a constant (its interrupt handler, for example). |
 | `game builder` | 🟢 Works | Downloads its compiler (and Python on Windows) for the build and deletes it after. The downloaded compiler is not yet tried on a real build. |
 | `game library` | 🟢 Works | Builds, loads and runs: played from the opening to battles. Up to the name entry it was compared with the interpreted game: the same, about twice as fast (600 frames in 11 s instead of 24). |
@@ -70,7 +70,7 @@ the state of each, and what comes next.
 
 **Next:**
 
-1. Try mods with the real game; then single files in an archive, and pictures and models in common formats.
+1. Mods: pictures and models in common formats.
 
 The same, as a page of its own: [the project map](https://claude.ai/artifact/Gt9rSTaUus5uaPnmhWNwN8).
 <!-- project-map:end -->

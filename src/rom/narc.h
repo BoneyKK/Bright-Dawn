@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -29,5 +30,16 @@ class Narc {
   std::vector<ByteSpan> files_;
   std::vector<std::string> names_;
 };
+
+// The name each member has outside the archive, as a file: its path in the
+// archive made safe (to_export_path), or for a member without a name its
+// number, "0007.bin". No two are the same.
+std::vector<std::string> member_paths(const Narc& archive);
+
+// The archive with other contents for some of its members, by number. Names,
+// order and the other members' bytes stay; the members are laid out anew,
+// aligned as in the original. Fails when the result is over `most` bytes.
+Result<std::vector<std::uint8_t>> narc_with(ByteSpan archive, const std::map<std::size_t, ByteSpan>& members,
+                                            std::size_t most);
 
 }  // namespace bd::rom
