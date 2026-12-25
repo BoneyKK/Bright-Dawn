@@ -14,6 +14,8 @@ constexpr std::size_t kHeaderSize = 0x40;
 // (sequences first), from the block's start.
 constexpr std::size_t kRecordsAt = 0x08;
 constexpr unsigned kSequenceRecord = 0;
+constexpr unsigned kWaveArchiveRecord = 3;
+constexpr unsigned kStreamRecord = 7;
 // A sequence's entry in INFO.
 constexpr std::size_t kSequenceInfoSize = 12;
 // A file's entry in FAT: offset from the archive's start, size, 8 reserved.
@@ -100,6 +102,39 @@ Result<std::vector<SdatSequence>> sdat_sequences(ByteSpan sdat) {
     s.data = sseq->subspan(*data_at);
     if (symb && i < names.size()) s.name = name_at(*symb, names[i]);
     out.push_back(std::move(s));
+  }
+  return out;
+}
+
+Result<std::vector<SdatFile>> sdat_files(ByteSpan sdat, SdatFileKind kind) {
+  const bool waves = kind == SdatFileKind::WaveArchive;
+  const unsigned record = waves ? kWaveArchiveRecord : kStreamRecord;
+  const std::string what = waves ? "wave archive " : "stream ";
+  if (!magic(sdat, 0, "SDAT") || sdat.size() < kHeaderSize) return corrupt("no SDAT header");
+  const auto info = block(sdat, 1, "INFO");
+  const auto fat = block(sdat, 2, "FAT ");
+  if (!info || !fat) return corrupt("its INFO or FAT block is missing or out of bounds");
+  const auto entries = record_list(*info, record);
+  const auto files = word(*fat, 8);
+  if (!entries) return corrupt("its list of files is out of bounds");
+  if (!files || !in_range(fat->size(), kFatEntriesAt, static_cast<std::uint64_t>(*files) * kFatEntrySize))
+    return corrupt("its file table is out of bounds");
+  std::vector<std::uint32_t> names;
+  const std::optional<ByteSpan> symb = block(sdat, 0, "SYMB");
+  if (symb) names = record_list(*symb, record).value_or(std::vector<std::uint32_t>{});
+
+  std::vector<SdatFile> out;
+  for (std::size_t i = 0; i < entries->size(); ++i) {
+    const std::uint32_t at = (*entries)[i];
+    if (at == 0) continue;
+    if (!in_range(info->size(), at, 4)) return corrupt(what + std::to_string(i) + " is out of bounds");
+    const std::uint16_t file = le16(*info, at);  // The entry's first half; what follows is how to play it.
+    if (file >= *files) return corrupt(what + std::to_string(i) + " names a file past the table");
+    const std::size_t entry = kFatEntriesAt + file * kFatEntrySize;
+    const auto data = slice(sdat, le32(*fat, entry), le32(*fat, entry + 4));
+    if (!data || !magic(*data, 0, waves ? "SWAR" : "STRM"))
+      return corrupt(what + std::to_string(i) + "'s file is not one");
+    out.push_back({static_cast<unsigned>(i), symb && i < names.size() ? name_at(*symb, names[i]) : std::string(), *data});
   }
   return out;
 }

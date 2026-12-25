@@ -5,8 +5,15 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "assets/export.h"
+#include "assets/shared_palette.h"
+#include "assets/texture_names.h"
+#include "damage.h"
+#include "export_rom.h"
+#include "gfx/png_file.h"
 #include "mods/mod.h"
 #include "mods/replacements.h"
 #include "nds/arm9_bus.h"
@@ -14,6 +21,9 @@
 #include "nds/cartridge.h"
 #include "nds/dma.h"
 #include "nds/interrupts.h"
+#include "rom/compression.h"
+#include "rom/narc.h"
+#include "rom/pack.h"
 #include "rom/rom.h"
 #include "rom_builder.h"
 #include "temp_dir.h"
@@ -128,6 +138,15 @@ bool any_has(const std::vector<std::string>& lines, const std::string& text) {
   return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
 }
 
+Bytes bytes(bd::ByteSpan b) { return Bytes(b.begin(), b.end()); }
+
+const bd::mods::Used* used(const Replacements& files, const std::string& path) {
+  for (const auto& u : files.used())
+    if (u.path == path) return &u;
+  static const bd::mods::Used none{"none", 999, {}, 0, 0, {}, false, {}};
+  return &none;
+}
+
 }  // namespace
 
 TEST(mods_replace_files_of_any_size) {
@@ -237,7 +256,7 @@ TEST(mods_the_later_folder_wins) {
   Game game(f.rom, files.patches());
   CHECK(game.file("readme.txt") == from_b);
   CHECK(game.file("data/model/town.bin") == alone);
-  for (const auto& r : files.replaced()) {
+  for (const auto& r : files.used()) {
     if (r.path == "readme.txt") CHECK(r.mod == 1 && r.not_used == std::vector<std::size_t>{0});
     else CHECK(r.mod == 0 && r.not_used.empty());
   }
@@ -355,16 +374,201 @@ TEST(mods_ini) {
   CHECK(signs.title() == "Better signs 1.0 by Someone (signs)");
 }
 
-TEST(mods_warn_of_compression_that_differs) {
+TEST(mods_compress_what_the_game_has_compressed) {
   Fixture f;
-  f.put("m/files/model/hero.cbmdl", sample_data(400, 9));                            // The game's own is LZ40.
-  f.put("m/files/model/hero.cbarc", bd_test::lz40_compress(sample_data(400, 9)));    // Its own is not compressed.
-  f.put("m/files/model/packed.narc", bd_test::lz40_compress(sample_data(400, 10)));  // As its own.
+  const Bytes plain = sample_data(3000, 9), packed = bd::rom::pack(bd::rom::FileFormat::Lz40, sample_data(400, 10)).value();
+  f.put("m/files/model/hero.cbmdl", plain);        // The game's own is LZ40,
+  f.put("m/files/model/twice.nsbtx", plain);       // twice,
+  f.put("m/files/data/model/hero.nsbmd", plain);   // LZ10,
+  f.put("m/files/model/packed.narc", packed);      // LZ40 as this one is already,
+  f.put("m/files/model/hero.cbarc", packed);       // and not compressed.
   const Replacements files(f.rom, f.find().mods);
-  CHECK(files.replaced().size() == 3);  // Used all the same.
-  CHECK(files.problems().size() == 2);
-  CHECK(any_has(files.problems(), "model/hero.cbmdl is not compressed and the game's own is LZ40"));
+  CHECK(files.replaced().size() == 5);
+  CHECK(files.problems().size() == 1);
   CHECK(any_has(files.problems(), "model/hero.cbarc is LZ40 and the game's own is not compressed"));
+  Game game(f.rom, files.patches());
+  using bd::rom::FileFormat;
+  const std::pair<const char*, std::vector<FileFormat>> kinds[] = {
+      {"model/hero.cbmdl", {FileFormat::Lz40}},
+      {"model/twice.nsbtx", {FileFormat::Lz40, FileFormat::Lz40}},
+      {"data/model/hero.nsbmd", {FileFormat::Lz10}}};
+  for (const auto& [path, layers] : kinds) {
+    Bytes content;
+    CHECK(bd::rom::compression_layers(game.file(path), &content) == layers);
+    CHECK(content == plain);
+    CHECK(used(files, path)->mod == 0 && !used(files, path)->compressed.empty() && used(files, path)->size == 3000);
+  }
+  CHECK(used(files, "model/twice.nsbtx")->compressed == "LZ40 in LZ40");
+  CHECK(game.file("model/packed.narc") == packed && used(files, "model/packed.narc")->compressed.empty());
+
+  // Packed by another tool, without LZ40's mark for the end, which the game
+  // needs: packed anew.
+  {
+    Fixture h;
+    const Bytes no_mark = bd_test::lz40_compress(plain);
+    h.put("m/files/model/hero.cbmdl", no_mark);
+    const Replacements anew(h.rom, h.find().mods);
+    REQUIRE(anew.replaced().size() == 1 && anew.problems().empty());
+    const Bytes read = Game(h.rom, anew.patches()).file("model/hero.cbmdl");
+    Bytes content;
+    bool ended = false;
+    CHECK(read != no_mark && bd::rom::compression_layers(read, &content, &ended).size() == 1);
+    CHECK(ended && content == plain && anew.used()[0].compressed == "LZ40");
+  }
+
+  // One layer is there, the outer is not.
+  Fixture g;
+  g.put("m/files/model/twice.nsbtx", packed);
+  const Replacements outer(g.rom, g.find().mods);
+  REQUIRE(outer.replaced().size() == 1 && outer.problems().empty());
+  CHECK(bd::rom::lz40_decompress_file(Game(g.rom, outer.patches()).file("model/twice.nsbtx")).value() == packed);
+
+  // More than a packed file can hold: the game's own stays.
+  g.put("m/files/model/twice.nsbtx", Bytes(bd::rom::kMostPacked + 1));
+  const Replacements large(g.rom, g.find().mods);
+  CHECK(large.replaced().empty() && any_has(large.problems(), "it cannot be compressed as the game's own is"));
+}
+
+TEST(mods_replace_members_of_archives) {
+  Fixture f;
+  const Bytes texture = sample_data(900, 1), third = sample_data(33, 2), inner = sample_data(5000, 3);
+  f.put("m/files/model/hero.cbarc/hero.nsbtx", texture);
+  f.put("m/files/model/hero.cbarc/0002.bin", third);
+  f.put("m/files/model/packed.narc/0000.bin", inner);
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.problems().empty());
+  CHECK(files.replaced().size() == 2 && files.used().size() == 3);
+  Game game(f.rom, files.patches());
+
+  const Bytes was = f.original("model/hero.cbarc");
+  const Bytes is = game.file("model/hero.cbarc", true);
+  const auto before = bd::rom::Narc::parse(was), after = bd::rom::Narc::parse(is);
+  REQUIRE(before.ok() && after.ok() && after.value().file_count() == 3);
+  for (std::size_t i = 0; i < 3; ++i) CHECK(after.value().name(i) == before.value().name(i));
+  // The first is LZ40 in the game's archive, so it is in this one.
+  CHECK(bd::rom::lz40_decompress_file(after.value().file(0)).value() == texture);
+  CHECK(used(files, "model/hero.cbarc/hero.nsbtx")->compressed == "LZ40");
+  CHECK(bytes(after.value().file(1)) == bytes(before.value().file(1)));
+  CHECK(bytes(after.value().file(2)) == third);
+
+  // The archive is compressed as a whole, as before.
+  const auto unpacked = bd::rom::lz40_decompress_file(game.file("model/packed.narc"));
+  REQUIRE(unpacked.ok());
+  CHECK(bytes(bd::rom::Narc::parse(unpacked.value()).value().file(0)) == inner);
+}
+
+TEST(mods_members_conflict_one_by_one) {
+  Fixture f;
+  const Bytes a = sample_data(50, 1), b = sample_data(60, 2), c = sample_data(68, 3);
+  f.put("a/files/model/hero.cbarc/hero.nsbca", a);
+  f.put("a/files/model/hero.cbarc/0002.bin", a);
+  f.put("b/files/model/hero.cbarc/0002.bin", b);
+  {
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+    const auto narc = bd::rom::Narc::parse(made);
+    REQUIRE(narc.ok());
+    CHECK(bytes(narc.value().file(1)) == a && bytes(narc.value().file(2)) == b);
+    CHECK(used(files, "model/hero.cbarc/hero.nsbca")->not_used.empty());
+    CHECK(used(files, "model/hero.cbarc/0002.bin")->mod == 1);
+    CHECK(used(files, "model/hero.cbarc/0002.bin")->not_used == std::vector<std::size_t>{0});
+  }
+  // A whole archive after them: theirs are gone. Members after it go into it,
+  // by the names it has.
+  const Bytes whole = bd_test::build_narc({{"new.bin", c}, {"other.bin", c}});
+  f.put("c/files/model/hero.cbarc", whole);
+  f.put("d/files/model/hero.cbarc/new.bin", a);
+  f.put("d/files/model/hero.cbarc/hero.nsbca", a);
+  {
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+    CHECK(made == bd_test::build_narc({{"new.bin", a}, {"other.bin", c}}));
+    CHECK(files.used().size() == 2);
+    CHECK(used(files, "model/hero.cbarc")->mod == 2);
+    CHECK(used(files, "model/hero.cbarc")->not_used == (std::vector<std::size_t>{0, 1}));
+    CHECK(used(files, "model/hero.cbarc/new.bin")->mod == 3);
+    CHECK(files.problems().size() == 1);
+    CHECK(any_has(files.problems(), "d: model/hero.cbarc/hero.nsbca is not used: the game's archive has no such member"));
+  }
+  // The whole file cannot be read any more: the earlier members are back.
+  const ModList list = f.find();
+  fs::remove(f.dir.path() / "c/files/model/hero.cbarc");
+  const Replacements files(f.rom, list.mods);
+  const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+  CHECK(bytes(bd::rom::Narc::parse(made).value().file(1)) == a);  // d's, after a's.
+  CHECK(used(files, "model/hero.cbarc/hero.nsbca")->mod == 3);
+}
+
+TEST(mods_members_of_archives_in_archives) {
+  const Bytes own = sample_data(44, 1);
+  bd_test::RomSpec spec = bd_test::default_spec();
+  spec.tables_from = 0x9000;
+  const Bytes inside = bd_test::lz40_compress(bd_test::build_narc({{"x.bin", own}, {"y.bin", own}}));
+  Bytes deep = bd_test::build_narc({{"", own}});
+  for (int i = 0; i < 12; ++i) deep = bd_test::build_narc({{"", deep}});
+  for (auto& file : spec.files) {
+    if (file.first == "model/hero.cbarc") file.second = bd_test::build_narc({{"in.narc", inside}, {"z.bin", own}});
+    if (file.first == "model/packed.narc") file.second = deep;
+  }
+  Fixture f(bd_test::build_rom(spec).image);
+  const Bytes other = sample_data(500, 2);
+  f.put("m/files/model/hero.cbarc/in.narc/y.bin", other);
+  std::string far = "m/files/model/packed.narc";
+  for (int i = 0; i < 12; ++i) far += "/0000.bin";
+  f.put(far, other);
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.replaced().size() == 1);
+  CHECK(files.problems().size() == 1 && any_has(files.problems(), "it lies in too many archives"));
+  CHECK(used(files, "model/hero.cbarc/in.narc/y.bin")->mod == 0);
+  const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+  const auto outer = bd::rom::Narc::parse(made);
+  REQUIRE(outer.ok());
+  CHECK(bytes(outer.value().file(1)) == own);
+  const auto unpacked = bd::rom::lz40_decompress_file(outer.value().file(0));
+  REQUIRE(unpacked.ok());
+  CHECK(unpacked.value() == bd_test::build_narc({{"x.bin", own}, {"y.bin", other}}));
+}
+
+TEST(mods_refused_members) {
+  Fixture f;
+  // Names that differ in capitals alone are one on Windows: a mod for each.
+  f.put("m-capitals/files/model/hero.cbarc/HERO.nsbca", Bytes{1});
+  f.put("m-folder/files/MODEL/packed.narc/0000.bin", Bytes{1});
+  f.put("m/files/model/hero.cbarc/0001.bin", Bytes{1});  // It has a name.
+  f.put("m/files/model/hero.cbarc/hero.nsbca/x.bin", Bytes{1});
+  f.put("m/files/model/hero.cbarc/0002.bin", Bytes{});
+  f.put("m/files/readme.txt/0000.bin", Bytes{1});
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.replaced().empty() && files.used().empty() && files.patches().empty());
+  CHECK(files.problems().size() == 6);
+  CHECK(any_has(files.problems(), "HERO.nsbca is not used: the member is hero.nsbca, and capitals must match"));
+  CHECK(any_has(files.problems(), "0001.bin is not used: the game's archive has no such member"));
+  CHECK(any_has(files.problems(), "x.bin is not used: model/hero.cbarc/hero.nsbca is neither an archive nor a file with textures"));
+  CHECK(any_has(files.problems(), "0002.bin is not used: it is empty"));
+  CHECK(any_has(files.problems(), "0000.bin is not used: readme.txt is neither an archive nor a file with textures"));
+  CHECK(any_has(files.problems(), "MODEL/packed.narc/0000.bin is not used: the game's file is model/packed.narc"));
+}
+
+TEST(mods_archives_with_any_damage) {
+  const Bytes good = bd_test::build_narc({{"a.bin", sample_data(90, 1)}, {"", sample_data(50, 2)}, {"c.bin", sample_data(70, 3)}});
+  Fixture f;
+  f.put("a/files/model/hero.cbarc", good);
+  f.put("b/files/model/hero.cbarc/a.bin", sample_data(200, 4));
+  f.put("b/files/model/hero.cbarc/0001.bin", sample_data(20, 5));
+  const std::vector<Mod> mods = f.find().mods;
+  std::uint32_t random = 4711;
+  const auto next = [&random] { return random = random * 1664525u + 1013904223u, random >> 8; };
+  std::size_t rebuilt = 0;
+  for (int round = 0; round < 1500; ++round) {
+    Bytes bad = good;
+    for (std::uint32_t i = 0, n = 1 + next() % 3; i < n; ++i) bad[next() % 90] = static_cast<std::uint8_t>(next());
+    f.put("a/files/model/hero.cbarc", bad);
+    const Replacements files(f.rom, mods);
+    REQUIRE(files.replaced().size() == 1);  // At the least the damaged file itself.
+    if (files.used().size() == 1) CHECK(bytes(*files.file(files.replaced()[0].file_id)) == bad && !files.problems().empty());
+    else ++rebuilt;
+  }
+  CHECK(rebuilt > 20);
 }
 
 TEST(mods_go_in_the_empty_end_of_the_chip) {
@@ -401,4 +605,241 @@ TEST(mods_switched_on_and_off) {
   off = with_switch(off, "a b", true);
   CHECK(off == "/c/" && is_on(off, "a b"));
   CHECK(with_switch(off, "c", true).empty());
+}
+
+namespace {
+
+Bytes image_with(std::vector<std::pair<std::string, Bytes>> files) {
+  bd_test::RomSpec spec;
+  spec.tables_from = 0x9000;
+  spec.files = std::move(files);
+  return bd_test::build_rom(spec).image;
+}
+// A picture, all of one colour (red lowest).
+Bytes png_of(int width, int height, std::uint32_t colour) {
+  const std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width * height), colour);
+  return bd::gfx::png_bytes(width, height, pixels.data());
+}
+Bytes unpacked(const Bytes& file) {
+  Bytes content;
+  bd::rom::compression_layers(file, &content);
+  return content;
+}
+// The first pixel of a texture of a file, by its name in the export.
+std::uint32_t first_pixel(const Bytes& file, const std::string& name) {
+  const Bytes content = unpacked(file);
+  const auto at = bd::assets::find_3d_file(content);
+  REQUIRE(at.has_value());
+  const auto set = bd::assets::TextureSet::parse(bd::ByteSpan(content).subspan(*at));
+  REQUIRE(set.ok());
+  for (const auto& p : bd::assets::named_pictures(set.value(), {}))
+    if (p.name == name) return bd::le32(set.value().decode(p.texture, p.palette).value().rgba, 0);
+  return 0;
+}
+Bytes member(const Bytes& archive, std::size_t index) {
+  const Bytes content = unpacked(archive);
+  const auto narc = bd::rom::Narc::parse(content);
+  REQUIRE(narc.ok() && index < narc.value().file_count());
+  return bytes(narc.value().file(index));
+}
+
+constexpr std::uint32_t kBlue = 0xFFFF0000, kGreen = 0xFF00FF00;
+
+// A character as the game has it: its palette is one of those for many.
+Bytes character(std::uint32_t palette) {
+  bd_test::PaletteSpec colours{"hero_pl", {}};
+  for (unsigned i = 0; i < 256; ++i) colours.colours.push_back(static_cast<std::uint16_t>(i * 3));
+  Bytes texels(64, 7);
+  texels[63] = 0;
+  const Bytes textures = bd_test::nitro_file(
+      "BTX0", {bd_test::tex0_block({{.name = "hero", .format = 4, .texels = texels, .table = {}}}, {colours})});
+  bd_test::ByteWriter description;
+  description.text("MDLR").u8(0).u32(4).text("hero").u8(0).text("PLTT").u8(0).u32(4).u32(palette).text("REND").u8(0);
+  return bd_test::lz40_compress(bd_test::build_narc(
+      {{"mdl.mdlr", bd_test::lz40_compress(description.bytes)}, {"mdl.nsbtxbin", bd_test::lz40_compress(textures)}}));
+}
+Bytes shared_file(std::uint16_t first) {
+  return bd_test::nitro_file("BTX0", {bd_test::tex0_block({}, {{"many_pl", {first, 1, 2, 3}}})});
+}
+
+}  // namespace
+
+TEST(mods_take_back_what_was_exported) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  const auto counts = bd::assets::export_files(f.rom, "/", f.dir.path() / "m/files");
+  REQUIRE(counts.ok());
+  // Its pictures only, as they are: all are used, and what is in the game's
+  // files stays as it was.
+  std::vector<fs::path> others;
+  for (const auto& e : fs::recursive_directory_iterator(f.dir.path() / "m/files"))
+    if (e.is_regular_file() && e.path().extension() != ".png") others.push_back(e.path());
+  for (const fs::path& p : others) fs::remove(p);
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.problems().empty());
+  CHECK(files.used().size() == counts.value().textures);
+  CHECK(std::all_of(files.used().begin(), files.used().end(), [](const auto& u) { return u.texture && u.note.empty(); }));
+  CHECK(files.replaced().size() == 4);
+  Game game(f.rom, files.patches());
+  for (const std::string path : {"map/field/field.nsbtx", "chr/hero.narc", "chr/fire.cbmdl"})
+    CHECK(unpacked(game.file(path)) == unpacked(f.original(path)));
+}
+
+TEST(mods_paint_textures) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  f.put("a/files/map/field/field.nsbtx/stone.png", png_of(8, 8, kBlue));
+  f.put("a/files/chr/hero.narc/0003/stone.png", png_of(8, 8, kBlue));
+  f.put("a/files/chr/fire.cbmdl/flame.png", png_of(8, 8, kBlue));
+  f.put("a/files/map/world.narc/0001/0000.bin/land.png", png_of(8, 8, kBlue));  // As a member's file is named.
+  f.put("b/files/chr/hero.narc/0003/stone.png", png_of(8, 8, kGreen));
+  f.put("b/files/map/world.narc/0001/0001/sea.png", png_of(8, 8, kGreen));
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.problems().empty());
+  CHECK(files.replaced().size() == 4 && files.used().size() == 5);
+  Game game(f.rom, files.patches());
+  CHECK(first_pixel(game.file("map/field/field.nsbtx"), "stone") == kBlue);
+  // Compressed twice, as the game's own is.
+  CHECK(bd::rom::compression_layers(game.file("map/field/field.nsbtx")).size() == 2);
+  CHECK(first_pixel(member(game.file("chr/hero.narc"), 3), "stone") == kGreen);
+  CHECK(used(files, "chr/hero.narc/0003.bin/stone.png")->mod == 1);
+  CHECK(used(files, "chr/hero.narc/0003.bin/stone.png")->not_used == std::vector<std::size_t>{0});
+  CHECK(first_pixel(game.file("chr/fire.cbmdl"), "flame") == kBlue);
+  const Bytes land = member(game.file("map/world.narc"), 1);
+  CHECK(first_pixel(member(land, 0), "land") == kBlue && first_pixel(member(land, 1), "sea") == kGreen);
+  CHECK(used(files, "map/world.narc/0001.bin/0000.bin/land.png")->text("Mod") ==
+        "map/world.narc/0001.bin/0000.bin/land.png: the picture of Mod");
+}
+
+TEST(mods_textures_go_into_a_whole_file) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  const Bytes own = bd_test::nitro_file("BTX0", {bd_test::one_texture("moss", {{"moss_pl", {0, 5, 0, 0}}})});
+  f.put("a/files/map/field/field.nsbtx/stone.png", png_of(8, 8, kBlue));
+  f.put("b/files/map/field/field.nsbtx", own);
+  f.put("c/files/map/field/field.nsbtx/stone.png", png_of(8, 8, kBlue));  // Not in b's.
+  f.put("c/files/map/field/field.nsbtx/moss.png", png_of(8, 8, kGreen));
+  const Replacements files(f.rom, f.find().mods);
+  Game game(f.rom, files.patches());
+  CHECK(first_pixel(game.file("map/field/field.nsbtx"), "moss") == kGreen);
+  CHECK(used(files, "map/field/field.nsbtx")->not_used == std::vector<std::size_t>{0});
+  CHECK(files.problems().size() == 1);
+  CHECK(any_has(files.problems(), "c: map/field/field.nsbtx/stone.png is not used: the game's file has no such texture"));
+}
+
+TEST(mods_refused_textures) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  f.put("a/files/chr/hero.narc/0003/stone.png", png_of(8, 8, kBlue));
+  f.put("b/files/chr/hero.narc/0003/stone.png", png_of(16, 16, kBlue));
+  f.put("c/files/map/field/field.nsbtx/Stone.png", png_of(8, 8, kBlue));  // Not in b: one name on Windows.
+  f.put("b/files/map/field/field.nsbtx/stone.png", std::string("not a picture"));
+  f.put("b/files/chr/hero.narc/0009/stone.png", png_of(8, 8, kBlue));
+  f.put("b/files/chr/hero.narc/3/stone.png", png_of(8, 8, kBlue));
+  f.put("b/files/sound.sdat/stone.png", png_of(8, 8, kBlue));
+  const Replacements files(f.rom, f.find().mods);
+  // The earlier mod's is used where the later one's cannot be.
+  CHECK(files.replaced().size() == 1 && files.used().size() == 1 && files.used()[0].mod == 0);
+  CHECK(files.problems().size() == 6);
+  CHECK(any_has(files.problems(), "stone.png is not used: it is 16 x 16, and the game's is 8 x 8: a texture keeps its size"));
+  CHECK(any_has(files.problems(), "Stone.png is not used: the texture is stone.png, and capitals must match"));
+  CHECK(any_has(files.problems(), "field.nsbtx/stone.png is not used: it is not a PNG file"));
+  CHECK(any_has(files.problems(), "0009/stone.png is not used: the game's archive has no such member"));
+  CHECK(any_has(files.problems(), "/3/stone.png is not used: the game's archive has no such member"));
+  CHECK(any_has(files.problems(), "sound.sdat is neither an archive nor a file with textures"));
+}
+
+TEST(mods_characters_get_their_painted_colours) {
+  const std::string path = "flmodel/hero.narc";
+  const std::vector<std::pair<std::string, Bytes>> shared = {{"flmodel/pltttest1.nsbtx", shared_file(11)},
+                                                             {"flmodel/pltttest2.nsbtx", shared_file(22)},
+                                                             {"flmodel/pltttest3.nsbtx", shared_file(33)}};
+  const auto rom_with = [&](std::uint32_t palette) {
+    auto files = shared;
+    files.push_back({path, character(palette)});
+    return image_with(files);
+  };
+  const auto description = [&](const Bytes& archive) { return bd::assets::shared_palette(unpacked(member(archive, 0))); };
+  {
+    // A colour that the shared palette lacks.
+    Fixture f(rom_with(1));
+    f.put("m/files/flmodel/hero.narc/0001/hero.png", png_of(8, 8, kBlue));
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file(path);
+    CHECK(files.problems().empty());
+    CHECK(!description(made) && description(f.original(path)) == 2u);
+    CHECK(first_pixel(member(made, 1), "hero") == kBlue);
+    CHECK(used(files, path + "/mdl.nsbtxbin/hero.png")->note.find("a palette of its own now") != std::string::npos);
+    // It is small, and compressed as before.
+    CHECK(unpacked(member(made, 1)).size() == unpacked(member(f.original(path), 1)).size() - 512 + 16);
+    CHECK(bd::rom::compression_layers(member(made, 0)).size() == 1);
+  }
+  {
+    // Only one pixel: what was the shared palette's first colour stays that.
+    Fixture f(rom_with(1));
+    std::vector<std::uint32_t> pixels(64, 0xFF0000AD);  // Colour 7: 21 of red.
+    pixels[0] = kBlue;
+    pixels[63] = 0xFF000000;  // As the file has number 0.
+    f.put("m/files/flmodel/hero.narc/mdl.nsbtxbin/hero.png", bd::gfx::png_bytes(8, 8, pixels.data()));
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes textures = unpacked(member(Game(f.rom, files.patches()).file(path), 1));
+    const auto set = bd::assets::TextureSet::parse(textures);
+    REQUIRE(set.ok());
+    CHECK(bd::le16(textures, set.value().palettes()[0].start) == 22);
+    CHECK(textures[set.value().textures()[0].texels + 63] == 0);
+  }
+  {
+    // Colours that it has: no palette of its own.
+    Fixture f(rom_with(3));
+    f.put("m/files/flmodel/hero.narc/0001/hero.png", png_of(8, 8, 0xFF00004A));  // 9 of red: colour 3.
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file(path);
+    CHECK(description(made) == 3u && used(files, path + "/mdl.nsbtxbin/hero.png")->note.empty());
+    CHECK(first_pixel(member(made, 1), "hero") == 0xFF00004D);
+  }
+  {
+    // A mod's own file with other colours gets them too, but not where the
+    // mod says itself what the description is.
+    Fixture f(rom_with(0));
+    const Bytes other = bd_test::nitro_file("BTX0", {bd_test::one_texture("hero", {{"hero_pl", {0, 5, 0, 0}}})});
+    f.put("m/files/flmodel/hero.narc/mdl.nsbtxbin", other);
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file(path);
+    CHECK(!description(made) && unpacked(member(made, 1)) == other);
+    f.put("m/files/flmodel/hero.narc/mdl.mdlr", unpacked(member(f.original(path), 0)));
+    const Replacements both(f.rom, f.find().mods);
+    CHECK(description(Game(f.rom, both.patches()).file(path)) == 1u);
+  }
+  {
+    // One mod with both, the picture first by its path: it goes into the file.
+    Fixture f(rom_with(2));
+    f.put("m/files/flmodel/hero.narc/0001/moss.png", png_of(8, 8, kGreen));
+    f.put("m/files/flmodel/hero.narc/mdl.nsbtxbin",
+          bd_test::nitro_file("BTX0", {bd_test::one_texture("moss", {{"moss_pl", {0, 5, 0, 0}}})}));
+    const Replacements files(f.rom, f.find().mods);
+    CHECK(files.used().size() == 2 && files.problems().empty());
+    CHECK(first_pixel(member(Game(f.rom, files.patches()).file(path), 1), "moss") == kGreen);
+  }
+  {
+    // One that has its own already; and the files of the shared ones.
+    Fixture f(rom_with(2));
+    f.put("m/files/flmodel/hero.narc/0001/hero.png", png_of(8, 8, kBlue));
+    f.put("m/files/flmodel/pltttest1.nsbtx/many.png", png_of(8, 8, kBlue));
+    const Replacements files(f.rom, f.find().mods);
+    CHECK(files.replaced().size() == 1 && files.used()[0].note.empty());
+    CHECK(any_has(files.problems(), "the game takes only the palette from flmodel/pltttest1.nsbtx"));
+  }
+}
+
+TEST(mods_textures_with_any_damage) {
+  // The game's file and the picture, damaged.
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  const Bytes good = png_of(8, 8, kBlue);
+  bd_test::for_damaged_copies(good, 60, 5, [&](const Bytes& png) {
+    f.put("m/files/map/field/field.nsbtx/stone.png", png);
+    const Replacements files(f.rom, f.find().mods);
+    CHECK(files.used().size() + files.problems().size() == 1);
+  });
+  f.put("m/files/flmodel/hero.narc/0001/hero.png", good);
+  bd_test::for_damaged_copies(unpacked(character(1)), 300, 6, [&](const Bytes& archive) {
+    const Rom rom = Rom::from_bytes(image_with({{"flmodel/hero.narc", archive}})).value();
+    const Replacements files(rom, f.find().mods);
+    CHECK(files.used().size() <= 1);
+  });
 }

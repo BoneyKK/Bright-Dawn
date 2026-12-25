@@ -1,6 +1,6 @@
 # Test support: a synthetic ROM builder and reference encoders. No game data is
 # involved; every ROM the tests use is generated here.
-add_library(bd_test_support STATIC codecs.cpp rom_builder.cpp)
+add_library(bd_test_support STATIC codecs.cpp nitro_writer.cpp rom_builder.cpp)
 target_include_directories(bd_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bd_test_support PUBLIC bd_rom)
 
@@ -54,6 +54,13 @@ add_executable(bd_tests
   test_user_settings.cpp
   test_video_memory.cpp
   test_font.cpp
+  test_export.cpp
+  test_png_reader.cpp
+  test_model.cpp
+  test_skeletal_animation.cpp
+  test_sound_files.cpp
+  test_texture_set.cpp
+  test_texture_paint.cpp
   test_formats.cpp
   test_debug_tools.cpp
   test_frame_log.cpp
@@ -65,10 +72,11 @@ add_executable(bd_tests
   test_math_unit.cpp
   test_mods.cpp
   test_narc.cpp
+  test_pack.cpp
   test_rom.cpp
 )
 target_compile_definitions(bd_tests PRIVATE BD_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
-target_link_libraries(bd_tests PRIVATE bd_test_support bd_mods bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_debug bd_asset_dump)
+target_link_libraries(bd_tests PRIVATE bd_test_support bd_mods bd_audio bd_platform bd_nds bd_gfx bd_input bd_game bd_ui bd_assets bd_game_files bd_debug bd_asset_dump)
 add_test(NAME unit COMMAND bd_tests)
 
 # End-to-end checks of the command-line tool against a generated ROM.
@@ -77,7 +85,8 @@ target_link_libraries(make_test_rom PRIVATE bd_test_support)
 
 set(BD_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli)
 add_test(NAME cli_make_rom
-  COMMAND make_test_rom ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/other_game.nds)
+  COMMAND make_test_rom ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/other_game.nds
+    ${BD_TEST_DIR}/with_3d_files.nds)
 set_tests_properties(cli_make_rom PROPERTIES FIXTURES_SETUP test_roms)
 
 function(bd_cli_test name)
@@ -153,6 +162,19 @@ bd_cli_test(cli_extract_missing_path extract ${BD_TEST_DIR}/dark_dawn_like.nds
 set_tests_properties(cli_extract_missing_path PROPERTIES
   PASS_REGULAR_EXPRESSION "no such file in the ROM")
 
+# The game's textures, models and sounds as files other programs open.
+bd_cli_test(cli_export export ${BD_TEST_DIR}/with_3d_files.nds / ${BD_TEST_DIR}/exported)
+set_tests_properties(cli_export PROPERTIES FIXTURES_SETUP exported
+  PASS_REGULAR_EXPRESSION "6 texture.s.\n +6 model.s. with 4 animation.s.\n +2 sampled sound.s. and 1 stream.*for your own use only")
+add_test(NAME cli_export_says_whose_it_is
+  COMMAND ${CMAKE_COMMAND} -E cat "${BD_TEST_DIR}/exported/READ ME.txt")
+set_tests_properties(cli_export_says_whose_it_is PROPERTIES FIXTURES_REQUIRED exported
+  PASS_REGULAR_EXPRESSION "for your own use only. Do not share them")
+bd_cli_test(cli_export_missing_path export ${BD_TEST_DIR}/with_3d_files.nds no/such ${BD_TEST_DIR}/exported_none)
+set_tests_properties(cli_export_missing_path PROPERTIES PASS_REGULAR_EXPRESSION "no such file or folder in the ROM")
+bd_cli_test(cli_export_needs_a_folder export ${BD_TEST_DIR}/with_3d_files.nds /)
+set_tests_properties(cli_export_needs_a_folder PROPERTIES PASS_REGULAR_EXPRESSION "a folder to write to")
+
 # Which files a mod replaces, and what of it is not used.
 file(WRITE ${BD_TEST_DIR}/mods/signs/mod.ini "name = Signs\nversion = 1.0\n")
 file(WRITE ${BD_TEST_DIR}/mods/signs/files/readme.txt "hello from a mod")
@@ -162,6 +184,25 @@ set_tests_properties(cli_mods PROPERTIES
   PASS_REGULAR_EXPRESSION "no/such.bin is not used: the game has no such file.*readme.txt: 16 bytes from Signs in place of 5.*1 file.s. replaced, 1 problem")
 bd_cli_test(cli_mods_one mods ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/mods/signs)
 set_tests_properties(cli_mods_one PROPERTIES PASS_REGULAR_EXPRESSION "1 file.s. replaced, 0 problem")
+
+# The members of archives, as `extract --members` lays them out, are a mod.
+bd_cli_test(cli_extract_members extract ${BD_TEST_DIR}/dark_dawn_like.nds --members --out ${BD_TEST_DIR}/members
+  model/hero.cbarc model/packed.narc)
+set_tests_properties(cli_extract_members PROPERTIES PASS_REGULAR_EXPRESSION "Wrote 4 file" FIXTURES_SETUP extracted_members)
+bd_cli_test(cli_mods_members mods ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/members)
+set_tests_properties(cli_mods_members PROPERTIES FIXTURES_REQUIRED extracted_members
+  PASS_REGULAR_EXPRESSION "model/packed.narc/0000.bin: 124 bytes.*2 file.s. replaced, 0 problem")
+
+bd_cli_test(cli_pack pack lz40 ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${BD_TEST_DIR}/packed.lz)
+set_tests_properties(cli_pack PROPERTIES PASS_REGULAR_EXPRESSION "bytes, [0-9]+ before"
+  FIXTURES_REQUIRED no_packed_file FIXTURES_SETUP packed_file)
+add_test(NAME cli_pack_clean COMMAND ${CMAKE_COMMAND} -E rm -f ${BD_TEST_DIR}/packed.lz)
+set_tests_properties(cli_pack_clean PROPERTIES FIXTURES_SETUP no_packed_file)
+bd_cli_test(cli_pack_does_not_overwrite pack lz40 ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${BD_TEST_DIR}/packed.lz)
+set_tests_properties(cli_pack_does_not_overwrite PROPERTIES PASS_REGULAR_EXPRESSION "is there already"
+  FIXTURES_REQUIRED packed_file)
+bd_cli_test(cli_pack_unknown pack zip ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${BD_TEST_DIR}/packed.zip)
+set_tests_properties(cli_pack_unknown PROPERTIES PASS_REGULAR_EXPRESSION "unknown compression: zip")
 
 # The boot trace on the synthetic ROM, whose "program" is generated bytes: it
 # must load, run to its limit or to something unimplemented, and report.

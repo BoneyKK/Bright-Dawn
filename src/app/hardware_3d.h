@@ -35,6 +35,18 @@
 // capture (nds::HardwareScene::Texture::capture: the game reads a capture
 // back as a texture) is read from it at its resolution (shaders/scene.frag).
 //
+// A screen whose picture would come out as it is (the same scene as drawn,
+// the same 2D, capture, brightness and so on: Made has all that goes into
+// it) is not drawn again: the game makes a new 3D scene only every second
+// frame, and menus stand still. What is compared is contents, not hopes:
+// the inputs of the last picture are kept, and whatever cannot be compared
+// is drawn.
+//
+// A screen with only 2D on it (no scene, no kept capture, nothing at its
+// sides) has no more to show than the DS's 256 by 192 pixels: it is made that
+// size (small()), and enlarged to the resolution of the others, each of its
+// pixels a block, only where the window needs it so (whole()).
+//
 // Widescreen (set_wide): the scene, from the geometry engine's wide frame
 // (nds::HardwareScene::wide), is drawn wider than the DS's screen, as the
 // aspect (nds::WideAspect, 16:9 or 16:10) makes it (picture_width()), the
@@ -169,11 +181,36 @@ class Hardware3D {
   // DisplayEngine::kCapturedBelow, as `lines` map it. With neither, nothing
   // is put in. The texture to show; null if it could not be made (`failed`)
   // or, without the scene, that capture is not kept.
+  // The texture is picture_width() by 192 * scale; or 256 by 192, where
+  // small() then says so.
   // `amount`, where not negative: how far the brightness goes, in
   // sixteenths, in place of the register's (blended by time).
   SDL_Texture* draw(int which, const Picture& picture, const nds::HardwareScene* scene, std::uint64_t capture,
                     const nds::CaptureLines* lines, std::uint16_t brightness, int scale, bool& failed,
                     float amount = -1.0f);
+  // Whether the last picture draw() made of screen `which` is of the DS's
+  // size, the DS's screen alone: only 2D is on it.
+  bool small(int which) const { return small_[static_cast<std::size_t>(which & 1)]; }
+  // The last picture draw() made of screen `which` as large as the others,
+  // enlarged (without smoothing) if it is small(): the very pixels compose
+  // would have made at that size. Null if it cannot be made.
+  SDL_Texture* whole(int which);
+  // The scale the pictures are made at; 0 before the first.
+  int scale() const { return scale_; }
+  // Whether the last draw() of screen `which` gave the picture made before,
+  // because all that goes into it was the same.
+  bool reused(int which) const { return reused_[static_cast<std::size_t>(which & 1)]; }
+  // The pictures made are not to be used again (the graphics device was
+  // reset; tests that want one drawn anew).
+  void forget_screens() {
+    for (Made& m : made_) m.valid = false;
+    smaller_from_ = {};
+  }
+  // To check the above (--check-2d): a picture that would be used again is
+  // drawn anew and compared with it; one that differs is logged, and counted.
+  void set_check_reuse(bool on) { check_reuse_ = on; }
+  std::uint64_t reuses_checked() const { return reuses_checked_; }
+  std::uint64_t reuses_wrong() const { return reuses_wrong_; }
   // The same with the processor's picture.
   SDL_Texture* draw(int which, const std::vector<std::uint32_t>& screen, const nds::HardwareScene* scene,
                     std::uint64_t capture, const nds::CaptureLines* lines, std::uint16_t brightness, int scale,
@@ -199,6 +236,10 @@ class Hardware3D {
   // uploaded, as red, green, blue and the mark (bits 24 to 31 of nds::
   // DisplayEngine's colours) bytes, red lowest, 256 by 192.
   bool read_2d(std::vector<std::uint32_t>& pixels);
+  // For tests and checks: what the last scene drawn holds for each pixel
+  // but its colour, as large as its pictures: its depth and whether it takes
+  // fog, and its opaque polygon's number and edge (shaders/scene.frag).
+  bool read_marks(std::vector<std::uint32_t>& depths, std::vector<std::uint32_t>& numbers);
   // For tests and checks, widescreen: the main engine's sides as the last
   // picture with its lines drew them (engine2d.frag), as read_2d() has the
   // screen: of each line nds::DisplayEngine::kSideColumns left of the
@@ -210,6 +251,11 @@ class Hardware3D {
     for (Kept& k : kept_) k.number = 0;
     for (Kept& k : chain_) k.number = 0;
     capture_marks_.clear();
+    // Its scenes and the versions of its video memory start again too.
+    blurred_from_ = 0;
+    scene_drawn_ = 0;
+    video_versions_.clear();
+    forget_screens();
   }
   // For tests and checks: the last scene as the compute shaders drew it, as
   // the processor would (six bits each of red, green, blue and alpha, plus
@@ -279,7 +325,50 @@ class Hardware3D {
   struct Kept {
     SDL_GPUTexture* texture = nullptr;
     std::uint64_t number = 0;  // 0 for none.
+    std::uint64_t contents = 0;  // Another number each time it is made.
   };
+
+  // All that went into the last picture of a screen, to tell whether the
+  // next would be the same (update_made()). Contents that are large are
+  // named by a number that changes with them, where there is one.
+  struct Made {
+    bool valid = false;  // The picture is there, and made of this.
+    // As draw() works them out: whether there is a scene or a capture, the
+    // brightness, the effects.
+    ComposeUniforms uniforms{};
+    bool marks = false, small = false;
+    // The scene in scene_target_ and what was made of it (0 for none), and
+    // where its outlines are.
+    std::uint64_t scene = 0;
+    bool outlined = false;
+    std::array<std::uint32_t, 4> outline_bounds{};
+    std::array<std::int16_t, 192> scroll_3d{};
+    // The capture put in (Kept::contents), and its map.
+    std::uint64_t put = 0;
+    std::array<float, 192 * 8> put_map{};
+    // The 2D: the processor's pixels, or the engine's lines with the parts
+    // of video memory that engine reads.
+    bool by_lines = false, second_engine = false, with_sides = false;
+    std::vector<std::uint32_t> pixels, sides;
+    std::array<std::uint32_t, nds::Frame2D::kHeight * nds::Frame2D::kWords> lines{};
+    std::array<std::uint32_t, nds::Frame2D::kHudWords> hud{};
+    std::vector<std::uint8_t> palettes, sprites;
+    std::array<std::uint32_t, nds::VideoMemory::kLayoutEntries> layout{};
+    std::array<std::uint32_t, nds::VideoMemory::kAllPages> versions{};
+    // nds::Video2D::changes in those pages: the block (from bit 8) and the
+    // line, and what the block then holds.
+    std::vector<std::uint32_t> changed_blocks;
+    std::vector<std::uint8_t> changed_contents;
+  };
+  // Makes `made` say what is given; false if it was so already, in all
+  // parts, so that the picture made then is the one to be made now.
+  bool update_made(Made& made, const Picture& picture, const nds::HardwareScene* scene, const Kept* put,
+                   const ComposeUniforms& uniforms, bool marks, bool small) const;
+  // A render pass into `colours`, counted for the frame log: `pixels` in
+  // each of them.
+  static SDL_GPURenderPass* begin_pass(SDL_GPUCommandBuffer* commands, const SDL_GPUColorTargetInfo* colours,
+                                       std::uint32_t count, const SDL_GPUDepthStencilTargetInfo* depth,
+                                       std::uint64_t pixels);
 
   bool ready(int scale);
   // Whether the effects made from kept captures are drawn in their modern
@@ -309,10 +398,10 @@ class Hardware3D {
   // there, with `second` as its second source (`bank` uploaded to bank_
   // first, if given), as `uniforms` say.
   // Without `marks`, the 2D picture's marks are left out (nothing is put
-  // in).
+  // in). `small`: `target` is 256 by 192, for the DS's screen alone.
   bool run(const nds::HardwareScene* scene, const Picture& picture, SDL_GPUTexture* put, SDL_GPUTexture* second,
            const std::vector<std::uint32_t>* bank, SDL_GPUTexture* target, const ComposeUniforms& uniforms,
-           bool marks = true);
+           bool marks = true, bool small = false);
   // Draws the scene's polygons as the DS does (shaders/raster.comp), then
   // finishes them (shaders/finish.comp), into finished_.
   void rasterize_scene(SDL_GPUCommandBuffer* commands, const nds::HardwareScene& scene);
@@ -322,6 +411,9 @@ class Hardware3D {
   void find_edges(SDL_GPUCommandBuffer* commands, const nds::HardwareScene& scene,
                   const std::array<std::uint32_t, 4>& area);
   bool make_targets(int scale);
+  // `texture` as one of the renderer's, `width` by `height`; null if it
+  // cannot be made.
+  SDL_Texture* as_shown(SDL_GPUTexture* texture, int width, int height) const;
   void release_targets();
   // A place in the atlas for a texture, or false when it is full.
   bool allocate(int width, int height, Place& place);
@@ -335,9 +427,10 @@ class Hardware3D {
   // nds::HardwareScene::Kind, times two (nearer only, or as near too), then
   // one for opaque runs nothing of which is left out (Run::whole; nearer
   // only), and the same again from kScenePipelines / 2 on for scenes with
-  // depths by w. False if one could not be made.
+  // depths by w. Without `colour`, they draw into the fog marks and the
+  // numbers alone. False if one could not be made.
   static constexpr int kScenePipelines = 34, kWholePipeline = 16;
-  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines]);
+  bool make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphicsPipeline* (&out)[kScenePipelines], bool colour = true);
   // Whether depths by w are kept as 1 / w, the nearest the largest: they go
   // in proportion across the screen, so the graphics hardware has them
   // before the scene shader runs and need not run it for a pixel behind
@@ -365,11 +458,18 @@ class Hardware3D {
   SDL_GPUGraphicsPipeline* resolve_pipeline_ = nullptr;   // shaders/resolve.frag
   SDL_GPUGraphicsPipeline* blur_pipeline_ = nullptr;      // shaders/blur.frag
   // Kept for the MSAA pipelines, made when asked for (set_anti_aliasing).
+  // The last three do not work out the colour.
   SDL_GPUShader* scene_vertex_shader_ = nullptr;
   SDL_GPUShader* scene_fragment_shader_ = nullptr;
   SDL_GPUShader* scene_depth_shader_ = nullptr;  // The same, working out the depth itself.
   SDL_GPUShader* scene_whole_shader_ = nullptr;  // The same, leaving no pixel out.
+  SDL_GPUShader* marks_fragment_shader_ = nullptr;
+  SDL_GPUShader* marks_depth_shader_ = nullptr;
+  SDL_GPUShader* marks_whole_shader_ = nullptr;
   SDL_GPUGraphicsPipeline* msaa_pipelines_[kScenePipelines] = {};  // As scene_pipelines_, with msaa_samples_ points.
+  // For the pass before those: as scene_pipelines_, without the colour,
+  // which theirs is taken for.
+  SDL_GPUGraphicsPipeline* marks_pipelines_[kScenePipelines] = {};
   int msaa_samples_ = 1;
   SDL_GPUTexture* msaa_colour_ = nullptr;   // MSAA: the scene's colour, depths, numbers and depth
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the
@@ -442,6 +542,19 @@ class Hardware3D {
   SDL_GPUTexture* depth_ = nullptr;
   std::array<SDL_GPUTexture*, 2> outputs_{};  // For the top and the bottom screen,
   std::array<SDL_Texture*, 2> shown_{};       // as textures of the renderer.
+  // The same at the DS's size, for those that are small(); and whether
+  // outputs_ has that picture too, enlarged (whole()), over what shade of
+  // grey at the sides.
+  std::array<SDL_GPUTexture*, 2> small_outputs_{};
+  std::array<SDL_Texture*, 2> small_shown_{};
+  std::array<bool, 2> small_{}, enlarged_{};
+  std::array<float, 2> small_sides_{};
+  std::array<Made, 2> made_{};                // What they were made of,
+  std::array<bool, 2> reused_{};              // and whether draw() last gave them again.
+  std::array<std::uint64_t, 2> picture_{};    // Another number for each picture made, for downscaled().
+  std::uint64_t contents_ = 0;                // The last number given to a picture or a kept capture.
+  bool check_reuse_ = false;
+  std::uint64_t reuses_checked_ = 0, reuses_wrong_ = 0;
   std::array<Kept, kConsoleKept + 1> kept_{};
   // Frame rate: the captures made between the game's (capture_between()),
   // the last at chain_at_, and the numbers they are given: apart from the
@@ -454,6 +567,13 @@ class Hardware3D {
   std::array<SDL_GPUTexture*, 2> smaller_{};
   std::array<SDL_Texture*, 2> smaller_shown_{};
   std::array<std::array<int, 2>, 2> smaller_size_{};
+  // And which picture (0 for none) and which of its columns they are of.
+  struct Smaller {
+    std::uint64_t picture = 0;
+    float from_x = 0, from_w = 0;
+    bool operator==(const Smaller&) const = default;
+  };
+  std::array<Smaller, 2> smaller_from_{};
   // blurred()'s picture, of the capture numbered blurred_from_ (0 for none)
   // by blurred_by_; and its picture blurred across only.
   SDL_GPUTexture* blurred_ = nullptr;
@@ -476,6 +596,7 @@ class Hardware3D {
   bool atlas_full_noted_ = false;
   int log_compose_column_ = 0;  // The frame log's column for the next compose.
   std::uint64_t scene_drawn_ = 0;  // The serial of the scene in scene_target_; 0 for none.
+  std::uint64_t scene_passes_ = 0;  // Scenes drawn: another number for each time scene_target_ is.
   std::vector<std::uint32_t> pending_;  // Indices of the scene's textures to upload.
 };
 

@@ -6,6 +6,7 @@
 
 #include "debug/frame_log.h"
 #include "nds/texture_filter.h"
+#include "nds/texture_formats.h"
 
 namespace bd::nds {
 
@@ -18,30 +19,13 @@ using Vertex = GeometryEngine::Vertex;
 
 constexpr u32 kAlphaMask = 0x3Fu << 18;
 
-u32 alpha_of(u32 colour) { return (colour >> 18) & 0x3F; }
-u32 part_of(u32 colour, unsigned shift) { return (colour >> shift) & 0x3F; }
+using texture_formats::alpha_of;
+using texture_formats::colour_between;
+using texture_formats::linear;
+using texture_formats::part_of;
+using texture_formats::six_bits_each;
 
-// Five bits each of red, green, blue and alpha (alpha from bit 15) made six:
-// doubled, and one more unless zero.
-u32 six_bits_each(u32 colour) {
-  u32 result = 0;
-  for (unsigned i = 0; i < 4; ++i) {
-    u32 part = ((colour >> (5 * i)) & 0x1F) * 2;
-    if (part != 0) ++part;
-    result |= part << (6 * i);
-  }
-  return result;
-}
-
-// The value at `x` on the way from `v1` at `x1` to `v2` at `x2`.
-u32 linear(u32 v1, u32 v2, u32 x1, u32 x, u32 x2) {
-  if (x <= x1) return v1;
-  if (x >= x2) return v2;
-  if (v1 <= v2) return v1 + (v2 - v1) * (x - x1) / (x2 - x1);
-  return v2 + (v1 - v2) * (x2 - x) / (x2 - x1);
-}
-
-// The same, worked out from the other end.
+// As linear(), worked out from the other end.
 u32 linear_reversed(u32 v1, u32 v2, u32 x1, u32 x, u32 x2) {
   if (x <= x1) return v1;
   if (x >= x2) return v2;
@@ -53,13 +37,6 @@ u32 linear_reversed(u32 v1, u32 v2, u32 x1, u32 x, u32 x2) {
 u32 by_factor(u32 factor, u32 shift, u32 v1, u32 v2) {
   if (v1 <= v2) return v1 + (((v2 - v1) * factor) >> shift);
   return v2 + (((v1 - v2) * ((1u << shift) - factor)) >> shift);
-}
-
-// Red, green and blue on the way from `c1` to `c2`; the larger alpha.
-u32 colour_between(u32 c1, u32 c2, u32 x1, u32 x, u32 x2) {
-  u32 result = std::max(alpha_of(c1), alpha_of(c2)) << 18;
-  for (unsigned shift = 0; shift < 18; shift += 6) result |= linear(part_of(c1, shift), part_of(c2, shift), x1, x, x2) << shift;
-  return result;
 }
 
 }  // namespace
@@ -249,12 +226,10 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
   // What the texture is made of: its bytes and its palette's, hashed.
   const VideoMemory& video = *video_;
   u64 hash = hashed(hashed(0xCBF29CE484222325ull, word), shape.palette_address);
-  static constexpr u32 kBits[8] = {0, 8, 2, 4, 8, 2, 8, 16};
   const u32 texels = static_cast<u32>(shape.size_s * shape.size_t_);
-  const u32 bytes = texels * kBits[shape.format] / 8;
+  const u32 bytes = texels * texture_formats::kBits[shape.format] / 8;
   for (u32 i = 0; i < bytes; ++i) hash = hashed(hash, static_cast<u32>(video.texture(shape.texture_address + i)));
-  static constexpr u32 kColours[8] = {0, 32, 4, 16, 256, 0, 8, 0};
-  u32 colours = kColours[shape.format];
+  u32 colours = texture_formats::kColours[shape.format];
   if (shape.format == 5) {
     // The table of each block of four by four texels, and the palette as
     // far as the table reaches into it.
@@ -275,9 +250,7 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
     auto pixels = std::make_shared<std::vector<u32>>(texels);
     for (int t = 0; t < shape.size_t_; ++t) {
       for (int s = 0; s < shape.size_s; ++s) {
-        const u32 c = texel(shape, s, t);
-        (*pixels)[static_cast<std::size_t>(t * shape.size_s + s)] =
-            eight_bits(c) | eight_bits(c >> 6) << 8 | eight_bits(c >> 12) << 16 | eight_bits(c >> 18) << 24;
+        (*pixels)[static_cast<std::size_t>(t * shape.size_s + s)] = texture_formats::eight_bits_each(texel(shape, s, t));
       }
     }
     decoded_bytes_ += std::size_t{texels} * 4;
@@ -1166,77 +1139,13 @@ std::uint32_t PolygonRenderer::texel(const Shape& shape, int s, int t) const {
     t = std::clamp(t, 0, shape.size_t_ - 1);
   }
 
-  const u32 at_texel = static_cast<u32>(t * shape.size_s + s);
-  // A colour of the palette, 16 bits, or -1 where no bank is.
-  const auto palette = [&](u32 base, u32 index) {
-    const int low = video_->texture_palette(base + index * 2), high = video_->texture_palette(base + index * 2 + 1);
-    return low < 0 || high < 0 ? -1 : low | high << 8;
-  };
-  const auto opaque = [](int colour) { return six_bits_each((0x1Fu << 15) | (static_cast<u32>(colour) & 0x7FFF)); };
-
-  switch (shape.format) {
-    case 1:    // Five bits of colour number, three of alpha.
-    case 6: {  // Three bits of colour number, five of alpha.
-      const int data = video_->texture(shape.texture_address + at_texel);
-      if (data < 0) return 0;
-      const u32 byte = static_cast<u32>(data);
-      const u32 number = shape.format == 1 ? byte & 0x1F : byte & 0x07;
-      const u32 raw = byte >> (shape.format == 1 ? 5 : 3);
-      const u32 alpha = shape.format == 1 ? raw * 4 + raw / 2 : raw;
-      const int colour = palette(shape.palette_address, number);
-      if (colour < 0) return 0;
-      return six_bits_each((alpha << 15) | (static_cast<u32>(colour) & 0x7FFF));
-    }
-    case 2:    // Four colours: two bits a texel.
-    case 3:    // 16 colours: four bits.
-    case 4: {  // 256 colours: eight bits.
-      const unsigned bits = shape.format == 2 ? 2 : shape.format == 3 ? 4 : 8;
-      const unsigned in_a_byte = 8 / bits;
-      const int data = video_->texture(shape.texture_address + at_texel / in_a_byte);
-      if (data < 0) return 0;
-      const u32 number = (static_cast<u32>(data) >> ((static_cast<u32>(s) % in_a_byte) * bits)) & ((1u << bits) - 1);
-      if (shape.transparent_0 && number == 0) return 0;
-      const int colour = palette(shape.palette_address, number);
-      return colour < 0 ? 0 : opaque(colour);
-    }
-    case 5: {
-      // Blocks of four by four texels, two bits a texel, with four colours a
-      // block. Which colours, and how the last two are made, is in a second
-      // table, in the second texture slot.
-      const u32 block = static_cast<u32>((t / 4) * (shape.size_s / 4) + s / 4);
-      const int data = video_->texture(shape.texture_address + block * 4 + static_cast<u32>(t % 4));
-      if (data < 0) return 0;
-      const u32 number = (static_cast<u32>(data) >> ((s % 4) * 2)) & 3;
-      const u32 table = 0x20000 + (shape.texture_address % 0x20000) / 2 + (shape.texture_address / 0x20000 == 2 ? 0x10000 : 0);
-      const int low = video_->texture(table + block * 2), high = video_->texture(table + block * 2 + 1);
-      if (low < 0 || high < 0) return 0;
-      const u32 entry = static_cast<u32>(low | high << 8);
-      const u32 base = shape.palette_address + (entry & 0x3FFF) * 4;
-      const auto colour = [&](u32 index) {
-        const int c = palette(base, index);
-        return c < 0 ? 0 : opaque(c);
-      };
-      if (palette(base, number) < 0) return 0;
-      switch (entry >> 14) {
-        case 0: return number == 3 ? 0 : colour(number);
-        case 1:
-          if (number == 2) return colour_between(colour(0), colour(1), 0, 1, 2);
-          return number == 3 ? 0 : colour(number);
-        case 2: return colour(number);
-        default:
-          if (number == 2) return colour_between(colour(0), colour(1), 0, 3, 8);
-          if (number == 3) return colour_between(colour(0), colour(1), 0, 5, 8);
-          return colour(number);
-      }
-    }
-    default: {  // Colours as such, 16 bits a texel; the top bit is the alpha.
-      const u32 address = shape.texture_address + at_texel * 2;
-      const int low = video_->texture(address), high = video_->texture(address + 1);
-      if (low < 0 || high < 0) return 0;
-      const u32 colour = static_cast<u32>(low | high << 8);
-      return six_bits_each(((colour & 0x8000) != 0 ? 0x1Fu << 15 : 0u) | (colour & 0x7FFF));
-    }
-  }
+  // Format 5's table is in the second texture slot.
+  const u32 table = 0x20000 + (shape.texture_address % 0x20000) / 2 + (shape.texture_address / 0x20000 == 2 ? 0x10000 : 0);
+  return texture_formats::texel(
+      shape.format, static_cast<u32>(shape.size_s), static_cast<u32>(s), static_cast<u32>(t), shape.transparent_0,
+      [&](u32 at) { return video_->texture(shape.texture_address + at); },
+      [&](u32 at) { return video_->texture(table + at); },
+      [&](u32 at) { return video_->texture_palette(shape.palette_address + at); });
 }
 
 }  // namespace bd::nds

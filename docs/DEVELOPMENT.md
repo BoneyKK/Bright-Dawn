@@ -385,7 +385,8 @@ hardware then draws the two 2D engines' pictures too, as the processor would,
 except in frames where a display capture needs the processor's; *2D by the
 processor* (the launcher's Debug page) or `--processor-2d` leaves them to the
 processor, and `--check-2d` has the processor draw them as well and logs the
-frames whose pictures differ. Either way the 3D layer is moved across by
+frames whose pictures differ (and it draws anew each screen that would be
+shown again as it is, below, and logs one that has changed). Either way the 3D layer is moved across by
 background 0's scroll (BG0HOFS, nine bits with a sign; its scroll down does
 nothing), line by line, as the DS moves it (GBATEK; melonDS's
 `GPU3D::GetLine`): the 3D picture is 256 pixels of a ring of 512, so a
@@ -420,11 +421,12 @@ the DS blends a polygon's edge pixels by how much of them it covers) is
 left out. *Anti-aliasing* (Settings, Graphics; `--anti-aliasing`: `off`,
 the default, `msaa2`, `msaa4` or `msaa8`) smooths those edges in its place
 with MSAA, above 1x and in widescreen (at 1x without widescreen the DS's own
-smoothing is drawn, as the game asks): the scene's colours are drawn a
-second time into targets with 2, 4 or 8 points a pixel (`msaa_colour_` and
-the rest in `hardware_3d.h`), and resolved (averaged) into the scene's
-colour target. The depths and polygon numbers stay as one point a pixel
-draws them, so fog and outlines are as without it. The numbers' alpha (1
+smoothing is drawn, as the game asks): the scene is drawn a second time,
+into targets with 2, 4 or 8 points a pixel (`msaa_colour_` and the rest in
+`hardware_3d.h`), whose colours are resolved (averaged) into the scene's
+colour target. The depths and polygon numbers stay as the first pass draws
+them, one point a pixel, so fog and outlines are as without it; that pass
+leaves out the colour (`scene.frag` with `NO_COLOUR`). The numbers' alpha (1
 where an opaque polygon is drawn) is resolved too, into `coverage_`: how
 much of each pixel opaque polygons cover; and their blue (1 where anything
 of the scene is, translucent polygons too): how much of it the scene covers
@@ -1278,6 +1280,91 @@ the game's functions in place of the translated ones would therefore save
 less than 1 % of the time, and none was made: the time is in the graphics
 work, which a graphics card does in a small part of a frame.
 
+### Work the GPU is spared
+
+The amounts below are passes and pixels, not times: they are the same on
+every machine. The frame log counts them for each frame: `gpu_passes` (what
+`Hardware3D` draws; not copies, nor SDL's drawing into the window),
+`gpu_pixels` (the pixels of the pictures those passes draw into, each point
+of a pixel with MSAA) and `screens_reused`.
+
+- **A screen that would come out as it is, is not drawn again.** The game
+  makes a new 3D scene every second frame at most, and menus and the other
+  screen often stand still, but each screen was drawn each frame.
+  `Hardware3D::draw()` now keeps what the last picture of each screen was
+  made of (`Made`) and gives that picture again when all of it is the same
+  (`update_made()`): then nothing goes up, and neither the 2D pass (49,152
+  pixels) nor compose (49,152 times the scale squared; 786,432 at 4x) runs.
+  The picture made smaller for the window (`downscaled()`) and the one
+  enlarged for *Sharp pixels, smooth edges* are kept with it.
+  What is compared:
+
+  | What goes in | Compared as |
+  | --- | --- |
+  | The 3D scene, its fog, depths, numbers, coverage and outlines | the scene's serial, and which drawing of it the targets hold |
+  | The capture put in | a number given each time a capture is made; its map line by line |
+  | The processor's 2D and its sides | pixel by pixel |
+  | The 2D the GPU draws: registers of each line, palettes, sprites, the HUD's moves | byte by byte |
+  | Video memory | where the pages the engine reads are, and their versions (`Video2D::versions`, which change with a page's contents: the game's menus write the same again each frame); and what changed there while the lines were drawn: the blocks, their lines and contents |
+  | Brightness (also by time, *Frame rate*), effects, the 3D layer's scroll | byte by byte |
+  | Scale, aspect, MSAA | new targets forget the pictures; so do another console and a reset of the graphics device |
+
+  Only the contents count, not the frame or the packet they come in, so
+  frames left out with *Worker threads* change nothing. A capture is always
+  made. What is compared or copied for a screen is at most the 2D's own
+  bytes (about 25 KB of lines and tables, or 264 KB of the processor's
+  pixels), less than was sent to the GPU for it before.
+  `tests/test_hardware_3d.cpp` changes each of these alone and compares
+  the picture with one drawn anew, and checks that no pass runs with
+  nothing changed. In the game (the European release, a new game, 4x, 61 to
+  101 frames of each scene; compose passes, of those without the reuse):
+
+  | Scene | Left out | All passes |
+  | --- | --- | --- |
+  | The makers' logos | 87 of 162 | 492 to 318 |
+  | The title | 74 of 202 | 277 to 179 |
+  | The menu before the name entry | 90 of 122 | 275 to 95 |
+  | The name entry | 285 of 384 | 865 to 295 |
+  | The story's first page | 120 of 162 | 242 to 122 |
+  | The story's end, and the title again | 90 of 182 | 231 to 141 |
+  | The first field scenes (2D on the top screen moves) | 65 of 264 | 796 to 666 |
+  | There, with a tip over the field | 69 of 142 | 415 to 277 |
+  | There, with talk | 30 of 122 | 368 to 308 |
+  | All | 910 of 1742 | 3961 to 2401 |
+
+  The window's pictures (every third frame) were the same with the reuse,
+  without it, and by the version before it. Of the rest of the game nothing
+  was measured (battles, menus on the field).
+
+- **A screen with only 2D on it is made at the DS's size.** With no scene,
+  no kept capture and nothing at a wide picture's sides, compose has only
+  the DS's 256 by 192 pixels to show, but drew them at the 3D's scale.
+  Now it draws 49,152 pixels, not that times the scale squared
+  (`Hardware3D::small()`). In the window (`GameScreen::draw()`) that
+  picture is shown as it is, without smoothing, where every filter shows
+  each of its pixels as a plain block: at whole-number scales, on whole
+  window pixels (`gfx::shows_blocks()`; the default, *Scaling: whole
+  numbers*). Elsewhere (*Fill the window*, or bilinear with the 3D at a
+  lower scale than the window's) the filters mix neighbours by the size of
+  the picture they are given, so it is first enlarged to the size of the
+  others, each pixel a block (`Hardware3D::whole()`): a copy in place of
+  compose's work for each pixel, and the same picture. A copy of a wide
+  picture clears its sides first, as a pass of its own: SDL 3.4's Vulkan
+  blit, asked to clear and to cycle its target, clears one texture and
+  draws into another. `tests/test_hardware_3d.cpp` compares these with the
+  pictures composed at the full size, and what a window shows of them.
+
+- **With MSAA, the first pass of a scene leaves out the colour.** MSAA's
+  own pass draws all of the scene again and its colours replace the
+  first's. The first pass now has two targets, not three (the depths with
+  the fog marks, and the numbers): one write less for each pixel, and
+  786,432 pixels of a target less at 4x. Its shaders (`scene.frag` with
+  `NO_COLOUR`) work out only the alpha, by the same sums, as it says which
+  pixels are drawn: no toon table or kept capture is read, and no texture
+  at all for a decal or for a run nothing of which is left out (`whole`).
+  The depths, marks and numbers are the same, bit for bit
+  (`tests/test_hardware_3d.cpp`, 36 random scenes).
+
 ### The thread model
 
 Settings, Graphics, *Worker threads* (Auto, Off, 2, 4, 8; `--threads` for a
@@ -1555,9 +1642,53 @@ build/bdtool survey path/to/your-rom.nds
 | `info <rom>` | Header, program sizes, SDK version, and how the overlays are stored and whether they decode to the expected size |
 | `list <rom>` | Every file in the ROM file system |
 | `survey <rom>` | Classifies the contents by format, including archive members and compressed data, and summarises the overlays |
-| `extract <rom> [--out DIR] [--code] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads |
+| `extract <rom> [--out DIR] [--code] [--members] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads; with `--members`, an archive as a folder with its files in it |
+| `export <rom> PATH OUT` | Writes the textures, models, animations and sampled sounds of a file or folder of the ROM (`/` for all of it) as files other programs open ([below](#exporting-the-games-pictures-models-and-sounds)) |
 | `mods <rom> [FOLDER]` | Which of the game's files the mods in a folder (or one mod) replace, and what of them is not used and why ([MODS.md](MODS.md)) |
+| `pack <lz10\|lz11\|lz40> <file> <new file>` | Compresses a file the way the game's files are |
 | `boot <rom or code directory> [--instructions N]` | Runs the game's start-up code in the interpreter and reports what it asked of the machine. A development diagnostic; it does not run the game |
+
+### Exporting the game's pictures, models and sounds
+
+```bash
+build/bdtool export path/to/your-rom.nds model/btlchr/pc path/to/a/folder
+```
+
+**What it writes is the game's data, in another form. It is for your own use
+only: never put it in the repository, attach it to an issue or share it.**
+Choose a folder outside the repository. Each export has a `READ ME.txt` that
+says the same and lists what was left out.
+
+For each file of the ROM there is a folder with its path, and in it, for an
+archive, one for each of its files, by number:
+
+- 3D textures (`.nsbtx`, and those in models) as PNG pictures, once for each
+  palette the models beside them use them with. Painted over, they can go into
+  a mod ([MODS.md](MODS.md#textures-as-pictures)).
+- Models (`.nsbmd`, also in `.cbmdl` files) as glTF 2.0 (`.glb`), which Blender
+  opens, with skeleton, weights, materials, textures and the animations that
+  belong to them (`.nsbca`, also the battle characters' own kind). Which
+  animation is for which model no file says: it is the one beside it with its
+  name, or the only one with as many nodes.
+- Sampled sounds as WAV with their loop points: the wave archives' (`waves`)
+  and the streams (`streams`) of the sound archive. The music is not among
+  them: it is sequences, played with these waves (Debug, Dump assets records
+  it).
+
+Seen on the European ROM: the whole of it takes under a minute and gives
+20,921 textures, 5,337 models with 7,756 animations, 762 waves and 45 streams;
+no file failed, and every model passes the Khronos glTF validator. A sample of
+the pictures, models and animations was looked at. 38 animations have no model
+in the ROM.
+
+What is missing or different: parts that turn to the viewer stand still (1,020
+models have some), a texture that is turned on its model is not (376
+materials), texture, material and visibility animations are not read, and
+corners moved by more than four nodes keep the four largest shares (56 models).
+Meshes the game shows only at times are left out, unless a model has no others.
+Animations run at the 30 frames a second the game draws at, which is an
+assumption. Many long waves drift away from the middle, as on the console
+(`src/assets/sound_files.h`).
 
 ### How you can help
 
@@ -1606,7 +1737,9 @@ src/rom        ROM validation, file system, archives, decompression, format dete
 src/mods       Mods: their folders, and their files in the place of the game's
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
-src/assets     The game's own formats decoded: the menus' font and screen-sized pictures
+src/assets     The game's own formats decoded: the menus' font and screen-sized pictures; 3D
+               textures, models, animations and samples, and their export (bdtool export);
+               painted textures put back
 src/gfx        Where the screens go in a window; their pixels for the window system
 src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input

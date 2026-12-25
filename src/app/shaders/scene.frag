@@ -21,7 +21,7 @@
 // pixel stands for, the part of it the point is in. Its alpha is the
 // texel's, as are the texels the capture did not write.
 //
-// Compiled three times (tools/shaders/compile.py):
+// Compiled three times, and each again with NO_COLOUR (tools/shaders/compile.py):
 // - With WHOLE, for opaque polygons nothing of which is left out
 //   (nds::HardwareScene::Run::whole): the graphics hardware tests and keeps
 //   the depth first, and does not run this for a pixel behind what is drawn.
@@ -31,6 +31,9 @@
 //   pixel: for polygons drawn where they are as near, within the DS's
 //   margin, and where the depth buffer cannot hold depths by w
 //   (app/hardware_3d.h).
+// With NO_COLOUR, for the pass before MSAA's, which draws the colour: all
+// but the colour is as without it, the alpha worked out by the same sums,
+// as far as it says which pixels are drawn.
 #version 450
 
 layout(location = 0) in vec2 v_texel;
@@ -44,9 +47,14 @@ layout(location = 5) noperspective in vec2 v_place;
 // part's of the texture. This is taken where the polygon is.
 layout(location = 6) centroid in vec2 v_texel_inside;
 
+#ifdef NO_COLOUR
+layout(location = 0) out vec4 o_fog;
+layout(location = 1) out vec4 o_number;
+#else
 layout(location = 0) out vec4 o_colour;
 layout(location = 1) out vec4 o_fog;
 layout(location = 2) out vec4 o_number;  // r: the polygon number / 63; g: 1 on its edge; b: 1 (kept for any polygon); a: 1.
+#endif
 
 layout(set = 2, binding = 0) uniform sampler2D u_atlas;
 // The kept capture textures are read from (app/hardware_3d.h): its bank
@@ -214,20 +222,24 @@ float on_edge() {
   return nearest < 0.5 * u_edge.x ? 1.0 : 0.0;
 }
 
-void main() {
-  // Before anything is discarded, while the pixels around are there.
-  const float edge = on_edge();
-#ifdef WRITES_DEPTH
-  const float slope = u_edge.w > 0.5 ? 0.5 * fwidth(gl_FragCoord.z) : 0.0;
-#endif
+// The polygon's colour and alpha here; with NO_COLOUR, the alpha alone is
+// right, and with WHOLE too, nothing is (all is drawn, whatever it is).
+vec4 polygon_colour() {
+#if defined(NO_COLOUR) && defined(WHOLE)
+  return vec4(1.0);
+#else
+  const uint flags = v_info.z;
+  const uint mode = flags & 3u;
+  vec4 colour = v_colour;
   // Without perspective (nds::HardwareScene::kFlat), the texel coordinates
   // at the top left corner of this DS pixel, where the DS takes them: how
   // they change for a DS pixel across and down, back from here.
   const vec2 per_x = dFdx(v_texel), per_y = dFdy(v_texel);
   const float across = dFdx(v_place.x), down = dFdy(v_place.y);
-  vec4 colour = v_colour;
-  uint flags = v_info.z;
-  uint mode = flags & 3u;
+#ifdef NO_COLOUR
+  // Only a texture that is not a decal has a say in the alpha.
+  if ((flags & 4u) == 0u || mode == 1u) return v_colour;
+#endif
   vec3 toon = u_toon[clamp(int(v_colour.r * 63.0 + 0.5) / 2, 0, 31)].rgb;  // By the red part.
   bool highlight = u_options.y > 0.5;
   if ((flags & 4u) != 0u) {
@@ -245,6 +257,9 @@ void main() {
     }
     vec4 texel = (flags & 256u) != 0u ? smoothed_texel(at, place, size, flags)
                                       : atlas_texel(ivec2(floor(at)), place, size, flags);
+#ifdef NO_COLOUR
+    return vec4(0.0, 0.0, 0.0, texel.a * v_colour.a);
+#endif
     const uint captured = (flags >> 12) & 15u;
     if (captured != 0u && texel.a > 0.0)
       texel.rgb = captured_texel(v_texel_inside, ivec2(floor(at)), size, flags, u_captured[captured - 1u], texel.rgb);
@@ -260,6 +275,17 @@ void main() {
   } else if (mode == 2u) {
     colour.rgb = highlight ? min(v_colour.rgb + toon, 1.0) : toon;
   }
+  return colour;
+#endif
+}
+
+void main() {
+  // Before anything is discarded, while the pixels around are there.
+  const float edge = on_edge();
+#ifdef WRITES_DEPTH
+  const float slope = u_edge.w > 0.5 ? 0.5 * fwidth(gl_FragCoord.z) : 0.0;
+#endif
+  vec4 colour = polygon_colour();
 #ifdef WHOLE
   colour.a = 1.0;
 #else
@@ -269,7 +295,9 @@ void main() {
   if ((which == 2 && full) || (which == 3 && !full)) discard;
   if (which == 1 || which == 3) colour.a = 1.0;
 #endif
+#ifndef NO_COLOUR
   o_colour = vec4(colour.rgb * colour.a, colour.a);
+#endif
   // Depth by z goes in proportion across the screen, as the graphics
   // hardware takes it; depth by w with perspective.
   float d = clamp(u_options.w > 0.5 ? v_w_depth : gl_FragCoord.z, 0.0, 1.0);
@@ -287,5 +315,5 @@ void main() {
 #endif
   uint depth = uint(d * 16777215.0 + 0.5);
   o_number = vec4(float(v_info.w & 63u) / 63.0, edge, 1.0, 1.0);
-  o_fog = vec4(vec3(uvec3(depth >> 16, (depth >> 8) & 255u, depth & 255u)) / 255.0, (flags & 128u) != 0u ? 1.0 : 0.0);
+  o_fog = vec4(vec3(uvec3(depth >> 16, (depth >> 8) & 255u, depth & 255u)) / 255.0, (v_info.z & 128u) != 0u ? 1.0 : 0.0);
 }

@@ -15,6 +15,7 @@
 #include <system_error>
 #include <vector>
 
+#include "assets/export.h"
 #include "core/checksum.h"
 #include "core/version.h"
 #include "mods/mod.h"
@@ -25,6 +26,7 @@
 #include "rom/file_format.h"
 #include "rom/game_id.h"
 #include "rom/narc.h"
+#include "rom/pack.h"
 #include "rom/program_code.h"
 #include "rom/rom.h"
 
@@ -59,10 +61,20 @@ void print_usage(std::FILE* out) {
       "      --code                       Also write decompressed program code and a\n"
       "                                   manifest of where each file loads\n"
       "      --code-only                  Only the program code and its manifest\n"
+      "      --members                    An archive as a folder with its members in it,\n"
+      "                                   as mods replace them\n"
+      "  bdtool export <rom> PATH OUT     Write the textures (PNG), models with their\n"
+      "                                   animations (glTF, .glb) and sampled sounds (WAV)\n"
+      "                                   of the ROM's file or folder PATH (\"/\" for all)\n"
+      "                                   into the folder OUT. They are the game's data:\n"
+      "                                   for your own use only, never to be shared, put in\n"
+      "                                   the repository or attached to an issue\n"
       "  bdtool mods <rom> [FOLDER]       Which of the game's files the mods in FOLDER\n"
       "                                   replace, and what of them is not used and why.\n"
       "                                   FOLDER is one mod or a folder of mods (default:\n"
       "                                   \"mods\" in the per-user data directory)\n"
+      "  bdtool pack <lz10|lz11|lz40> <file> <new file>\n"
+      "                                   Compress a file the way the game's files are\n"
       "  bdtool boot <rom or code directory> [--instructions N] [--frames F]\n"
       "                                   Run the game's start-up code in the interpreter\n"
       "                                   and report what it asks of the machine (a\n"
@@ -441,8 +453,24 @@ bd::Status write_file(const std::filesystem::path& path, ByteSpan data) {
   return {};
 }
 
+// Writes a file, or for an archive a folder with its members, the archives
+// among them likewise: the layout in which mods replace them.
+bd::Status write_members(const std::filesystem::path& path, ByteSpan data, std::size_t& written, int depth = 0) {
+  std::vector<std::uint8_t> content;
+  bd::rom::compression_layers(data, &content);
+  const auto archive = bd::rom::Narc::parse(content);
+  if (!archive || archive.value().file_count() == 0 || depth == bd::mods::kDeepestArchive) {
+    ++written;
+    return write_file(path, data);
+  }
+  const std::vector<std::string> names = bd::rom::member_paths(archive.value());
+  for (std::size_t i = 0; i < names.size(); ++i)
+    if (auto s = write_members(path / names[i], archive.value().file(i), written, depth + 1); !s) return s;
+  return {};
+}
+
 int cmd_extract(const std::filesystem::path& path, std::filesystem::path out_dir, bool with_code, bool code_only,
-                const std::vector<std::string>& wanted) {
+                bool members, const std::vector<std::string>& wanted) {
   auto opened = Rom::open(path);
   if (!opened) return report(opened.error());
   const Rom& rom = opened.value();
@@ -483,6 +511,10 @@ int cmd_extract(const std::filesystem::path& path, std::filesystem::path out_dir
       continue;
     }
     const ByteSpan data = rom.file(file->file_id).value();
+    if (members) {
+      if (auto s = write_members(out_dir / "files" / *relative, data, written); !s) return report(s.error());
+      continue;
+    }
     if (auto s = write_file(out_dir / "files" / *relative, data); !s) return report(s.error());
     ++written;
   }
@@ -502,6 +534,29 @@ int cmd_extract(const std::filesystem::path& path, std::filesystem::path out_dir
     return kExitFailure;
   }
   return kExitOk;
+}
+
+int cmd_export(const std::filesystem::path& path, const std::string& wanted, const std::filesystem::path& out) {
+  auto rom = Rom::open(path);
+  if (!rom) return report(rom.error());
+  print_warnings(rom.value());
+  note_if_other_game(rom.value());
+  auto result = bd::assets::export_files(rom.value(), wanted, out);
+  if (!result) return report(result.error());
+  const bd::assets::ExportCounts& c = result.value();
+  std::printf("Wrote to %s:\n", out.string().c_str());
+  std::printf("  %zu texture(s)\n  %zu model(s) with %zu animation(s)\n  %zu sampled sound(s) and %zu stream(s)\n", c.textures,
+              c.models, c.animations, c.waves, c.streams);
+  if (c.untextured != 0) std::printf("%zu model(s) have a texture that was not found.\n", c.untextured);
+  if (c.lone_animations != 0) std::printf("%zu animation(s) were left out: no model beside them fits.\n", c.lone_animations);
+  if (c.other != 0) std::printf("%zu file(s) are of kinds that are not exported.\n", c.other);
+  std::printf("What else was left out is in \"%s\" there.\n"
+              "These files are the game's data: for your own use only. Do not share them.\n",
+              bd::assets::kExportNoteFile);
+  if (c.failed == 0) return kExitOk;
+  std::fprintf(stderr, "error: %zu file(s) could not be read:\n", c.failed);
+  for (const std::string& problem : c.problems) std::fprintf(stderr, "  %s\n", printable(problem).c_str());
+  return kExitFailure;
 }
 
 // Every mod counts as switched on here.
@@ -532,14 +587,34 @@ int cmd_mods(const std::filesystem::path& path, std::filesystem::path folder) {
   const bd::mods::Replacements files(rom.value(), list.mods);
   for (const std::string& p : files.problems()) std::printf("problem: %s\n", printable(p).c_str());
   problems += files.problems().size();
-  for (const auto& r : files.replaced()) {
-    std::printf("%s: %u bytes from %s in place of %u\n", printable(r.path).c_str(), static_cast<unsigned>(r.size),
-                printable(list.mods[r.mod].name).c_str(), static_cast<unsigned>(r.original_size));
-    for (std::size_t other : r.not_used)
+  for (const auto& u : files.used()) {
+    std::printf("%s\n", printable(u.text(list.mods[u.mod].name)).c_str());
+    for (std::size_t other : u.not_used)
       std::printf("  %s has it too, and comes earlier: not used\n", printable(list.mods[other].name).c_str());
   }
   std::printf("%zu file(s) replaced, %zu problem(s)\n", files.replaced().size(), problems);
   return problems == 0 ? kExitOk : kExitFailure;
+}
+
+int cmd_pack(const std::string& kind, const std::filesystem::path& from, const std::filesystem::path& to) {
+  using bd::rom::FileFormat;
+  const FileFormat format = kind == "lz10" ? FileFormat::Lz10 : kind == "lz11" ? FileFormat::Lz11 : FileFormat::Lz40;
+  std::error_code ec;
+  const std::uint64_t size = std::filesystem::file_size(from, ec);
+  if (ec) return report({bd::ErrorCode::Io, "cannot read " + from.string() + ": " + ec.message()});
+  if (std::filesystem::exists(to, ec)) return report({bd::ErrorCode::Io, to.string() + " is there already"});
+  // One byte over what can be packed is enough to be told so.
+  std::vector<std::uint8_t> data(static_cast<std::size_t>(std::min<std::uint64_t>(size, bd::rom::kMostPacked + 1)));
+  std::ifstream in(from, std::ios::binary);
+  in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+  if (!in) return report({bd::ErrorCode::Io, "cannot read " + from.string()});
+  const auto packed = bd::rom::pack(format, data);
+  if (!packed) return report(packed.error());
+  const auto back = bd::rom::decompress(format, packed.value());
+  if (!back || back.value() != data) return report({bd::ErrorCode::Corrupt, "the packed file does not unpack to the same"});
+  if (auto s = write_file(to, packed.value()); !s) return report(s.error());
+  std::printf("%s: %zu bytes, %zu before\n", to.string().c_str(), packed.value().size(), data.size());
+  return kExitOk;
 }
 
 int usage_error(const char* message) {
@@ -566,12 +641,12 @@ int main(int argc, char** argv) {
     return kExitOk;
   }
   if (command != "validate" && command != "info" && command != "list" && command != "survey" &&
-      command != "extract" && command != "mods" && command != "boot") {
+      command != "extract" && command != "export" && command != "mods" && command != "pack" && command != "boot") {
     return usage_error(("unknown command: " + command).c_str());
   }
 
   std::filesystem::path out_dir, wireframe, picture, screens;
-  bool with_code = false, code_only = false;
+  bool with_code = false, code_only = false, members = false;
   std::size_t top = 20;
   // Ten seconds of console time, which a busy program fills with a few
   // hundred million instructions.
@@ -587,6 +662,8 @@ int main(int argc, char** argv) {
     } else if (arg == "--code-only" && command == "extract") {
       with_code = true;
       code_only = true;
+    } else if (arg == "--members" && command == "extract") {
+      members = true;
     } else if (arg == "--top" && command == "survey") {
       if (++i == args.size()) return usage_error("--top needs a number");
       char* end = nullptr;
@@ -623,9 +700,17 @@ int main(int argc, char** argv) {
       positional.push_back(arg);
     }
   }
+  if (command == "pack") {
+    if (positional.size() != 3) return usage_error("'pack' takes lz10, lz11 or lz40, a file and the new file's name");
+    if (positional[0] != "lz10" && positional[0] != "lz11" && positional[0] != "lz40")
+      return usage_error(("unknown compression: " + positional[0]).c_str());
+    return cmd_pack(positional[0], positional[1], positional[2]);
+  }
   if (positional.empty()) return usage_error("no ROM file given");
   if (command == "mods") {
     if (positional.size() > 2) return usage_error("'mods' takes a ROM file and a folder");
+  } else if (command == "export") {
+    if (positional.size() != 3) return usage_error("'export' takes a ROM file, a path in the ROM and a folder to write to");
   } else if (command != "extract" && positional.size() > 1)
     return usage_error(("'" + command + "' takes exactly one ROM file").c_str());
 
@@ -638,7 +723,8 @@ int main(int argc, char** argv) {
   if (command == "info") return cmd_info(rom_path);
   if (command == "list") return cmd_list(rom_path);
   if (command == "survey") return cmd_survey(rom_path, top);
+  if (command == "export") return cmd_export(rom_path, positional[1], positional[2]);
   if (command == "mods") return cmd_mods(rom_path, positional.size() > 1 ? positional[1] : std::string());
-  return cmd_extract(rom_path, out_dir, with_code, code_only,
+  return cmd_extract(rom_path, out_dir, with_code, code_only, members,
                      std::vector<std::string>(positional.begin() + 1, positional.end()));
 }

@@ -452,11 +452,10 @@ mods::Replacements mod_files(const App& a, const rom::Rom& rom) {
   }
   mods::Replacements files(rom, in_use);
   for (const std::string& p : files.problems()) log::warning("mods", p);
-  for (const mods::Replaced& r : files.replaced()) {
-    log::info("mods", r.path + ": " + std::to_string(r.size) + " bytes from " + in_use[r.mod].name + " in place of " +
-                          std::to_string(r.original_size));
-    for (std::size_t other : r.not_used)
-      log::warning("mods", r.path + ": " + in_use[other].name + " has it too; " + in_use[r.mod].name +
+  for (const mods::Used& u : files.used()) {
+    log::info("mods", u.text(in_use[u.mod].name));
+    for (std::size_t other : u.not_used)
+      log::warning("mods", u.path + ": " + in_use[other].name + " has it too; " + in_use[u.mod].name +
                                " comes later, so its file is used");
   }
   log::info("mods", files.replaced().empty()

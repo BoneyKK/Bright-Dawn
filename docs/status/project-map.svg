@@ -15,7 +15,7 @@
 <g class="box done"><rect x="420" y="50" width="160" height="58" rx="8"></rect><text x="435" y="74">translator</text><text class="sub" x="435" y="93">ARM code to C++</text></g>
 <g class="box done"><rect x="620" y="50" width="160" height="58" rx="8"></rect><text x="635" y="74">game builder</text><text class="sub" x="635" y="93">fetches compiler, builds</text></g>
 <g class="box done"><rect x="820" y="50" width="155" height="58" rx="8"></rect><text x="835" y="74">game library</text><text class="sub" x="835" y="93">to battles, 2x faster</text></g>
-<g class="box part"><rect x="220" y="120" width="160" height="48" rx="8"></rect><text x="235" y="140">assets</text><text class="sub" x="235" y="157">menu pictures and font</text></g>
+<g class="box part"><rect x="220" y="120" width="160" height="48" rx="8"></rect><text x="235" y="140">assets</text><text class="sub" x="235" y="157">pictures, font, models, sounds</text></g>
 <g class="box part"><rect x="420" y="120" width="160" height="48" rx="8"></rect><text x="435" y="140">mods</text><text class="sub" x="435" y="157">replace game files</text></g>
 <g class="box done"><rect x="30" y="240" width="300" height="68" rx="8"></rect><text x="45" y="264">app</text><text class="sub" x="45" y="283">setup and launcher in the game&#x27;s look,</text><text class="sub" x="45" y="298">settings book, pause menu, build</text></g>
 <g class="box done"><rect x="370" y="240" width="190" height="68" rx="8"></rect><text x="385" y="264">ui</text><text class="sub" x="385" y="283">settings described once,</text><text class="sub" x="385" y="298">build progress</text></g>

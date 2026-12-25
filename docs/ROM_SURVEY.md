@@ -185,7 +185,9 @@ What this means:
 - **Loose ends**: two files contain, inside their LZ40 layer, data that has an
   LZ40 header but does not decode; five files and three archive members
   decode further as LZ10 or LZ11 to unrecognised content. Whether these are
-  real nested compression or data that merely resembles it is not known.
+  real nested compression or data that merely resembles it is not known. That
+  it merely resembles it is likely: none of the LZ10 and LZ11 streams reaches
+  to the end of its file.
 
 More from the owner's notes:
 
@@ -197,6 +199,41 @@ More from the owner's notes:
   animation format (2,485 files) with different key-frame and rotation
   encoding. A stock decoder cannot read them, which matters for the model
   replacement pipeline.
+
+## The 3D files, decoded
+
+Measured on the European ROM with `bdtool export`, which looks into every
+archive (they lie up to fourteen deep) and container:
+
+- 5,337 models in some 3,480 files, 1,707 of them `.cbmdl`: the owner's figure.
+  Their triangles agree with the count in the file for all but 3, and their
+  corners lie within the box the file gives, to 1% of its size, for all but
+  about ten.
+- 7,794 skeletal animations: 5,861 of the standard kind, and 1,933 of
+  the battle characters' kind. The owner's 2,485 are not explained by this.
+- Every curve of the standard animations has a sample for each frame. The
+  format's wider steps do not occur.
+- Texture matrices are all of the kind Maya's exporter makes.
+- 762 waves (nearly all compressed) in 9 wave archives, and 45 streams, all in
+  stereo at 32,728 samples a second.
+
+The battle characters' animations, stamped `J`, 1, `AC` where the standard has
+`J`, 0, `AC`, have the standard's header, tracks and flags, with these
+differences (`src/assets/skeletal_animation.cpp`):
+
+- A rotation is 16 bits. The upper five, from 14 to 31, say where in the matrix
+  a 1 or a -1 is, for a rotation about an axis, and the lower eleven are its
+  angle, 2,048 to the turn. Below that, the 16 bits are the number of three
+  angles about X, Y and Z, in that order, 16,384 to the turn, in a list the
+  header points to.
+- The step code that would mean 8 frames means a list of keys: their count,
+  their frames, their samples' numbers (bit 15: a sample for each frame up to
+  the next key; else mixed), then the samples. Scales have no second number
+  there.
+
+This was worked out from the numbers in the files: with it every curve fills
+its space exactly, every rotation is one, and 20,674 rotations begin exactly at
+their model's rest.
 
 ## LZ40 compression
 
@@ -221,9 +258,15 @@ repeat until the output is full:
          code 2..15: length = code
        copy `length` bytes from `distance` bytes back (distance 0 is invalid)
 output past the declared size is discarded
+at the end: a 1 bit and a word of 0 (distance 0), the mark for the end
 ```
 
-Up to 32 bytes of padding may follow the stream in a file.
+The mark is there in every one of the streams of the ROM (the files, archive
+members and overlays; checked with `src/rom/compression.h`), with nothing
+after it, and the game's own decoder needs it: a file without it, given to the
+game by a mod, left the screen black. What was taken for padding of 2 or 3
+bytes is this mark. The decoder here does not need it, and still allows up to
+32 bytes after the stream.
 
 How this project's decoder stands against real data [run 3]:
 
@@ -247,8 +290,8 @@ What this means for the recompilation:
   needs the routine to be located first.
 - The runtime must serve files to the game compressed, exactly as stored,
   unless the game's file loading is replaced as well.
-- Asset replacement does not need an LZ40 encoder: replacements are loaded
-  directly. One exists in the test suite if rebuilding files is ever wanted.
+- Files replaced by mods go through the game's own loading, so they are
+  compressed as the game expects: `src/rom/pack.h` ([MODS.md](MODS.md)).
 
 ## Open questions
 

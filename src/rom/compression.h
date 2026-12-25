@@ -15,11 +15,12 @@ namespace bd::rom {
 // main memory, so anything near this limit is certainly not genuine.
 inline constexpr std::uint64_t kMaxDecompressedSize = 64ull * 1024 * 1024;
 
-// LZ77 variant with type byte 0x10 ("LZ10").
-Result<std::vector<std::uint8_t>> lz10_decompress(ByteSpan input);
+// LZ77 variant with type byte 0x10 ("LZ10"). `consumed`, here and below, when
+// given, receives the number of input bytes the stream used.
+Result<std::vector<std::uint8_t>> lz10_decompress(ByteSpan input, std::size_t* consumed = nullptr);
 
 // Extended LZ77 variant with type byte 0x11 ("LZ11").
-Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan input);
+Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan input, std::size_t* consumed = nullptr);
 
 // LZ variant with type byte 0x40 ("LZ40"), which Golden Sun: Dark Dawn applies
 // to almost every file, including its overlays. The console's built-in
@@ -32,8 +33,12 @@ Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan input);
 // itself, 0 takes one more byte (+16), 1 takes a little-endian 16-bit value
 // (+272). The distance is used as is. Output past the declared size is cut.
 //
-// `consumed`, when given, receives the number of input bytes the stream used.
-Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan input, std::size_t* consumed = nullptr);
+// Every LZ40 stream of the game has a mark after its last byte, a
+// back-reference with distance 0, and the game's own decoder does not stop
+// without it. It is not needed here; `ended`, when given, says whether it is
+// there.
+Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan input, std::size_t* consumed = nullptr,
+                                                  bool* ended = nullptr);
 
 // Files are padded after the compressed stream; up to this many bytes are
 // accepted. Anything longer means the stream is not the whole file.

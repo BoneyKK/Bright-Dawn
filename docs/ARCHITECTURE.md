@@ -1,8 +1,7 @@
 # Architecture
 
 This describes the module structure and records the decisions made so far.
-Every module below exists but `mods`; where one is meant to do more than it
-does, its row says what is to come. Modules are added when there is working
+Every module below exists; where one is meant to do more than it does, its row says what is to come. Modules are added when there is working
 code to put in them, not before. What works is in [STATUS.md](STATUS.md).
 
 ## Data flow
@@ -33,7 +32,7 @@ code to put in them, not before. What works is in [STATUS.md](STATUS.md).
                    +--------------------------------+
 ```
 
-`mods` is planned. Between `runtime` and `gfx`, `audio` and `input` stands
+Between `runtime` and `gfx`, `audio` and `input` stands
 `nds`, the model of the console: the game's own copy of the SDK runs as
 translated code on it, rather than being replaced function by function, as
 was first planned.
@@ -46,8 +45,8 @@ was first planned.
 | `debug` | The frame log: each moment of a frame given to one part, and the file it is written to | `core` |
 | `platform` | Files, paths, windowing, devices, the settings file, crashes noted in the log | `core` |
 | `rom` | The only code that reads the user's ROM: validation, file system, decompression | `core` |
-| `assets` | Decodes original formats into neutral descriptions: screen-sized pictures, as the menus' backgrounds are kept, and the game's font (built); textures, meshes, skeletons, sequences; asset identifiers; cache in the user data directory (to come) | `core`, `rom` |
-| `mods` | Files of the player's in place of the game's: the mods' folders and what they say of themselves, their order, and the cartridge's file table and address space with their files in it (built). Replacements for single assets in other formats, on top of `assets` (to come) | `core`, `rom` (`assets` to come) |
+| `assets` | Decodes original formats into neutral descriptions: screen-sized pictures, as the menus' backgrounds are kept, and the game's font; 3D texture sets, models, skeletal animations and sampled sounds, and their export as PNG, glTF and WAV (built, in a library of its own, `bd_game_files`, for `bdtool`); sequences; asset identifiers; cache in the user data directory (to come) | `core`, `rom`; `bd_game_files` also `nds`, whose texture, wave and 3D command decoders it shares, and `gfx` for PNG |
+| `mods` | Files of the player's in place of the game's: the mods' folders and what they say of themselves, their order, and the cartridge's file table and address space with their files in it; PNG pictures for the textures in them (built). Replacements for other assets in common formats (to come) | `core`, `rom`, `assets`, `gfx` (the PNG reader) |
 | `tools/translator` | Offline: machine code to C++ (Python). The owner's translator, with the changes listed in its README | nothing in `src` |
 | `runtime` | What the translated game calls: the dispatcher and the fallback interpreter. Knows nothing of the DS beyond its processor | `third_party/skyemu` |
 | `nds` | The console around the processor: memory map, system coprocessor, hardware registers, BIOS calls, interrupts, a stand-in for the second processor and its sound program, the 2D and 3D engines drawn by the processor, and what the graphics hardware needs to draw them in their place (built) | `core`, `rom`, `runtime`, `debug` (the frame log) |
@@ -174,8 +173,9 @@ with how each differs from the DS, in
 [DEVELOPMENT.md](DEVELOPMENT.md#using-bright-dawn), "Rendering functions of our
 own".
 
-**Mods.** Built: whole files of the ROM's file system, replaced in the
-console's cartridge ([MODS.md](MODS.md)). Planned beyond that: `assets` gives
+**Mods.** Built: files of the ROM's file system and of its archives,
+replaced in the console's cartridge, and textures in them by PNG pictures of
+the same size ([MODS.md](MODS.md)). Planned beyond that: `assets` gives
 every original asset a stable identifier (ROM path, index within its container, and a content hash). `mods` is an ordered stack of
 packs that may supply a replacement for an identifier; lookup falls through to
 the original. Packs are directories with a versioned manifest; they contain
