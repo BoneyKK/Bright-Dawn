@@ -1298,7 +1298,7 @@ of a pixel with MSAA) and `screens_reused`.
   | The capture put in | a number given each time a capture is made; its map line by line |
   | The processor's 2D and its sides | pixel by pixel |
   | The 2D the GPU draws: registers of each line, palettes, sprites, the HUD's moves | byte by byte |
-  | Video memory | where the pages the engine reads are, and their versions (`Video2D::versions`); written while the lines are drawn: drawn, not compared |
+  | Video memory | where the pages the engine reads are, and their versions (`Video2D::versions`, which change with a page's contents: the game's menus write the same again each frame); changed while the lines are drawn: drawn, not compared |
   | Brightness (also by time, *Frame rate*), effects, the 3D layer's scroll | byte by byte |
   | Scale, aspect, MSAA | new targets forget the pictures; so do another console and a reset of the graphics device |
 

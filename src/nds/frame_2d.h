@@ -62,8 +62,8 @@ struct Frame2D {
 struct Video2D {
   // All nine banks, one after another (VideoMemory::kBankStarts).
   std::vector<std::uint8_t> memory;
-  // For each page of 16 KiB of `memory`, a number that changes when the page
-  // does.
+  // For each page of 16 KiB of `memory`, a number that changes when what is
+  // in the page does (not when the same is written again).
   std::vector<std::uint32_t> versions;
   // Where the engines' addresses are in `memory`: VideoMemory::layout_2d().
   std::vector<std::uint32_t> layout;

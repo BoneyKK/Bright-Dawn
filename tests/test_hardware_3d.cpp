@@ -2719,6 +2719,11 @@ TEST(hardware_shows_a_2d_picture_again_only_with_all_the_engine_reads_the_same) 
     h.forget_captures();  // Video memory sent whole again.
     CHECK(of_other.draw(1) && read(1) == others_picture);
     CHECK(s.draw() && read() == was);
+    // The same written again, as the game's menus do each frame: not drawn.
+    memory.write(own + 3 * 64, 2, 0x0101);
+    memory.write(own + 0x8000 + 4, 2, 0x0101);
+    take(s);
+    CHECK(!s.draw() && read() == was);
     // Changed while the lines are drawn: drawn each time, and again when
     // the next frame has it from the start.
     take(s, own + 6 * 64);

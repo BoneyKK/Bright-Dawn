@@ -36,10 +36,15 @@ void Video2DRecorder::begin(const VideoMemory& video, bool main_engine, bool sec
   for (unsigned p = 0; p < VideoMemory::kAllPages; ++p) {
     if (writes[p] == page_writes_taken_[p]) continue;
     page_writes_taken_[p] = writes[p];
-    ++taken_.versions[p];
     const u32 at = p * VideoMemory::kPageSize;
-    std::memcpy(taken_.memory.data() + at, in_banks(video, at), VideoMemory::kPageSize);
-    std::memcpy(seen_.data() + at, in_banks(video, at), VideoMemory::kPageSize);
+    const std::uint8_t* now = in_banks(video, at);
+    // (What the lines before saw may differ from both: written and put back.)
+    std::memcpy(seen_.data() + at, now, VideoMemory::kPageSize);
+    // The game's menus write the same again each frame: then the page is as
+    // it was, and nothing need be sent or drawn for it.
+    if (std::memcmp(taken_.memory.data() + at, now, VideoMemory::kPageSize) == 0) continue;
+    std::memcpy(taken_.memory.data() + at, now, VideoMemory::kPageSize);
+    ++taken_.versions[p];
   }
   line_writes_ = writes;
   changes_.clear();
