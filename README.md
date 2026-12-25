@@ -54,7 +54,7 @@ the state of each, and what comes next.
 | Part | Status | Now |
 | --- | --- | --- |
 | `rom` | 🟢 Works | Checks the ROM, reads its file system, archives and every kind of compression the game uses. |
-| `assets` | 🟡 Partly works | Decodes the menus' pictures and the game's font (NFTR) for the launcher. Textures, models and sounds: not yet. |
+| `assets` | 🟡 Partly works | Decodes the menus' pictures and the game's font (NFTR) for the launcher, and the game's 3D textures, models, skeletal animations and sampled sounds: bdtool export writes them from your own ROM as PNG, glTF and WAV, for your own use only. All of them decode on the real game. Texture, material and visibility animations: not yet. The game does not use replacements for them yet. |
 | `mods` | 🟡 Partly works | Files of your own in place of the game's, without changing the ROM: folders in the mods folder, switched on the launcher's Mods page. Tested with generated ROMs only, not yet tried with the real game. |
 | `translator` | 🟢 Works | Translates 18,271 functions of the game's code, and the interrupt entry of Bright Dawn's own BIOS, to C++, on your computer, with interrupt polls and instruction counts. Where code puts its own return address in lr before a jump, that address is translated too, and so is the place a saved thread context is resumed at, and code whose address the program loads as a constant (its interrupt handler, for example). |
 | `game builder` | 🟢 Works | Downloads its compiler (and Python on Windows) for the build and deletes it after. The downloaded compiler is not yet tried on a real build. |

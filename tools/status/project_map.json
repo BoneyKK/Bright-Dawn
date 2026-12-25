@@ -117,7 +117,7 @@
         "lines": [
           {
             "y": 157,
-            "text": "menu pictures and font"
+            "text": "pictures, font, models, sounds"
           }
         ]
       },
@@ -360,7 +360,7 @@
     {
       "part": "assets",
       "status": "part",
-      "now": "Decodes the menus' pictures and the game's font (NFTR) for the launcher. Textures, models and sounds: not yet."
+      "now": "Decodes the menus' pictures and the game's font (NFTR) for the launcher, and the game's 3D textures, models, skeletal animations and sampled sounds: bdtool export writes them from your own ROM as PNG, glTF and WAV, for your own use only. All of them decode on the real game. Texture, material and visibility animations: not yet. The game does not use replacements for them yet."
     },
     {
       "part": "mods",

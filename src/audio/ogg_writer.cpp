@@ -60,9 +60,11 @@ Status write_ogg(const std::filesystem::path& file, const std::int16_t* samples,
   vorbis_block_init(&e.dsp, &e.block);
   e.dsp_ready = true;
   // A serial number of the stream: any number, the same for the same sound.
-  int serial = 0x42440000;
-  for (std::size_t i = 0; i < frames * static_cast<std::size_t>(channels); i += 4097) serial = serial * 31 + samples[i];
-  ogg_stream_init(&e.stream, serial);
+  // Unsigned, as it wraps.
+  std::uint32_t serial = 0x42440000;
+  for (std::size_t i = 0; i < frames * static_cast<std::size_t>(channels); i += 4097)
+    serial = serial * 31 + static_cast<std::uint32_t>(samples[i]);
+  ogg_stream_init(&e.stream, static_cast<int>(serial));
   e.stream_ready = true;
 
   std::filesystem::path part = file;
