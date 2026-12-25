@@ -66,6 +66,9 @@ class Launcher {
   ~Launcher();
   // Shows the launcher until the player chooses.
   LauncherChoice run();
+  // Starts the music pack's download into the music folder, if it has a
+  // link and none is running; the log says why it could not start.
+  void start_music_download();
 
  private:
   enum class Page { Play, Build, Settings, Mods, Updates, Log, Debug };
@@ -113,6 +116,12 @@ class Launcher {
   // The popup about a newer version (ui::UpdateOffer: once a start), and
   // the player's answer: its page, later, or skip this version.
   void draw_update_popup();
+  // Play was pressed while the music pack is downloaded, which playing
+  // stops: a popup says so, and the player goes on or waits.
+  void draw_play_popup(LauncherChoice& choice, bool& done);
+  // A popup in the middle of the window, in either look; as
+  // ImGui::BeginPopupModal, ended by ImGui::EndPopup when true.
+  bool begin_popup(const char* name);
   void draw_pages_dressed(LauncherChoice& choice, bool& done);
   // The first page in the program's own look.
   void draw_start(LauncherChoice& choice, bool& done);
@@ -132,9 +141,9 @@ class Launcher {
   // The music pack: its button (or Stop, and how far it is), its result,
   // and what is in the music folder now.
   void draw_music_pack();
-  // Starts the music pack's download into the music folder, if it has a
-  // link and none is running; the log says why it could not start.
-  void start_music_download();
+  // How far the download running is, and how the last one ended.
+  void draw_music_progress() const;
+  void draw_music_result() const;
   // The link the music pack is downloaded from: --music-pack-url, or the
   // pack's own (ui/music_download.h); empty if there is none yet.
   std::string music_pack_link() const;
@@ -180,6 +189,8 @@ class Launcher {
   bool skin_changed_ = false;  // The game font is to change before the next frame.
   std::string hint_;           // For the message bar, this frame.
   bool update_popup_ = false;  // The popup about a newer version is open.
+  bool play_asked_ = false;    // Play was pressed during the music pack's download: its popup is to open,
+  bool play_popup_ = false;    // and is open.
   bool play_shown_ = false;    // The first page was shown last frame too.
   SettingsBook book_;
   std::filesystem::path rom_;

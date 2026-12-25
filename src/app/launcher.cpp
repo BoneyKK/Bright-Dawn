@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 #include "core/log.h"
 #include "core/version.h"
@@ -359,7 +360,7 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
   // Escape goes between the first page and the others, unless the settings
   // wait for a key to bind.
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput && !book_.waiting_for_input() &&
-      !update_popup_)
+      !update_popup_ && !play_popup_)
     page_ = page_ == Page::Play ? Page::Settings : Page::Play;
   if (look() != nullptr) {
     draw_dressed(choice, done);
@@ -408,6 +409,7 @@ void Launcher::draw(LauncherChoice& choice, bool& done) {
     case Page::Debug: draw_debug(); break;
   }
   ImGui::EndChild();
+  draw_play_popup(choice, done);
   ImGui::End();
 }
 
@@ -505,6 +507,7 @@ void Launcher::draw_dressed(LauncherChoice& choice, bool& done) {
     explain(update_found() ? "The Updates page: what is new, and where to download it." : "The settings.");
     draw_update_popup();
   }
+  draw_play_popup(choice, done);
   menu::message_bar(look(), list, bar, hint_.empty() ? standing_hint() : hint_);
   ImGui::End();
 }
@@ -582,15 +585,7 @@ void Launcher::draw_play_board(LauncherChoice& choice, bool& done) {
   ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
 }
 
-void Launcher::draw_update_popup() {
-  const ui::UpdateResult* found = update_found() ? &app_.update.result() : nullptr;
-  if (app_.update_offer.due(found, app_.settings.value(ui::key::kSkippedVersion), page_ == Page::Play && !building())) {
-    log::info("update", "the popup about " + found->latest.tag + " is shown");
-    ImGui::OpenPopup("newer version");
-  }
-  update_popup_ = ImGui::IsPopupOpen("newer version");
-  if (!update_popup_) return;
-  const ui::Release& latest = app_.update.result().latest;
+bool Launcher::begin_popup(const char* name) {
   const float em = ImGui::GetFontSize();
   const ImGuiViewport* view = ImGui::GetMainViewport();
   const float width = std::min(view->Size.x * 0.84f, em * 34);
@@ -598,13 +593,13 @@ void Launcher::draw_update_popup() {
   ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, view->Size.y * 0.9f));
   ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0.0f, 0.0f, 0.0f, 0.45f));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em * 1.2f, em));
-  const bool open = ImGui::BeginPopupModal("newer version", nullptr,
+  const bool open = ImGui::BeginPopupModal(name, nullptr,
                                            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
                                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                                (look() != nullptr ? ImGuiWindowFlags_NoBackground : 0));
   ImGui::PopStyleVar();
   ImGui::PopStyleColor();
-  if (!open) return;
+  if (!open) return false;
   if (look() != nullptr) {
     // On the journal's parchment, in the message bar's brown frame, as the
     // other pages are.
@@ -618,6 +613,20 @@ void Launcher::draw_update_popup() {
                   ImGui::GetColorU32(skin::kMessageEdge), 0.0f, 0, edge);
     list->PopClipRect();
   }
+  return true;
+}
+
+void Launcher::draw_update_popup() {
+  const ui::UpdateResult* found = update_found() ? &app_.update.result() : nullptr;
+  if (app_.update_offer.due(found, app_.settings.value(ui::key::kSkippedVersion), page_ == Page::Play && !building())) {
+    log::info("update", "the popup about " + found->latest.tag + " is shown");
+    ImGui::OpenPopup("newer version");
+  }
+  update_popup_ = ImGui::IsPopupOpen("newer version");
+  if (!update_popup_) return;
+  const ui::Release& latest = app_.update.result().latest;
+  const float em = ImGui::GetFontSize();
+  if (!begin_popup("newer version")) return;
   heading(("Bright Dawn " + latest.tag + " is out").c_str());
   note(std::string("You have ") + BD_VERSION + ".");
   ImGui::Spacing();
@@ -660,6 +669,47 @@ void Launcher::draw_update_popup() {
   if (answer != Answer::None) {
     ImGui::CloseCurrentPopup();
     update_popup_ = false;
+  }
+  ImGui::EndPopup();
+}
+
+void Launcher::draw_play_popup(LauncherChoice& choice, bool& done) {
+  if (std::exchange(play_asked_, false)) {
+    log::info("launcher", "Play: the music pack is being downloaded, so the player is asked");
+    ImGui::OpenPopup("music pack");
+  }
+  play_popup_ = ImGui::IsPopupOpen("music pack");
+  if (!play_popup_ || !begin_popup("music pack")) return;
+  const float em = ImGui::GetFontSize();
+  const bool busy = music_.busy();
+  heading("Music pack");
+  if (busy) {
+    note("The music pack is still being downloaded. Playing now stops the download, and what it has so far is lost.");
+    ImGui::Spacing();
+    draw_music_progress();
+  } else {
+    draw_music_result();
+  }
+  ImGui::Spacing();
+  ImGui::Spacing();
+  const float height = em * 1.9f;
+  bool close = button(busy ? "Wait###close" : "Close###close", ImVec2(em * 8, height));
+  ImGui::SetItemDefaultFocus();
+  explain(busy ? "Closes this. The download goes on; play when it is done." : "Closes this.");
+  ImGui::SameLine();
+  if (button(busy ? "Play without it###play" : "Play###play", ImVec2(0, height))) {
+    if (busy) log::info("launcher", "the popup: play, and the download is given up");
+    play(choice);
+    done = true;
+  }
+  explain(busy ? "Stops the download and plays. It can be started again later, on the Build page."
+               : "Play Golden Sun: Dark Dawn from your ROM.");
+  // Escape, or a controller's back button: wait.
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) close = true;
+  if (close) log::info("launcher", busy ? "the popup: wait for the download" : "the popup: closed");
+  if (close || done) {
+    ImGui::CloseCurrentPopup();
+    play_popup_ = false;
   }
   ImGui::EndPopup();
 }
@@ -841,7 +891,9 @@ bool Launcher::play_button(LauncherChoice& choice, bool& done, ImVec2 size) {
   const bool pressed = button("Play", size);
   ImGui::EndDisabled();
   explain(rom_check_.ok ? "Play Golden Sun: Dark Dawn from your ROM." : "Choose your ROM first, on the Build page.");
-  if (pressed) {
+  if (pressed && music_.busy()) {
+    play_asked_ = true;
+  } else if (pressed) {
     play(choice);
     done = true;
   }
@@ -948,6 +1000,23 @@ void Launcher::start_music_download() {
     log::warning("music", "the music pack: " + error);
 }
 
+void Launcher::draw_music_progress() const {
+  char label[96];
+  const double megabytes = static_cast<double>(music_.received()) / (1024.0 * 1024.0);
+  if (music_.state() == MusicDownload::State::Downloading)
+    std::snprintf(label, sizeof label, "Downloading: %.1f MB", megabytes);
+  else
+    std::snprintf(label, sizeof label, "Unpacking");
+  // How large the pack is, the download does not say: the bar only moves.
+  ImGui::ProgressBar(-0.3f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 0), label);
+}
+
+void Launcher::draw_music_result() const {
+  if (music_.state() == MusicDownload::State::Done) coloured(true, music_.result());
+  if (music_.state() == MusicDownload::State::Failed)
+    coloured(false, "The music pack could not be downloaded: " + music_.error() + ".");
+}
+
 void Launcher::draw_music_pack() {
   heading("Music pack");
   note("Music of higher quality in place of the game's own, downloaded into the music folder in the user data "
@@ -958,14 +1027,7 @@ void Launcher::draw_music_pack() {
   if (music_.busy()) {
     if (button("Stop##music", ImVec2(em * 10, em * 2.2f))) music_.stop();
     explain("Stop the music pack's download. What was downloaded is removed.");
-    char label[96];
-    const double megabytes = static_cast<double>(music_.received()) / (1024.0 * 1024.0);
-    if (music_.state() == MusicDownload::State::Downloading)
-      std::snprintf(label, sizeof label, "Downloading: %.1f MB", megabytes);
-    else
-      std::snprintf(label, sizeof label, "Unpacking");
-    // How large the pack is, the download does not say: the bar only moves.
-    ImGui::ProgressBar(-0.3f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 0), label);
+    draw_music_progress();
   } else {
     ImGui::BeginDisabled(!url || music.empty());
     const bool done = music_.state() == MusicDownload::State::Done;
@@ -976,9 +1038,7 @@ void Launcher::draw_music_pack() {
                 : "The music pack is not available yet.");
     if (!url) note("The music pack is not available yet: its link is still to come.");
   }
-  if (music_.state() == MusicDownload::State::Done) coloured(true, music_.result());
-  if (music_.state() == MusicDownload::State::Failed)
-    coloured(false, "The music pack could not be downloaded: " + music_.error() + ".");
+  draw_music_result();
   if (!music.empty()) {
     // Counted again once a second, and as soon as a download is done.
     const std::uint64_t now = SDL_GetTicks();

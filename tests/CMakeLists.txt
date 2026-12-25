@@ -231,8 +231,9 @@ endif()
 # The graphics hardware's 3D drawing against the processor's, on a Vulkan
 # device if there is one (else skipped).
 if(BD_BUILD_APP)
-  add_executable(bd_gpu_tests test_main.cpp test_hardware_3d.cpp test_frame_overlay.cpp test_music_fetch.cpp)
-  target_link_libraries(bd_gpu_tests PRIVATE bd_app)
+  add_executable(bd_gpu_tests test_main.cpp test_hardware_3d.cpp test_frame_overlay.cpp test_music_fetch.cpp
+    test_launcher.cpp)
+  target_link_libraries(bd_gpu_tests PRIVATE bd_test_support bd_app)
   # It loads the system's Vulkan driver, so it must use the system's C
   # library, as the window does (BD_STATIC_RUNTIME).
   set_target_properties(bd_gpu_tests PROPERTIES BD_SYSTEM_LIBC ON)
