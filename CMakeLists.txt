@@ -96,6 +96,7 @@ target_link_libraries(bd_asset_dump PUBLIC bd_core PRIVATE bd_audio bd_gfx bd_nd
 
 add_library(bd_platform STATIC
   src/platform/crash_log.cpp
+  src/platform/file_lock.cpp
   src/platform/frame_clock.cpp
   src/platform/paths.cpp
   src/platform/settings.cpp

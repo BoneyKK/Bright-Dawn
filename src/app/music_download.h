@@ -5,7 +5,8 @@
 // curl downloads it; tar unpacks it on Windows (its tar reads ZIP archives),
 // Python's zipfile elsewhere (Python is there for the build), or unzip. All
 // of it happens in "music.download" in the user data folder, which is
-// removed afterwards. A music folder that has files in it already is kept
+// removed afterwards; "music.download.lock" beside it keeps two launchers
+// from doing it at once. A music folder that has files in it already is kept
 // as "music.before-pack" (or "music.before-pack-2" and so on, beside older
 // ones) before the pack takes its place. The music is used from the next
 // start of the game.
@@ -17,6 +18,7 @@
 #include <string>
 
 #include "app/child_process.h"
+#include "platform/file_lock.h"
 
 namespace bd::app {
 
@@ -54,6 +56,7 @@ class MusicDownload {
   void clean_up();
 
   std::filesystem::path user_data_, work_, file_, unpacked_;
+  platform::FileLock lock_;  // Held while work_ is this one's to fill and remove.
   std::string sha256_;
   std::unique_ptr<ChildProcess> child_;
   State state_ = State::Idle;

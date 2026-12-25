@@ -194,3 +194,34 @@ TEST(music_pack_can_be_stopped_and_started_again) {
   download(music, pack, user);
   CHECK(music.state() == MusicDownload::State::Done);
 }
+
+// Two launchers at once: the second is told, and leaves the first's download
+// alone, whatever it does; then it can download too.
+TEST(music_pack_is_downloaded_by_one_launcher_at_a_time) {
+  need_curl();
+  Folder f("bd-test-fetch-two");
+  const fs::path user = f.path / "user", pack = f.path / "pack.zip";
+  write(pack, zip({{"SEQ_MAP1.ogg", std::string(3000000, 'x')}}));
+  MusicDownload first;
+  std::string error;
+  REQUIRE(first.start(link_to(pack), "", user, error));
+  {
+    MusicDownload second;
+    CHECK(!second.start(link_to(pack), "", user, error));
+    CHECK(error == "another Bright Dawn is downloading it already");
+    CHECK(second.state() == MusicDownload::State::Failed && second.error() == error);
+    second.stop();
+  }
+  CHECK(fs::exists(user / "music.download"));
+  const std::uint64_t until = SDL_GetTicks() + 60000;
+  while (first.busy() && SDL_GetTicks() < until) {
+    first.poll();
+    SDL_Delay(5);
+  }
+  CHECK(first.state() == MusicDownload::State::Done);
+  CHECK(read(user / "music" / "SEQ_MAP1.ogg").size() == 3000000);
+  MusicDownload third;
+  download(third, pack, user);
+  CHECK(third.state() == MusicDownload::State::Done);
+  CHECK(!fs::exists(user / "music.download") && !fs::exists(user / "music.download.lock"));
+}

@@ -55,9 +55,16 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   file_ = work_ / "pack.zip";
   unpacked_ = work_ / "unpacked";
   std::error_code ec;
+  std::filesystem::create_directories(user_data, ec);
+  const std::filesystem::path lock = user_data / "music.download.lock";
+  if (bool taken = false; !lock_.hold(lock, taken)) {
+    error = taken ? "another Bright Dawn is downloading it already" : "cannot make " + utf8(lock);
+    return failed();
+  }
   std::filesystem::remove_all(work_, ec);
   if (!std::filesystem::create_directories(work_, ec)) {
     error = "cannot make " + utf8(work_) + (ec ? ": " + ec.message() : "");
+    lock_.release();
     return failed();
   }
   child_ = std::make_unique<ChildProcess>();
@@ -91,7 +98,7 @@ void MusicDownload::fail(const std::string& why) {
 }
 
 void MusicDownload::clean_up() {
-  if (work_.empty()) return;
+  if (!lock_.held()) return;  // Another's, or nothing.
   std::error_code ec;
   // On Windows a file can stay in use for a moment after its program ended.
   for (int i = 0; i < 20; ++i) {
@@ -100,6 +107,7 @@ void MusicDownload::clean_up() {
     SDL_Delay(50);
   }
   if (std::filesystem::exists(work_, ec)) log::warning("music", "could not remove " + utf8(work_));
+  lock_.release();
 }
 
 void MusicDownload::poll() {

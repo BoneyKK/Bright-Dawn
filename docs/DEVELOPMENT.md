@@ -236,7 +236,9 @@ that download together with the build, where the music folder has no music
 in it yet. Playing ends the launcher and with it a download still running, so
 *Play* asks first: wait, or play without it. curl downloads it into
 `music.download` in the user data folder; Windows's tar, or elsewhere
-Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
+Python's `zipfile` (or `unzip`), unpacks it there. A second Bright Dawn cannot
+download it at the same time (`music.download.lock`, held while the first
+does). The music is the folder
 nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
 music folder with files in it already is kept as `music.before-pack` (then
 `music.before-pack-2` and so on: one kept before is never deleted). A web
