@@ -10,7 +10,8 @@
 // was sent.
 //
 // Written from the documentation of the format (nsbmd_docs and apicula, see
-// nitro_file.h) and of the 3D engine's commands (GBATEK).
+// nitro_file.h) and of the 3D engine's commands (GBATEK), and checked on the
+// game's 5,337 models (docs/ROM_SURVEY.md).
 #pragma once
 
 #include <array>

@@ -168,6 +168,7 @@ class GltfWriter {
   std::vector<int> first_, second_;
   std::vector<bool> nothing_;  // Those scaled to nothing at rest.
   bool skinned_ = false;
+  bool all_hidden_ = false;  // Every mesh: they are written all the same.
   bool unlit_ = false;
   std::map<std::pair<int, bool>, int> written_materials_;
   std::map<std::tuple<std::string, std::string>, Texture> pictures_;  // `index` of the image.
@@ -342,7 +343,7 @@ int GltfWriter::material(const ModelMesh& mesh) {
 
 void GltfWriter::write_mesh(const ModelMesh& mesh) {
   if (mesh.triangles.empty()) return;
-  if (!mesh.visible) {
+  if (!mesh.visible && !all_hidden_) {
     note("Mesh " + mesh.name + " is hidden at rest and was left out.");
     return;
   }
@@ -492,6 +493,10 @@ void GltfWriter::write_animation(const SkeletalAnimation& animation) {
 }
 
 Result<GltfFile> GltfWriter::write() {
+  // A file without anything to see would be of no use.
+  all_hidden_ = !model_.meshes.empty() &&
+                std::none_of(model_.meshes.begin(), model_.meshes.end(), [](const ModelMesh& mesh) { return mesh.visible; });
+  if (all_hidden_) note("All of it is hidden at rest, until the game shows it; here it is seen.");
   write_nodes();
   for (const ModelMesh& mesh : model_.meshes) {
     write_mesh(mesh);

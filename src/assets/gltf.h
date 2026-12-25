@@ -23,7 +23,8 @@ using TextureLookup = std::function<std::optional<Picture>(const std::string& te
 
 struct GltfFile {
   std::vector<std::uint8_t> bytes;
-  // What could not be carried over, a sentence each (the model's own notes
+  // What could not be carried over, a sentence each: meshes hidden at rest,
+  // for one, are left out, except when all of them are (the model's own notes
   // are not repeated).
   std::vector<std::string> notes;
 };

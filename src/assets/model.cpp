@@ -387,7 +387,7 @@ Status ModelReader::work_out_node(unsigned number, unsigned flags) {
     current_.value = current_.value * Transform::from(node.translation, node.rotation, node.scale);
   }
   current_.node = static_cast<int>(number);
-  current_.influences = {{static_cast<int>(number), 1.0}};
+  current_.influences.assign(1, ModelInfluence{static_cast<int>(number), 1.0});
   current_.in_node = {};
   current_.written = -1;
   current_place_ = -1;
@@ -556,11 +556,14 @@ Status ModelReader::vertex(ModelMesh& mesh) {
     const double sign = x[0] * yz[0] + x[1] * yz[1] + x[2] * yz[2] < 0 ? -1 : 1;
     Vector3 n;
     for (unsigned i = 0; i < 3; ++i) n[i] = (yz[i] * normal_[0] + zx[i] * normal_[1] + xy[i] * normal_[2]) * sign;
-    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (length > 1e-12 && std::isfinite(length))
-      for (unsigned i = 0; i < 3; ++i) v.normal[i] = static_cast<float>(n[i] / length);
-    else  // Scaled to nothing: as sent.
-      for (unsigned i = 0; i < 3; ++i) v.normal[i] = static_cast<float>(normal_[i]);
+    // Scaled to nothing, it stays as sent. Some models send one without a
+    // length, too, which keeps the one it had here.
+    for (const Vector3& candidate : {n, normal_}) {
+      const double length = std::sqrt(candidate[0] * candidate[0] + candidate[1] * candidate[1] + candidate[2] * candidate[2]);
+      if (!(length > 1e-12) || !std::isfinite(length)) continue;
+      for (unsigned i = 0; i < 3; ++i) v.normal[i] = static_cast<float>(candidate[i] / length);
+      break;
+    }
     mesh.lit = true;
     if (material_ >= 0) v.colour = five_bits_of(states_[static_cast<std::size_t>(material_)].diffuse_word);
   } else {

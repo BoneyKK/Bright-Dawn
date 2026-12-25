@@ -439,6 +439,18 @@ TEST(gltf_animations_move_the_corners_as_the_model_would) {
   }
 }
 
+TEST(gltf_shows_a_model_that_is_hidden_as_a_whole) {
+  ModelSpec spec = simple(MeshCommands().begin(0).add(0x21, {0}).corner(0, 0, 0).corner(1, 0, 0).corner(0, 1, 0).bytes());
+  spec.materials[0].attributes = 0x00000080;
+  const Model m = read_one(spec);
+  CHECK(!m.meshes[0].visible);
+  // A normal without a length is not one: it keeps a length of 1.
+  CHECK(m.meshes[0].vertices[0].normal == (std::array<float, 3>{0, 0, 1}));
+  auto file = bd::assets::write_gltf(m, nullptr);
+  REQUIRE(file.ok());
+  CHECK(read_glb(file.value().bytes).json["meshes"].size() == 1);
+}
+
 TEST(gltf_of_a_model_with_one_node_has_no_skeleton) {
   const Model m = read_one(simple(MeshCommands().begin(0).corner(0, 0, 0).corner(1, 0, 0).corner(0, 1, 0).bytes()));
   auto file = bd::assets::write_gltf(m, nullptr);
