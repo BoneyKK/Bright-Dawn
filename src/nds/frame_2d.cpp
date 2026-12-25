@@ -36,10 +36,15 @@ void Video2DRecorder::begin(const VideoMemory& video, bool main_engine, bool sec
   for (unsigned p = 0; p < VideoMemory::kAllPages; ++p) {
     if (writes[p] == page_writes_taken_[p]) continue;
     page_writes_taken_[p] = writes[p];
-    ++taken_.versions[p];
     const u32 at = p * VideoMemory::kPageSize;
-    std::memcpy(taken_.memory.data() + at, in_banks(video, at), VideoMemory::kPageSize);
-    std::memcpy(seen_.data() + at, in_banks(video, at), VideoMemory::kPageSize);
+    const std::uint8_t* now = in_banks(video, at);
+    // (What the lines before saw may differ from both: written and put back.)
+    std::memcpy(seen_.data() + at, now, VideoMemory::kPageSize);
+    // The game's menus write the same again each frame: then the page is as
+    // it was, and nothing need be sent or drawn for it.
+    if (std::memcmp(taken_.memory.data() + at, now, VideoMemory::kPageSize) == 0) continue;
+    std::memcpy(taken_.memory.data() + at, now, VideoMemory::kPageSize);
+    ++taken_.versions[p];
   }
   line_writes_ = writes;
   changes_.clear();
@@ -48,21 +53,16 @@ void Video2DRecorder::begin(const VideoMemory& video, bool main_engine, bool sec
   // backgrounds' and sprites' (the main engine's display from a bank too),
   // and their extended palettes.
   shown_pages_.fill(false);
-  const auto shown = [&](unsigned from, unsigned count) {
-    for (unsigned n = from; n < from + count; ++n)
-      if (const u32 entry = taken_.layout[n]; entry != 0) shown_pages_[(entry - 1) / 2] = true;
+  const auto shown = [&](const Video2D::Entries& entries) {
+    for (unsigned n = entries.first; n < entries.first + entries.count; ++n)
+      if (const u32 entry = taken_.layout[n]; entry != 0) shown_pages_[Video2D::page_of(entry)] = true;
   };
   if (main_engine) {
-    shown(0, 32);
-    shown(40, 16);
-    shown(64, 64);
-    shown(128, VideoMemory::kExtendedPaletteSlots);
+    for (const Video2D::Entries& e : Video2D::kMainEntries) shown(e);
+    shown(Video2D::kPlainEntries);
   }
-  if (second_engine) {
-    shown(32, 8);
-    shown(56, 8);
-    shown(128 + VideoMemory::kExtendedPaletteSlots, VideoMemory::kExtendedPaletteSlots);
-  }
+  if (second_engine)
+    for (const Video2D::Entries& e : Video2D::kSecondEntries) shown(e);
 }
 
 void Video2DRecorder::line(const VideoMemory& video, unsigned line) {
