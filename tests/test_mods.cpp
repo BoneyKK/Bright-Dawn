@@ -525,12 +525,13 @@ TEST(mods_members_of_archives_in_archives) {
 
 TEST(mods_refused_members) {
   Fixture f;
-  f.put("m/files/model/hero.cbarc/HERO.nsbca", Bytes{1});
+  // Names that differ in capitals alone are one on Windows: a mod for each.
+  f.put("m-capitals/files/model/hero.cbarc/HERO.nsbca", Bytes{1});
+  f.put("m-folder/files/MODEL/packed.narc/0000.bin", Bytes{1});
   f.put("m/files/model/hero.cbarc/0001.bin", Bytes{1});  // It has a name.
   f.put("m/files/model/hero.cbarc/hero.nsbca/x.bin", Bytes{1});
   f.put("m/files/model/hero.cbarc/0002.bin", Bytes{});
   f.put("m/files/readme.txt/0000.bin", Bytes{1});
-  f.put("m/files/MODEL/packed.narc/0000.bin", Bytes{1});
   const Replacements files(f.rom, f.find().mods);
   CHECK(files.replaced().empty() && files.used().empty() && files.patches().empty());
   CHECK(files.problems().size() == 6);
