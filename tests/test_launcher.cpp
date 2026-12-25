@@ -13,10 +13,10 @@
 
 #include "app/app.h"
 #include "app/build_tools.h"
-#include "app/child_process.h"
 #include "app/launcher.h"
 #include "core/log.h"
 #include "rom_builder.h"
+#include "stalled_server.h"
 #include "temp_dir.h"
 #include "test.h"
 #include "ui/game_settings.h"
@@ -111,36 +111,6 @@ struct Window {
   }
 };
 
-// A server on this computer that takes connections and never says anything:
-// a download from it goes on until it is stopped.
-struct SilentServer {
-  bd::app::ChildProcess process;
-  std::string port;
-
-  SilentServer() {
-    const bd::app::FoundTool python = bd::app::find_python();
-    if (!python.found) SKIP("there is no Python for the server");
-    std::vector<std::string> args = python.command;
-    args.emplace_back("-c");
-    args.emplace_back(
-        "import socket,time\n"
-        "s=socket.socket()\n"
-        "s.bind(('127.0.0.1',0))\n"
-        "s.listen()\n"
-        "print(s.getsockname()[1],flush=True)\n"
-        "time.sleep(300)\n");
-    std::string error;
-    REQUIRE(process.start(args, false, error));
-    const std::uint64_t until = SDL_GetTicks() + 20000;
-    while (port.empty() && SDL_GetTicks() < until) {
-      process.poll([&](std::string_view line) { port = std::string(line); });
-      SDL_Delay(10);
-    }
-    REQUIRE(!port.empty());
-  }
-  ~SilentServer() { process.kill(); }
-};
-
 }  // namespace
 
 // Play starts the game, but not over the head of a download of the music
@@ -152,8 +122,8 @@ TEST(launcher_asks_before_play_stops_the_music_pack_s_download) {
     bd::app::Launcher launcher(w.app);
     CHECK(w.run(launcher, [](Window& p) { p.click_play(); }).kind == LauncherChoice::Play);
   }
-  const SilentServer server;
-  w.app.options.music_pack_url = "https://127.0.0.1:" + server.port + "/pack.zip";
+  const bd_test::StalledServer server("");
+  w.app.options.music_pack_url = "https://" + server.address() + "/pack.zip";
   const auto downloading = [&] { return std::filesystem::exists(w.app.user_data / "music.download"); };
   {
     bd::app::Launcher launcher(w.app);

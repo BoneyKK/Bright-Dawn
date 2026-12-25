@@ -247,7 +247,9 @@ shared with everyone, or was downloaded too often) is reported as such, and
 so is an archive cut short (`ui::whole_zip`: on Windows curl's exit status is
 not known). For the same reason, before the pack takes the music folder's
 place, each file it lists is looked for among those unpacked, by its size and
-CRC-32 (`ui::UnpackedCheck`): a full disk leaves some short or out. The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+CRC-32 (`ui::UnpackedCheck`): a full disk leaves some short or out. A
+connection that hangs ends the download after half a minute, tried three
+times (`curl_patience()`); a slow one goes on. The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
 link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
 turned into the file's direct download. It is empty until the pack is made,
 and the button then says that the pack is not available yet. Set

@@ -72,4 +72,9 @@ ProgramOutput run_program(const std::vector<std::string>& args, std::uint32_t ti
 // curl and tar, part of Windows 10 (from 1803) and 11.
 std::string system_program(const char* name);
 
+// What curl is told for a download, so that one that hangs ends: at most
+// `seconds` to connect, and for as long at a stretch slower than 1000 bytes a
+// second. There is no limit on the whole time: a large file may take long.
+std::vector<std::string> curl_patience(int seconds = 30);
+
 }  // namespace bd::app

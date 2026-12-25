@@ -68,10 +68,11 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
     return failed();
   }
   child_ = std::make_unique<ChildProcess>();
-  const std::vector<std::string> args = {system_program("curl"), "--location",
-                                         // Never on to a link without encryption, nor "[" or "{" as a pattern.
-                                         "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
-                                         "--retry", "2", "--output", utf8(file_), url};
+  std::vector<std::string> args = {system_program("curl"), "--location",
+                                   // Never on to a link without encryption, nor "[" or "{" as a pattern.
+                                   "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
+                                   "--retry", "2", "--output", utf8(file_), url};
+  for (std::string& a : curl_patience(patience_)) args.push_back(std::move(a));
   log::info("music", "downloading the music pack: " + url);
   if (!child_->start(args, false, error)) {
     error = "the download could not be started (" + args[0] + "): " + error;

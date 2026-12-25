@@ -12,6 +12,7 @@
 
 #include "app/child_process.h"
 #include "app/music_download.h"
+#include "stalled_server.h"
 #include "test.h"
 #include "ui/music_download.h"
 
@@ -291,4 +292,24 @@ TEST(music_pack_check_reads_a_large_archive_s_list) {
   CHECK(UnpackedCheck(f.path / "pack.zip", f.path / "unpacked").step(1000) == UnpackedCheck::State::Missing);
   write(f.path / "unpacked" / "a.ogg", "123456789");
   CHECK(UnpackedCheck(f.path / "pack.zip", f.path / "unpacked").step(1000) == UnpackedCheck::State::Whole);
+}
+
+// A download that hangs, here after its first bytes, does not go on for
+// ever: it ends (after the times curl tries again), and says so.
+TEST(music_pack_download_that_hangs_ends) {
+  need_curl();
+  Folder f("bd-test-fetch-hangs");
+  const bd_test::StalledServer server("HTTP/1.0 200 OK\\r\\nContent-Length: 1000000\\r\\n\\r\\nPK\\x03\\x04");
+  MusicDownload music;
+  music.set_patience(1);
+  std::string error;
+  REQUIRE(music.start("http://" + server.address() + "/pack.zip", "", f.path / "user", error));
+  const std::uint64_t until = SDL_GetTicks() + 60000;
+  while (music.busy() && SDL_GetTicks() < until) {
+    music.poll();
+    SDL_Delay(5);
+  }
+  CHECK(music.state() == MusicDownload::State::Failed);
+  CHECK(music.error().find("curl: (28)") != std::string::npos);  // "Operation too slow".
+  CHECK(!fs::exists(f.path / "user" / "music.download"));
 }

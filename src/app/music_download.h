@@ -38,6 +38,8 @@ class MusicDownload {
   // that is empty. False, with the reason (and Failed), if it cannot.
   bool start(const std::string& url, const std::string& sha256, const std::filesystem::path& user_data,
              std::string& error);
+  // For tests: how long, in seconds, a download may hang (curl_patience()).
+  void set_patience(int seconds) { patience_ = seconds; }
   // Moves it on.
   void poll();
   // Ends it where it is, and removes what it had downloaded.
@@ -62,6 +64,7 @@ class MusicDownload {
   std::string sha256_;
   std::unique_ptr<ChildProcess> child_;
   std::optional<ui::UnpackedCheck> check_;  // Unpacked: whether all of it was.
+  int patience_ = 30;
   State state_ = State::Idle;
   std::string error_, result_;
   std::string printed_;  // The first line the program running has written.

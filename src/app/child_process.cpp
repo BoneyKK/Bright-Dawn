@@ -124,4 +124,9 @@ std::string system_program(const char* name) {
 #endif
 }
 
+std::vector<std::string> curl_patience(int seconds) {
+  const std::string time = std::to_string(seconds);
+  return {"--connect-timeout", time, "--speed-limit", "1000", "--speed-time", time};
+}
+
 }  // namespace bd::app
