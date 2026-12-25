@@ -46,7 +46,7 @@ bool copy_back(std::vector<std::uint8_t>& out, std::size_t size, std::size_t dis
 
 }  // namespace
 
-Result<std::vector<std::uint8_t>> lz10_decompress(ByteSpan in) {
+Result<std::vector<std::uint8_t>> lz10_decompress(ByteSpan in, std::size_t* consumed) {
   static constexpr char kScheme[] = "LZ10";
   auto header = read_lz_header(in, 0x10, kScheme);
   if (!header) return header.error();
@@ -73,10 +73,11 @@ Result<std::vector<std::uint8_t>> lz10_decompress(ByteSpan in) {
       }
     }
   }
+  if (consumed != nullptr) *consumed = pos;
   return out;
 }
 
-Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan in) {
+Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan in, std::size_t* consumed) {
   static constexpr char kScheme[] = "LZ11";
   auto header = read_lz_header(in, 0x11, kScheme);
   if (!header) return header.error();
@@ -120,10 +121,11 @@ Result<std::vector<std::uint8_t>> lz11_decompress(ByteSpan in) {
         return corrupt(kScheme, "back-reference out of bounds");
     }
   }
+  if (consumed != nullptr) *consumed = pos;
   return out;
 }
 
-Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan in, std::size_t* consumed) {
+Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan in, std::size_t* consumed, bool* ended) {
   static constexpr char kScheme[] = "LZ40";
   auto header = read_lz_header(in, 0x40, kScheme);
   if (!header) return header.error();
@@ -132,12 +134,14 @@ Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan in, std::size_t* cons
 
   std::vector<std::uint8_t> out;
   out.reserve(size);
+  std::uint32_t flags = 0;
+  int bit = -1;  // Of the next step; below 0 in a new byte of flags.
   while (out.size() < size) {
     if (pos >= in.size()) return corrupt(kScheme, "input ends early");
     // Flag bytes are stored negated; undo that so a set bit means
     // "back-reference", most significant bit first.
-    const std::uint32_t flags = (0x100u - in[pos++]) & 0xFFu;
-    for (int bit = 7; bit >= 0 && out.size() < size; --bit) {
+    flags = (0x100u - in[pos++]) & 0xFFu;
+    for (bit = 7; bit >= 0 && out.size() < size; --bit) {
       if (!((flags >> bit) & 1)) {
         if (pos >= in.size()) return corrupt(kScheme, "input ends early");
         out.push_back(in[pos++]);
@@ -164,6 +168,13 @@ Result<std::vector<std::uint8_t>> lz40_decompress(ByteSpan in, std::size_t* cons
     }
   }
   if (consumed != nullptr) *consumed = pos;
+  if (ended != nullptr) {
+    if (bit < 0 && pos < in.size()) {
+      flags = (0x100u - in[pos++]) & 0xFFu;
+      bit = 7;
+    }
+    *ended = bit >= 0 && ((flags >> bit) & 1) != 0 && in.size() - pos >= 2 && le16(in, pos) >> 4 == 0;
+  }
   return out;
 }
 

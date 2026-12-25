@@ -185,7 +185,9 @@ What this means:
 - **Loose ends**: two files contain, inside their LZ40 layer, data that has an
   LZ40 header but does not decode; five files and three archive members
   decode further as LZ10 or LZ11 to unrecognised content. Whether these are
-  real nested compression or data that merely resembles it is not known.
+  real nested compression or data that merely resembles it is not known. That
+  it merely resembles it is likely: none of the LZ10 and LZ11 streams reaches
+  to the end of its file.
 
 More from the owner's notes:
 
@@ -221,9 +223,15 @@ repeat until the output is full:
          code 2..15: length = code
        copy `length` bytes from `distance` bytes back (distance 0 is invalid)
 output past the declared size is discarded
+at the end: a 1 bit and a word of 0 (distance 0), the mark for the end
 ```
 
-Up to 32 bytes of padding may follow the stream in a file.
+The mark is there in every one of the streams of the ROM (the files, archive
+members and overlays; checked with `src/rom/compression.h`), with nothing
+after it, and the game's own decoder needs it: a file without it, given to the
+game by a mod, left the screen black. What was taken for padding of 2 or 3
+bytes is this mark. The decoder here does not need it, and still allows up to
+32 bytes after the stream.
 
 How this project's decoder stands against real data [run 3]:
 
@@ -247,8 +255,8 @@ What this means for the recompilation:
   needs the routine to be located first.
 - The runtime must serve files to the game compressed, exactly as stored,
   unless the game's file loading is replaced as well.
-- Asset replacement does not need an LZ40 encoder: replacements are loaded
-  directly. One exists in the test suite if rebuilding files is ever wanted.
+- Files replaced by mods go through the game's own loading, so they are
+  compressed as the game expects: `src/rom/pack.h` ([MODS.md](MODS.md)).
 
 ## Open questions
 

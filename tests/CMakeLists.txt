@@ -65,6 +65,7 @@ add_executable(bd_tests
   test_math_unit.cpp
   test_mods.cpp
   test_narc.cpp
+  test_pack.cpp
   test_rom.cpp
 )
 target_compile_definitions(bd_tests PRIVATE BD_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
