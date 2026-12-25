@@ -117,7 +117,7 @@ Result<Sound> read_stream(ByteSpan strm) {
 std::vector<std::uint8_t> wav_bytes(const Sound& sound) {
   std::vector<std::uint8_t> out;
   const auto put = [&out](std::uint64_t v, unsigned bytes) {
-    for (unsigned i = 0; i < bytes; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    for (unsigned i = 0; i < bytes; ++i) out.push_back(i < 8 ? static_cast<std::uint8_t>(v >> (8 * i)) : std::uint8_t{0});
   };
   const auto tag = [&out](const char* four) { out.insert(out.end(), four, four + 4); };
   const auto rate = static_cast<std::uint32_t>(sound.rate);

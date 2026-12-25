@@ -5,8 +5,8 @@
 // when the game was built with them, the names its makers gave each (SYMB).
 //
 // Only what the program needs is read: the sequences, with their names and
-// their event data, and the files with sampled sounds. Every offset is checked; a damaged archive is an error,
-// not a crash.
+// their event data, and the files with sampled sounds. Every offset is
+// checked; a damaged archive is an error, not a crash.
 #pragma once
 
 #include <cstdint>
