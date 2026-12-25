@@ -30,15 +30,27 @@ void fail(const char* file, int line, const char* expression) {
 
 }  // namespace bd_test
 
-// Usage: bd_tests [substring]   Runs the tests whose name contains substring.
+// Usage: bd_tests [substring]     Runs the tests whose name contains substring.
+//        bd_tests --part I/N      Runs every Nth test, from the Ith (1 to N):
+//                                 the N parts together are all of them.
 int main(int argc, char** argv) {
   using namespace bd_test;
   const char* filter = argc > 1 ? argv[1] : "";
+  unsigned part = 1, parts = 1;
+  if (std::strcmp(filter, "--part") == 0) {
+    if (argc < 3 || std::sscanf(argv[2], "%u/%u", &part, &parts) != 2 || part < 1 || part > parts) {
+      std::printf("--part needs I/N, with I from 1 to N\n");
+      return 1;
+    }
+    filter = "";
+  }
+  unsigned number = 0;
   int ran = 0;
   int failed = 0;
   int skipped = 0;
   for (const TestCase& test : registry()) {
     if (std::strstr(test.name, filter) == nullptr) continue;
+    if (number++ % parts != part - 1) continue;
     g_failures_in_current_test = 0;
     try {
       test.fn();

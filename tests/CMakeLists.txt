@@ -237,8 +237,13 @@ if(BD_BUILD_APP)
   # It loads the system's Vulkan driver, so it must use the system's C
   # library, as the window does (BD_STATIC_RUNTIME).
   set_target_properties(bd_gpu_tests PROPERTIES BD_SYSTEM_LIBC ON)
-  add_test(NAME gpu COMMAND bd_gpu_tests)
-  set_tests_properties(gpu PROPERTIES SKIP_RETURN_CODE 77)
+  # In parts, each a program of its own: a software Vulkan device keeps so
+  # much mapped for all the pipelines of all the tests that one program came
+  # near the system's limit (vm.max_map_count), and now and then crashed.
+  foreach(part RANGE 1 3)
+    add_test(NAME gpu_${part} COMMAND bd_gpu_tests --part ${part}/3)
+    set_tests_properties(gpu_${part} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
 endif()
 
 # A 3D scene dumped from the game (bright-dawn --dump-3d), drawn by the
