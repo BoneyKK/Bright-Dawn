@@ -6,15 +6,14 @@
 #include <fstream>
 #include <map>
 #include <optional>
-#include <set>
 #include <system_error>
 #include <utility>
 
 #include "assets/gltf.h"
 #include "assets/model.h"
-#include "assets/nitro_file.h"
 #include "assets/skeletal_animation.h"
 #include "assets/sound_files.h"
+#include "assets/texture_names.h"
 #include "assets/texture_set.h"
 #include "gfx/png_file.h"
 #include "rom/export_path.h"
@@ -39,35 +38,6 @@ constexpr const char* kNote =
     "These files were made from the game's data in your own copy of the game.\n"
     "They are for your own use only. Do not share them, and do not put them in\n"
     "the Bright Dawn repository or attach them to an issue.\n";
-
-std::string lower(std::string text) {
-  for (char& c : text)
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  return text;
-}
-
-// A name from a file of the game as a file name: without a folder, not one
-// Windows keeps for itself, and not one given before (where upper and lower
-// case are the same).
-class FileNames {
- public:
-  std::string next(const std::string& name) {
-    std::string safe = name;
-    std::replace(safe.begin(), safe.end(), '/', '_');
-    const auto path = rom::to_export_path(safe.empty() ? "unnamed" : safe);
-    safe = path ? path->string() : "_";
-    std::string base = lower(safe.substr(0, safe.find('.')));
-    static const std::set<std::string> kReserved = {"con", "prn", "aux", "nul"};
-    const bool numbered = base.size() == 4 && (base.starts_with("com") || base.starts_with("lpt")) && base[3] >= '0' && base[3] <= '9';
-    if (kReserved.contains(base) || numbered) safe = "_" + safe;
-    std::string unique = safe;
-    for (int n = 2; !used_.insert(lower(unique)).second; ++n) unique = safe + " (" + std::to_string(n) + ")";
-    return unique;
-  }
-
- private:
-  std::set<std::string> used_;
-};
 
 std::string four_digits(std::size_t n) {
   char text[24];
@@ -181,11 +151,9 @@ Result<Exporter::Content> Exporter::open(ByteSpan data) {
   }
   // The game's .cbmdl files: a small table, then a model.
   if (content.format == FileFormat::Unknown) {
-    for (std::size_t at = 4; at <= 0x40 && at < content.data.size(); at += 4) {
-      if (!is_nitro_file(content.data.subspan(at), "BMD0")) continue;
-      content.data = content.data.subspan(at);
+    if (const auto at = find_3d_file(content.data); at && *at != 0) {
+      content.data = content.data.subspan(*at);
       content.format = FileFormat::Nsbmd;
-      break;
     }
   }
   return content;
@@ -349,43 +317,22 @@ Status Exporter::write_models(Group& group) {
 }
 
 Status Exporter::write_textures(const Group& group) {
-  // The palettes the models' materials use with each texture.
-  std::map<std::string, std::vector<std::string>> used;
-  for (const ModelFile& file : group.models) {
-    for (const Model& model : file.models) {
-      for (const ModelMaterial& material : model.materials) {
-        if (material.texture.empty() || material.palette.empty()) continue;
-        std::vector<std::string>& palettes = used[material.texture];
-        if (std::find(palettes.begin(), palettes.end(), material.palette) == palettes.end()) palettes.push_back(material.palette);
-      }
-    }
-  }
+  UsedPalettes used;
+  for (const ModelFile& file : group.models) used.add(file.models);
   for (const SetFile& file : group.sets) {
     if (!file.source.wanted) continue;
-    FileNames names;
-    for (std::size_t i = 0; i < file.set.textures().size(); ++i) {
-      const TextureSet::Texture& texture = file.set.textures()[i];
-      std::vector<std::optional<std::size_t>> palettes;
-      if (texture.has_palette())
-        if (const auto it = used.find(texture.name); it != used.end())
-          for (const std::string& palette : it->second)
-            if (const auto index = file.set.find_palette(palette)) palettes.push_back(index);
-      if (palettes.empty()) palettes.push_back(file.set.likely_palette(i));
-      for (std::size_t p = 0; p < palettes.size(); ++p) {
-        auto picture = file.set.decode(i, palettes[p]);
-        if (!picture) {
-          problem(file.source.label, picture.error().message);
-          continue;
-        }
-        const Picture& shown = picture.value();
-        std::vector<std::uint32_t> pixels(shown.rgba.size() / 4);
-        for (std::size_t n = 0; n < pixels.size(); ++n) pixels[n] = le32(shown.rgba, n * 4);
-        // With other palettes, the picture is there once for each.
-        const std::string name = names.next(p == 0 ? texture.name : texture.name + "." + file.set.palettes()[*palettes[p]].name);
-        const std::vector<std::uint8_t> png = gfx::png_bytes(shown.width, shown.height, pixels.data());
-        if (auto s = write(file.source.folder / (name + ".png"), png); !s) return s;
-        ++counts_.textures;
+    for (const NamedPicture& named : named_pictures(file.set, used)) {
+      auto picture = file.set.decode(named.texture, named.palette);
+      if (!picture) {
+        problem(file.source.label, picture.error().message);
+        continue;
       }
+      const Picture& shown = picture.value();
+      std::vector<std::uint32_t> pixels(shown.rgba.size() / 4);
+      for (std::size_t n = 0; n < pixels.size(); ++n) pixels[n] = le32(shown.rgba, n * 4);
+      const std::vector<std::uint8_t> png = gfx::png_bytes(shown.width, shown.height, pixels.data());
+      if (auto s = write(file.source.folder / (named.name + ".png"), png); !s) return s;
+      ++counts_.textures;
     }
   }
   return {};

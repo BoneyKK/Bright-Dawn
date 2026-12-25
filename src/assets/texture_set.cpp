@@ -64,6 +64,8 @@ Result<TextureSet> TextureSet::parse(ByteSpan file) {
       Palette p;
       p.start = static_cast<std::size_t>(colours + offset);
       p.end = static_cast<std::size_t>(colours + colours_size);
+      p.block = block;
+      p.entry = entry.at;
       p.name = std::move(entry.name);
       set.palettes_.push_back(std::move(p));
     }

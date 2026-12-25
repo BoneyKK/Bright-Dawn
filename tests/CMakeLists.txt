@@ -60,6 +60,7 @@ add_executable(bd_tests
   test_skeletal_animation.cpp
   test_sound_files.cpp
   test_texture_set.cpp
+  test_texture_paint.cpp
   test_formats.cpp
   test_debug_tools.cpp
   test_frame_log.cpp

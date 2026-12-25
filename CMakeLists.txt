@@ -302,12 +302,16 @@ target_link_libraries(bd_ui PUBLIC bd_platform bd_gfx bd_input bd_assets)
 # glTF and WAV files (bdtool export). Apart from bd_assets, which the
 # launcher uses, because it shares the console's own decoders in bd_nds.
 add_library(bd_game_files STATIC
+  src/assets/colour_reduction.cpp
   src/assets/export.cpp
   src/assets/gltf.cpp
   src/assets/model.cpp
   src/assets/nitro_file.cpp
   src/assets/skeletal_animation.cpp
+  src/assets/shared_palette.cpp
   src/assets/sound_files.cpp
+  src/assets/texture_names.cpp
+  src/assets/texture_paint.cpp
   src/assets/texture_set.cpp)
 target_link_libraries(bd_game_files PUBLIC bd_assets bd_nds bd_gfx)
 
