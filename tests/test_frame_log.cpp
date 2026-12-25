@@ -20,6 +20,13 @@ void spin(std::chrono::microseconds how_long) {
   }
 }
 
+// A clock the test moves on: the times are then the same on any machine,
+// however busy.
+struct TestClock {
+  static inline std::uint64_t time = 0;
+  static std::uint64_t now() { return time; }
+};
+
 // The log is the program's one log: each test switches it off again.
 struct Restore {
   ~Restore() {
@@ -51,34 +58,58 @@ TEST(frame_log_scopes_do_nothing_when_it_is_off) {
 TEST(frame_log_gives_each_moment_to_one_column) {
   Restore restore;
   fl::set_enabled(true);
-  const std::uint64_t began = fl::ticks();
-  fl::restart(fl::kArm9);
+  using Scope = fl::ScopeBy<TestClock>;
+  TestClock::time = 1000;
+  fl::restart<TestClock>(fl::kArm9);
+  TestClock::time += 30;
   {
-    fl::Scope geometry(fl::kGeometry);
-    spin(std::chrono::microseconds(500));
+    Scope geometry(fl::kGeometry);
+    TestClock::time += 500;
     {
-      fl::Scope arm7(fl::kArm7);
-      spin(std::chrono::microseconds(500));
+      Scope arm7(fl::kArm7);
+      TestClock::time += 550;
     }
     // The same column again: nothing is switched.
     const std::uint64_t switches = fl::state().switches;
     {
-      fl::Scope again(fl::kGeometry);
-      spin(std::chrono::microseconds(100));
+      Scope again(fl::kGeometry);
+      TestClock::time += 100;
     }
     CHECK(fl::state().switches == switches);
     CHECK(fl::state().current == fl::kGeometry);
   }
   CHECK(fl::state().current == fl::kArm9);
-  fl::switch_to(fl::kArm9);  // The times up to now.
-  const std::uint64_t ended = fl::ticks();
+  TestClock::time += 7;
+  fl::switch_to<TestClock>(fl::kArm9);  // The times up to now.
   const fl::State& s = fl::state();
+  CHECK(s.spent[fl::kGeometry] == 600);
+  CHECK(s.spent[fl::kArm7] == 550);
+  CHECK(s.spent[fl::kArm9] == 37);
+  // Nothing anywhere else: the columns add up to the time that passed.
+  CHECK(sum_of_spent() == TestClock::time - 1000);
+}
+
+// The same by the clock the program uses, however long each part takes.
+TEST(frame_log_keeps_time_by_the_real_clock) {
+  Restore restore;
+  fl::set_enabled(true);
+  const std::uint64_t before = fl::ticks();
+  fl::restart(fl::kArm9);
+  const std::uint64_t began = fl::state().since;
+  {
+    fl::Scope geometry(fl::kGeometry);
+    spin(std::chrono::microseconds(200));
+    {
+      fl::Scope arm7(fl::kArm7);
+      spin(std::chrono::microseconds(200));
+    }
+  }
+  fl::switch_to(fl::kArm9);
+  const fl::State& s = fl::state();
+  CHECK(before <= began && s.since <= fl::ticks());
   CHECK(s.spent[fl::kGeometry] > 0 && s.spent[fl::kArm7] > 0);
-  CHECK(s.spent[fl::kGeometry] > s.spent[fl::kArm7]);  // 600 us against 500 us.
   CHECK(s.spent[fl::kHost] == 0);
-  // The columns add up to the time between the first switch and the last.
-  CHECK(sum_of_spent() <= ended - began);
-  CHECK(sum_of_spent() * 10 >= (ended - began) * 9);
+  CHECK(sum_of_spent() == s.since - began);
 }
 
 TEST(frame_log_file_has_rows_and_a_summary) {
