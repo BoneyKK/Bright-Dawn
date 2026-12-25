@@ -2621,14 +2621,14 @@ TEST(hardware_shows_a_2d_picture_again_only_with_all_the_engine_reads_the_same) 
   Hardware3D& h = hardware();
   static VideoMemory* video;
   static bd::nds::Video2DRecorder* recorder;
-  // Video memory as a frame takes it; `during`: written while line 100 is
-  // drawn.
-  static const auto take = [](ScreenInputs& s, u32 during = 0) {
+  // Video memory as a frame takes it; `during`: written with `value` before
+  // line `line` is drawn.
+  static const auto take = [](ScreenInputs& s, u32 during = 0, u32 value = 0x07070707, unsigned line = 100) {
     REQUIRE(recorder->place(*video));
     recorder->begin(*video, true, true);
     for (unsigned y = 0; y < kHeight; ++y) {
-      if (y == 100 && during != 0)
-        for (u32 at = during; at < during + 0x800; at += 4) video->write(at, 4, 0x07070707u);
+      if (y == line && during != 0)
+        for (u32 at = during; at < during + 0x800; at += 4) video->write(at, 4, value);
       recorder->line(*video, y);
     }
     REQUIRE(recorder->finish() == 0);
@@ -2724,12 +2724,31 @@ TEST(hardware_shows_a_2d_picture_again_only_with_all_the_engine_reads_the_same) 
     memory.write(own + 0x8000 + 4, 2, 0x0101);
     take(s);
     CHECK(!s.draw() && read() == was);
-    // Changed while the lines are drawn: drawn each time, and again when
-    // the next frame has it from the start.
-    take(s, own + 6 * 64);
-    CHECK(s.draw() && s.draw());
-    const std::vector<u32> during = read();
+    // Changed while the lines are drawn: drawn, and again when the next
+    // frame has it from the start. The same change made again each frame,
+    // after what it was is put back (as the game's menus do): not drawn;
+    // from another line on, or to something else: drawn.
+    const auto put_back = [&] {
+      for (u32 tile = 6; tile < 6 + 32; ++tile)
+        for (u32 i = 0; i < 64; i += 4) memory.write(own + tile * 64 + i, 4, tile <= 32 ? tile * 0x01010101u : 0);
+    };
+    const auto changed_during = [&](u32 value, unsigned line) {
+      put_back();
+      take(s, own + 6 * 64, value, line);
+    };
+    changed_during(0x07070707, 100);
+    CHECK(s.draw() && !s.draw());
+    std::vector<u32> during = read();
     CHECK(during != was);
+    changed_during(0x07070707, 100);
+    CHECK(!s.draw() && read() == during);
+    for (const auto& [value, line] : {std::pair{0x07070707u, 60u}, {0x09090909u, 60u}, {0x07070707u, 100u}}) {
+      changed_during(value, line);
+      CHECK(s.draw() && read() != during && !s.draw());
+      during = read();
+      h.forget_screens();
+      CHECK(s.draw() && read() == during);
+    }
     take(s);
     CHECK(s.draw() && read() != during && !s.draw());
     was = read();

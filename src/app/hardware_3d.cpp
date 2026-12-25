@@ -905,14 +905,26 @@ bool Hardware3D::update_made(Made& made, const Picture& picture, const nds::Hard
     }
   changed |= changes(made.layout, layout);
   changed |= changes(made.versions, versions);
-  // What changed there while the lines were drawn is not compared: drawn.
+  // What changed there while the lines were drawn: which block, from which
+  // line on, and to what.
+  std::vector<std::uint32_t> blocks;
+  std::vector<std::uint8_t> contents;
   if (!video.changes.empty()) {
-    constexpr std::uint32_t kBlocks = nds::VideoMemory::kPageSize / nds::Video2D::kBlockSize;
-    if (video.changes.size() < 2 * std::size_t{kBlocks} * read.size()) return true;
-    for (std::size_t page = 0; page < read.size() && !changed; ++page)
-      for (std::size_t b = page * kBlocks; read[page] && b < (page + 1) * kBlocks; ++b)
-        if (video.changes[2 * b + 1] != 0) return true;
+    constexpr std::size_t kBlocks = nds::VideoMemory::kPageSize / nds::Video2D::kBlockSize, kSize = nds::Video2D::kBlockSize;
+    const std::size_t list = 2 * kBlocks * read.size();
+    if (video.changes.size() < list) return true;
+    for (std::size_t b = 0; b < kBlocks * read.size(); ++b) {
+      if (!read[b / kBlocks]) continue;
+      for (std::size_t n = 0; n < video.changes[2 * b + 1]; ++n) {
+        const std::uint32_t change = video.changes[list + video.changes[2 * b] + n];
+        const std::size_t at = (change >> 8) * kSize;
+        blocks.push_back(static_cast<std::uint32_t>(b) << 8 | (change & 0xFF));
+        contents.insert(contents.end(), video.changed.data() + at, video.changed.data() + at + kSize);
+      }
+    }
   }
+  changed |= changes(made.changed_blocks, blocks);
+  changed |= changes(made.changed_contents, contents);
   return changed;
 }
 

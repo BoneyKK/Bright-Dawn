@@ -353,6 +353,10 @@ class Hardware3D {
     std::vector<std::uint8_t> palettes, sprites;
     std::array<std::uint32_t, nds::VideoMemory::kLayoutEntries> layout{};
     std::array<std::uint32_t, nds::VideoMemory::kAllPages> versions{};
+    // nds::Video2D::changes in those pages: the block (from bit 8) and the
+    // line, and what the block then holds.
+    std::vector<std::uint32_t> changed_blocks;
+    std::vector<std::uint8_t> changed_contents;
   };
   // Makes `made` say what is given; false if it was so already, in all
   // parts, so that the picture made then is the one to be made now.
