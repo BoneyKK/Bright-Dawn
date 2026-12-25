@@ -257,12 +257,20 @@ std::uint32_t PolygonRenderer::scene_texture(const Shape& shape) {
     ++frame_log::state().counts.textures_decoded;
     frame_log::state().counts.decoded_bytes += std::size_t{texels} * 4;
     if (on_new_texture) on_new_texture(shape.size_s, shape.size_t_, *pixels);
-    const bool whole = std::all_of(pixels->begin(), pixels->end(), [](u32 p) { return p >> 24 == 0xFF; });
-    found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0, whole}).first;
+    std::shared_ptr<const HardwareScene::Fine> fine;
+    if (fine_textures_ != nullptr) fine = fine_textures_->find(shape.size_s, shape.size_t_, *pixels);
+    const bool whole = std::all_of(pixels->begin(), pixels->end(), [](u32 p) { return p >> 24 == 0xFF; }) &&
+                       (fine == nullptr || fine->whole);
+    found = decoded_.emplace(hash, Decoded{std::move(pixels), shape.size_s, shape.size_t_, 0, whole, std::move(fine)}).first;
   }
   found->second.last_used = scene_.serial;
-  building_->textures.push_back({hash, found->second.width, found->second.height, found->second.pixels,
-                                 found->second.whole});
+  HardwareScene::Texture& made = building_->textures.emplace_back();
+  made.key = hash;
+  made.width = found->second.width;
+  made.height = found->second.height;
+  made.pixels = found->second.pixels;
+  made.whole = found->second.whole;
+  made.fine = found->second.fine;
   if (find_capture && building_ == &scene_) find_capture(shape.format, shape.texture_address, building_->textures.back());
   const auto index = static_cast<std::uint32_t>(building_->textures.size() - 1);
   scene_textures_.emplace(words, index);

@@ -180,10 +180,12 @@ Hardware3D::~Hardware3D() {
     if (p != nullptr) SDL_ReleaseGPUComputePipeline(device_, p);
   if (nearest_ != nullptr) SDL_ReleaseGPUSampler(device_, nearest_);
   if (atlas_ != nullptr) SDL_ReleaseGPUTexture(device_, atlas_);
+  if (fine_atlas_ != nullptr) SDL_ReleaseGPUTexture(device_, fine_atlas_);
   if (screen_ != nullptr) SDL_ReleaseGPUTexture(device_, screen_);
   if (bank_ != nullptr) SDL_ReleaseGPUTexture(device_, bank_);
   if (sides_ != nullptr) SDL_ReleaseGPUTexture(device_, sides_);
   if (transfer_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, transfer_);
+  if (fine_transfer_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, fine_transfer_);
   for (SDL_GPUBuffer* b : {vertices_, corners_, polygons_, seams_, video_, layout_, lines_, palettes_, sprite_copies_, changes_,
                            put_map_buffer_})
     if (b != nullptr) SDL_ReleaseGPUBuffer(device_, b);
@@ -351,11 +353,11 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_dep
   SDL_GPUShader* scene_vertex = make_shader(device, shaders::kSceneVert, sizeof shaders::kSceneVert,
                                             SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
   SDL_GPUShader* scene_fragment = make_shader(device, shaders::kSceneFrag, sizeof shaders::kSceneFrag,
-                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   SDL_GPUShader* scene_depth = make_shader(device, shaders::kSceneDepthFrag, sizeof shaders::kSceneDepthFrag,
-                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   SDL_GPUShader* scene_whole = make_shader(device, shaders::kSceneWholeFrag, sizeof shaders::kSceneWholeFrag,
-                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   SDL_GPUShader* compose_vertex = make_shader(device, shaders::kComposeVert, sizeof shaders::kComposeVert,
                                               SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
   SDL_GPUShader* compose_fragment = make_shader(device, shaders::kComposeFrag, sizeof shaders::kComposeFrag,
@@ -373,11 +375,11 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_dep
   SDL_GPUShader* blur_fragment = make_shader(device, shaders::kBlurFrag, sizeof shaders::kBlurFrag,
                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
   SDL_GPUShader* marks_fragment = make_shader(device, shaders::kSceneMarksFrag, sizeof shaders::kSceneMarksFrag,
-                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                              SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   SDL_GPUShader* marks_depth = make_shader(device, shaders::kSceneMarksDepthFrag, sizeof shaders::kSceneMarksDepthFrag,
-                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   SDL_GPUShader* marks_whole = make_shader(device, shaders::kSceneMarksWholeFrag, sizeof shaders::kSceneMarksWholeFrag,
-                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1, 1);
+                                           SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
   const bool shaders_made = scene_vertex && scene_fragment && scene_depth && scene_whole && marks_fragment && marks_depth &&
                             marks_whole && compose_vertex &&
                             compose_fragment && engine2d_fragment &&
@@ -661,6 +663,132 @@ bool Hardware3D::allocate(int width, int height, Place& place) {
   shelf_x_ += width;
   shelf_height_ = std::max(shelf_height_, height);
   return true;
+}
+
+void Hardware3D::forget_fine() {
+  if (fine_transfer_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, fine_transfer_);
+  fine_transfer_ = nullptr;
+  fine_pending_.clear();
+  fine_placed_.clear();
+  fine_shelf_x_ = fine_shelf_y_ = fine_shelf_height_ = 0;
+}
+
+void Hardware3D::place_fine(const nds::HardwareScene& scene, const std::vector<bool>& placed,
+                            std::vector<std::uint32_t>& places) {
+  fine_pending_.clear();
+  fine_drawn_ = 0;
+  // Only above 1x: at the DS's resolution the scene is the DS's.
+  if (scale_ <= 1 || no_fine_atlas_) return;
+  const auto wanted = [&](std::size_t i) {
+    const Scene::Texture& t = scene.textures[i];
+    return t.fine != nullptr && t.capture == 0 && placed[i];
+  };
+  constexpr int kStep = static_cast<int>(Scene::kFineStep);
+  static_assert(kFineAtlasSize / kStep <= 256, "a place in steps has eight bits each way");
+  const auto stepped = [](int size) { return (size + kStep - 1) / kStep * kStep; };
+  // What of the scene is there, and what else.
+  std::int64_t needed = 0;
+  bool any = false, all = true;
+  for (std::size_t i = 0; i < scene.textures.size(); ++i) {
+    if (!wanted(i)) continue;
+    any = true;
+    const auto it = fine_placed_.find(scene.textures[i].fine.get());
+    if (it == fine_placed_.end()) all = false;
+    else needed += std::int64_t{it->second.width} * it->second.height;
+  }
+  if (!any) return;
+  if (fine_atlas_ == nullptr) {
+    fine_atlas_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, kFineAtlasSize,
+                               kFineAtlasSize);
+    if (fine_atlas_ == nullptr) {
+      no_fine_atlas_ = true;
+      log::warning("3d", std::string("no memory for the finer textures of mods, which are drawn in the game's size: ") + SDL_GetError());
+      return;
+    }
+    log::info("3d", "the finer textures of mods are drawn");
+  }
+  const auto place = [&](int width, int height, Place& at) {
+    if (fine_shelf_x_ + width > kFineAtlasSize) {
+      fine_shelf_y_ += fine_shelf_height_;
+      fine_shelf_x_ = fine_shelf_height_ = 0;
+    }
+    if (width > kFineAtlasSize || fine_shelf_y_ + height > kFineAtlasSize) return false;
+    at = {static_cast<std::uint16_t>(fine_shelf_x_), static_cast<std::uint16_t>(fine_shelf_y_)};
+    fine_shelf_x_ += width;
+    fine_shelf_height_ = std::max(fine_shelf_height_, height);
+    return true;
+  };
+  // The new ones, the tallest first, so that the shelves are well used.
+  const auto put_all = [&] {
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < scene.textures.size(); ++i)
+      if (wanted(i) && !fine_placed_.contains(scene.textures[i].fine.get())) order.push_back(i);
+    const auto height = [&](std::size_t i) { return scene.textures[i].height * scene.textures[i].fine->factor; };
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return height(a) > height(b); });
+    bool fits = true;
+    for (const std::size_t i : order) {
+      const Scene::Texture& t = scene.textures[i];
+      if (fine_placed_.contains(t.fine.get())) continue;  // Two textures of one picture.
+      FinePlaced p{t.fine, t.width * t.fine->factor, stepped(t.width * t.fine->factor), stepped(height(i)), {}};
+      if (t.fine->pixels->size() != static_cast<std::size_t>(t.width * t.fine->factor) * static_cast<std::size_t>(height(i)) ||
+          !place(p.width, p.height, p.place)) {
+        fits = false;
+        continue;
+      }
+      fine_pending_.push_back(&fine_placed_.emplace(t.fine.get(), std::move(p)).first->second);
+    }
+    return fits;
+  };
+  if (!all && !put_all()) {
+    // Full. It starts again with this scene's, if at least half of it is
+    // others'; or if any is, but then only now and then: a scene with more
+    // than it holds would else bring all of them up again each time.
+    std::int64_t there = 0;
+    for (const auto& [fine, p] : fine_placed_) there += std::int64_t{p.width} * p.height;
+    for (const FinePlaced* p : fine_pending_) needed += std::int64_t{p->width} * p->height;
+    bool fits = false;
+    if (there >= needed * 2 || (there > needed && scene_passes_ >= fine_next_start_)) {
+      fine_next_start_ = scene_passes_ + 60;
+      forget_fine();
+      fits = put_all();
+    }
+    if (!fits && !fine_full_noted_) {
+      fine_full_noted_ = true;
+      log::warning("3d", "a scene's finer textures of mods do not all fit in their atlas; some are drawn in the game's size");
+    }
+  }
+  // The new ones go up from a buffer of their own, let go of afterwards: they
+  // can be many times what a scene takes otherwise.
+  std::uint32_t bytes = 0;
+  for (const FinePlaced* p : fine_pending_) bytes += aligned(p->bytes());
+  if (bytes != 0) {
+    SDL_GPUTransferBufferCreateInfo info{};
+    info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    info.size = bytes;
+    fine_transfer_ = SDL_CreateGPUTransferBuffer(device_, &info);
+    auto* mapped = fine_transfer_ != nullptr
+                       ? static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, fine_transfer_, false))
+                       : nullptr;
+    if (mapped == nullptr) {
+      log::warning("3d", std::string("no memory to bring up the finer textures of mods, which are drawn in the game's size: ") + SDL_GetError());
+      forget_fine();
+      no_fine_atlas_ = true;
+      return;
+    }
+    for (const FinePlaced* p : fine_pending_) {
+      std::memcpy(mapped, p->fine->pixels->data(), p->bytes());
+      mapped += aligned(p->bytes());
+    }
+    SDL_UnmapGPUTransferBuffer(device_, fine_transfer_);
+  }
+  places.assign(scene.textures.size(), kNoFine);
+  for (std::size_t i = 0; i < scene.textures.size(); ++i) {
+    if (!wanted(i)) continue;
+    const auto it = fine_placed_.find(scene.textures[i].fine.get());
+    if (it == fine_placed_.end()) continue;
+    places[i] = it->second.place.x / Scene::kFineStep | it->second.place.y / Scene::kFineStep << 8;
+    ++fine_drawn_;
+  }
 }
 
 bool Hardware3D::ensure_transfer(std::uint32_t bytes) {
@@ -1370,6 +1498,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     frame_log::state().counts.capture_textures += count;
   }
 
+  // Mods' finer pictures of them.
+  std::vector<std::uint32_t> fine_places;
+  if (!fine_pending_.empty()) forget_fine();  // The last scene's never went up.
+  if (new_scene) place_fine(scene, placed, fine_places);
+
   // What goes up: the screen, the vertices, the rasterizer's polygons and
   // the new textures.
   const std::uint32_t vertex_bytes = new_scene ? static_cast<std::uint32_t>(scene.vertices.size() * sizeof(Scene::Vertex)) : 0;
@@ -1448,6 +1581,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     c.raster_bytes += std::uint64_t{corner_bytes} + polygon_bytes + seam_bytes;
     c.textures_uploaded += pending_.size();
     for (std::uint32_t i : pending_) c.texture_bytes += scene.textures[i].pixels->size() * 4;
+    c.textures_uploaded += fine_pending_.size();
+    for (const FinePlaced* p : fine_pending_) c.texture_bytes += p->bytes();
   }
   auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device_, transfer_, true));
   if (mapped == nullptr) return false;
@@ -1523,7 +1658,13 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         const std::uint32_t t = v.info[0];
         if (t < places.size() && placed[t]) v.info[0] = places[t].x | std::uint32_t{places[t].y} << 16;
         else v.info[2] &= ~Scene::kTextured;
-        if (t < captured_slots.size()) v.info[2] |= captured_slots[t] << Scene::kCapturedShift;
+        const bool captured = t < captured_slots.size() && captured_slots[t] != 0;
+        if (captured) v.info[2] |= captured_slots[t] << Scene::kCapturedShift;
+        if (t < fine_places.size() && fine_places[t] != kNoFine && !captured) {
+          const Scene::Fine& fine = *scene.textures[t].fine;
+          v.info[1] |= static_cast<std::uint32_t>(fine.factor - 1) << Scene::kFinerShift | (fine.own_alpha ? Scene::kFinerOwnAlpha : 0u);
+          v.info[2] |= fine_places[t] << Scene::kFinePlaceShift;
+        }
       }
       std::memcpy(&out[i], &v, sizeof v);
     }
@@ -1660,7 +1801,22 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     to.h = static_cast<Uint32>(t.height);
     SDL_UploadToGPUTexture(copy, &from, &to, false);
   }
+  from.offset = 0;
+  for (const FinePlaced* placed_fine : fine_pending_) {
+    const FinePlaced& p = *placed_fine;
+    from.transfer_buffer = fine_transfer_;
+    to.texture = fine_atlas_;
+    to.x = p.place.x;
+    to.y = p.place.y;
+    to.w = static_cast<Uint32>(p.pixel_width);
+    to.h = static_cast<Uint32>(p.fine->pixels->size() / static_cast<std::size_t>(p.pixel_width));
+    SDL_UploadToGPUTexture(copy, &from, &to, false);
+    from.offset += aligned(p.bytes());
+  }
   SDL_EndGPUCopyPass(copy);
+  fine_pending_.clear();
+  if (fine_transfer_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, fine_transfer_);
+  fine_transfer_ = nullptr;
   if (lines != nullptr) {
     // The 2D picture, drawn into screen_ as the processor would have
     // uploaded it.
@@ -1741,8 +1897,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
       // The atlas, and the kept capture textures are read from (the atlas
       // again where there is none).
-      const std::array<SDL_GPUTextureSamplerBinding, 2> textures{
-          {{atlas_, nearest_}, {captured_from != nullptr ? captured_from->texture : atlas_, nearest_}}};
+      // And the atlas of mods' finer pictures, likewise.
+      const std::array<SDL_GPUTextureSamplerBinding, 3> textures{
+          {{atlas_, nearest_},
+           {captured_from != nullptr ? captured_from->texture : atlas_, nearest_},
+           {fine_atlas_ != nullptr ? fine_atlas_ : atlas_, nearest_}}};
       SDL_BindGPUFragmentSamplers(pass, 0, textures.data(), static_cast<Uint32>(textures.size()));
       SDL_BindGPUFragmentStorageBuffers(pass, 0, &seams_, 1);
       SceneUniforms& uniforms = scene_uniforms;

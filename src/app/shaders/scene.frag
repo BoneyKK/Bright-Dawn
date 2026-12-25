@@ -21,6 +21,12 @@
 // pixel stands for, the part of it the point is in. Its alpha is the
 // texel's, as are the texels the capture did not write.
 //
+// Above 1x too, a texture a mod has a finer picture for (nds::
+// HardwareScene::Texture::fine) is read from that, some whole number of
+// times as fine, with the same wrapping, seams and filter; where a pixel
+// covers a texel or more, from the texture itself, which is the finer one's
+// average (finer_texel()).
+//
 // Compiled three times, and each again with NO_COLOUR (tools/shaders/compile.py):
 // - With WHOLE, for opaque polygons nothing of which is left out
 //   (nds::HardwareScene::Run::whole): the graphics hardware tests and keeps
@@ -61,11 +67,16 @@ layout(set = 2, binding = 0) uniform sampler2D u_atlas;
 // laid out as 256 by 256 pixels, u_kept.x times as large, the bank's
 // columns from u_kept.y on.
 layout(set = 2, binding = 1) uniform sampler2D u_capture;
+// The atlas of mods' finer pictures. For a texture that has one, v_info.y
+// has from bit 12 (three bits) how many times as fine it is, less 1, and in
+// bit 15 whether it has an alpha of its own; v_info.z has from bit 16 its
+// place in steps of 16 pixels, eight bits each way.
+layout(set = 2, binding = 2) uniform sampler2D u_finer;
 // The sides of smoothed polygons that no other polygon goes on from
 // (nds::HardwareScene::Seam): x, y the way into the polygon; z, w a corner
 // of the side, in sixteenths of a texel. A polygon's are in v_info.w: how
 // many from bit 13 (four bits), the first from bit 17.
-layout(std430, set = 2, binding = 2) readonly buffer Seams { ivec4 seams[]; };
+layout(std430, set = 2, binding = 3) readonly buffer Seams { ivec4 seams[]; };
 layout(set = 3, binding = 0) uniform Scene {
   vec4 u_toon[32];
   // x: the alpha under which nothing is drawn; y: 1 for highlight; z: which
@@ -99,7 +110,29 @@ int wrapped(int c, int size, bool repeat, bool flip) {
 
 // Texel `st` of the texture at `place` in the atlas, `size` texels, wrapped
 // as `flags` say: never a neighbour's in the atlas.
-vec4 atlas_texel(ivec2 st, ivec2 place, ivec2 size, uint flags) {
+// With `finer` more than 1, of its finer picture (`place` and `size` are
+// then that one's), which wraps as the texture does: its texels are so many
+// each way.
+vec4 atlas_texel(ivec2 st, ivec2 place, ivec2 size, uint flags, int finer) {
+  if (finer > 1) {
+    const ivec2 texel = ivec2(floor(vec2(st) / float(finer)));
+    ivec2 sub = st - texel * finer;
+    const ivec2 texels = size / finer;
+    for (int a = 0; a < 2; ++a) {
+      const bool repeat = (flags & (8u << uint(a))) != 0u, flip = (flags & (32u << uint(a))) != 0u;
+      if (!repeat) {
+        st[a] = clamp(st[a], 0, size[a] - 1);
+      } else {
+        int t = texel[a];
+        if (flip && (t & texels[a]) != 0) {
+          t = -1 - t;
+          sub[a] = finer - 1 - sub[a];
+        }
+        st[a] = (t & (texels[a] - 1)) * finer + sub[a];
+      }
+    }
+    return texelFetch(u_finer, place + st, 0);
+  }
   st.x = wrapped(st.x, size.x, (flags & 8u) != 0u, (flags & 32u) != 0u);
   st.y = wrapped(st.y, size.y, (flags & 16u) != 0u, (flags & 64u) != 0u);
   return texelFetch(u_atlas, place + st, 0);
@@ -156,11 +189,18 @@ vec3 captured_texel(vec2 fine, ivec2 st, ivec2 size, uint flags, uvec4 captured,
 }
 
 // Whether texel `st`, before it is repeated or held, is the polygon's: not
-// wholly past one of its seams (nds::texture_filter::polygons_texel).
-bool polygons_texel(ivec2 st) {
+// wholly past one of its seams (nds::texture_filter::polygons_texel). Of a
+// picture `finer` times as fine, by its own smaller texels.
+bool polygons_texel(ivec2 st, int finer) {
   const uint first = v_info.w >> 17, count = (v_info.w >> 13) & 15u;
   for (uint i = first; i < first + count; ++i) {
     const ivec4 seam = seams[i];
+    if (finer > 1) {
+      // In sixteenths of its texels: whole numbers, but too large for 32 bits.
+      const vec2 away = vec2(16 * st + 8 - finer * seam.zw);
+      if (dot(vec2(seam.xy), away) + 8.0 * float(abs(seam.x) + abs(seam.y)) <= 0.0) return false;
+      continue;
+    }
     const ivec2 d = clamp(16 * st + 8 - seam.zw, ivec2(-65536), ivec2(65536));
     if (seam.x * d.x + seam.y * d.y + 8 * (abs(seam.x) + abs(seam.y)) <= 0) return false;
   }
@@ -174,7 +214,7 @@ bool polygons_texel(ivec2 st) {
 // of their own (flag 512), by weight and alpha, so that what is not there
 // does not darken what is; else drawn where at least half the weight is
 // there, from what is.
-vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags) {
+vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags, int finer) {
   vec2 st = at - 0.5;
   ivec2 first = ivec2(floor(st));
   vec2 f = st - vec2(first);
@@ -190,12 +230,12 @@ vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags) {
   float whole = 0.0;
   for (int i = 0; i < 4; ++i) {
     const ivec2 texel = first + ivec2(i & 1, i >> 1);
-    if (weights[i] > 0.0 && !polygons_texel(texel)) weights[i] = 0.0;
-    texels[i] = weights[i] > 0.0 ? atlas_texel(texel, place, size, flags) : vec4(0.0);
+    if (weights[i] > 0.0 && !polygons_texel(texel, finer)) weights[i] = 0.0;
+    texels[i] = weights[i] > 0.0 ? atlas_texel(texel, place, size, flags, finer) : vec4(0.0);
     whole += weights[i];
   }
   // None of them (a polygon too thin for a texel): the one it falls on.
-  if (whole <= 0.0) return atlas_texel(ivec2(floor(at)), place, size, flags);
+  if (whole <= 0.0) return atlas_texel(ivec2(floor(at)), place, size, flags, finer);
   vec3 parts = vec3(0.0);
   float sum = 0.0;
   bool own_alpha = (flags & 512u) != 0u;
@@ -206,6 +246,42 @@ vec4 smoothed_texel(vec2 at, ivec2 place, ivec2 size, uint flags) {
   }
   if (own_alpha) return sum > 0.0 ? vec4(parts / sum, sum / whole) : vec4(0.0);
   return sum >= 0.5 * whole ? vec4(parts / sum, 1.0) : vec4(0.0);
+}
+
+// The texel here of a texture's finer picture, `finer` times as fine, whose
+// texture is `size` texels: `at` in the texture's texels, which change by
+// `per_x` and `per_y` for a pixel across and down. A pixel that covers more
+// than one of the picture's gets the average of points across it (as far as
+// it is the polygon's): in the distance the picture then goes over into the
+// texture, and does not flicker.
+vec4 finer_texel(vec2 at, vec2 per_x, vec2 per_y, vec3 corner_x, vec3 corner_y, ivec2 size, uint flags, int finer) {
+  const ivec2 place = ivec2(int((flags >> 16) & 255u), int(flags >> 24)) * 16;
+  const bool smooth_ = (flags & 256u) != 0u, own_alpha = (v_info.y & 0x8000u) != 0u;
+  // Mixed texels cover two each way by themselves.
+  const float reach = float(finer) * (smooth_ ? 0.5 : 1.0);
+  const int across = clamp(int(ceil(length(per_x) * reach - 0.01)), 1, 4);
+  const int down = clamp(int(ceil(length(per_y) * reach - 0.01)), 1, 4);
+  const uint sides = (v_info.w >> 10) & 7u;
+  vec4 sum = vec4(0.0);
+  float count = 0.0;
+  for (int j = 0; j < down; ++j) {
+    for (int i = 0; i < across; ++i) {
+      const vec2 o = (vec2(i, j) + 0.5) / vec2(across, down) - 0.5;
+      const vec3 corner = v_corner + o.x * corner_x + o.y * corner_y;
+      if (across * down > 1 && (((sides & 1u) != 0u && corner.x < 0.0) || ((sides & 2u) != 0u && corner.y < 0.0) ||
+                                ((sides & 4u) != 0u && corner.z < 0.0)))
+        continue;
+      const vec2 p = (at + o.x * per_x + o.y * per_y) * float(finer);
+      const vec4 texel = smooth_ ? smoothed_texel(p, place, size * finer, flags, finer)
+                                 : atlas_texel(ivec2(floor(p)), place, size * finer, flags, finer);
+      sum += vec4(texel.rgb * texel.a, texel.a);
+      count += 1.0;
+    }
+  }
+  if (count == 0.0) return atlas_texel(ivec2(floor(at * float(finer))), place, size * finer, flags, finer);
+  if (sum.a <= 0.0) return vec4(0.0);
+  const float alpha = sum.a / count;
+  return vec4(sum.rgb / sum.a, own_alpha ? alpha : alpha >= 0.5 - 1e-4 ? 1.0 : 0.0);
 }
 
 // 1 where a side of the polygon (v_info.w from bit 10, a bit for each side
@@ -236,6 +312,7 @@ vec4 polygon_colour() {
   // they change for a DS pixel across and down, back from here.
   const vec2 per_x = dFdx(v_texel), per_y = dFdy(v_texel);
   const float across = dFdx(v_place.x), down = dFdy(v_place.y);
+  const vec3 corner_x = dFdx(v_corner), corner_y = dFdy(v_corner);
 #ifdef NO_COLOUR
   // Only a texture that is not a decal has a say in the alpha.
   if ((flags & 4u) == 0u || mode == 1u) return v_colour;
@@ -243,7 +320,7 @@ vec4 polygon_colour() {
   vec3 toon = u_toon[clamp(int(v_colour.r * 63.0 + 0.5) / 2, 0, 31)].rgb;  // By the red part.
   bool highlight = u_options.y > 0.5;
   if ((flags & 4u) != 0u) {
-    ivec2 size = ivec2(int(v_info.y & 0xFFFFu), int(v_info.y >> 16));
+    ivec2 size = ivec2(int(v_info.y & 0xFFFu), int(v_info.y >> 16));
     ivec2 place = ivec2(int(v_info.x & 0xFFFFu), int(v_info.x >> 16));
     vec2 at = v_texel_inside;
     if ((flags & 1024u) != 0u && abs(across) > 1e-6 && abs(down) > 1e-6) {
@@ -255,8 +332,20 @@ vec4 polygon_colour() {
       at -= inside.x / across * per_x + inside.y / down * per_y;
       at += 1.0 / 1024.0;
     }
-    vec4 texel = (flags & 256u) != 0u ? smoothed_texel(at, place, size, flags)
-                                      : atlas_texel(ivec2(floor(at)), place, size, flags);
+    const int finer = int((v_info.y >> 12) & 7u) + 1;
+    vec4 texel;
+    if (finer > 1 && max(length(per_x), length(per_y)) < 0.999) {
+      vec2 inside_at = v_texel_inside;
+      if ((flags & 1024u) != 0u && abs(across) > 1e-6 && abs(down) > 1e-6) {
+        // The texel the DS takes for all of a DS pixel, spread over it: one
+        // that runs right to left (or up) starts a DS pixel further on.
+        inside_at -= min(per_x / across, vec2(0.0)) + min(per_y / down, vec2(0.0));
+      }
+      texel = finer_texel(inside_at, per_x, per_y, corner_x, corner_y, size, flags, finer);
+    } else {
+      texel = (flags & 256u) != 0u ? smoothed_texel(at, place, size, flags, 1)
+                                   : atlas_texel(ivec2(floor(at)), place, size, flags, 1);
+    }
 #ifdef NO_COLOUR
     return vec4(0.0, 0.0, 0.0, texel.a * v_colour.a);
 #endif
