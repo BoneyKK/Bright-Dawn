@@ -720,9 +720,13 @@ void GameScreen::run_pipelined() {
     FramePacket* newest = nullptr;
     while (FramePacket* p = pipe_->take()) {
       if (newest != nullptr) {
+        // Late, so left unshown; but one to be written to a file is drawn.
+        if (newest->capture_now)
+          show_packet(*newest, false);
+        else
+          count_rates(true, false);
         finish_row(*newest);
         pipe_->give_back(newest);
-        count_rates(true, false);
       }
       newest = p;
       if (unthrottled) {
@@ -815,6 +819,7 @@ void GameScreen::show_packet(FramePacket& packet, bool unthrottled) {
     frame_log::Scope frame_log_scope(frame_log::kFilter);
     draw();
   }
+  if (packet.capture_now) capture(packet.capture_last);
   if (capture_asked_) capture_this_frame();
   if (overlay_shown_) draw_overlay();
   wait_for_swapchain();
@@ -1393,7 +1398,7 @@ bool GameScreen::draw_between(double at, bool first) {
                          static_cast<double>(platform::FrameClock::kCyclesPerSecond);
   // The screen shows the game's newest capture, or (in the frame that makes
   // it) the one before.
-  if (fill.fill == nds::Display::Fill::kCapture && chain_.number != 0 &&
+  if (fill.fill == nds::Display::Fill::kCapture && chain_.number != 0 && chain_.on_bottom == 2 &&
       (fill.capture == chain_.number || fill.capture == chain_.before) && chain_.recipe.source != 1) {
     const bool go_on = chain_.made_ns != 0 && now > chain_.made_ns &&
                        static_cast<double>(now - chain_.made_ns) < 3 * step_ns;
@@ -1490,6 +1495,7 @@ void GameScreen::keep_capture() {
     chain_.frame = view_.frame;
     chain_.before = chain_.number;
     chain_.number = number;
+    chain_.on_bottom = main_screen() == 1 ? std::min(chain_.on_bottom + 1, 2u) : 0;
     chain_.recipe = *view.recipe;
     chain_.source = *view.capture_source;
     chain_.sides = *view.capture_sides;
@@ -1775,7 +1781,7 @@ void GameScreen::update_title() {
         logo_stale_ = true;
       }
     } else {
-      text_top_ = nds::text_top(*view_.scene);
+      text_top_.scene(nds::text_top(*view_.scene));
     }
   }
   const nds::Display::ScreenFill* top = view_.fills[0];
@@ -1783,6 +1789,7 @@ void GameScreen::update_title() {
   const bool shown = title_check_.title() && !logo_.empty();
   if (shown != title_shown_) {
     title_shown_ = shown;
+    if (!shown) text_top_.reset();
     log::writef(log::Level::Info, "title", shown ? "the title is shown (3D on both screens in turn, its logo on the top "
                                                    "screen's)%s"
                                                  : "the title is no longer shown%s",
@@ -1836,7 +1843,7 @@ void GameScreen::draw_title_logo() {
     left = r.x + (r.w - across) / 2;
   }
   const double px = across / gfx::kScreenWidth, py = r.h / gfx::kScreenHeight;
-  const nds::LogoPlace place = nds::place_title_logo(logo_, text_top_);
+  const nds::LogoPlace place = nds::place_title_logo(logo_, text_top_.top());
   if (place.scale <= 0) return;
   const double w = logo_.x1 - logo_.x0, h = logo_.y1 - logo_.y0;
   const SDL_FRect from{static_cast<float>(logo_.x0), static_cast<float>(logo_.y0), static_cast<float>(w),

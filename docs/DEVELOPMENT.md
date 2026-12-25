@@ -479,7 +479,9 @@ picture shows 171/128 and 77/64). The processor draws 44 columns at each side,
 as many as the widest aspect needs; 16:10 shows the 26 nearest the screen. Where the processor draws the 2D (battles), the
 2D goes on at the sides too: a battle's backdrop shows more of its picture
 (the game keeps all 512 columns of it in main memory and puts 256 of them in
-video memory as it scrolls; `DisplayEngine::streamed_source` finds it there),
+video memory as it scrolls; `DisplayEngine::streamed_source` finds it there;
+at a cut of the camera the two differ for one frame, so a place once found is
+tried again each frame, and a search made at most every 60 frames),
 another background goes on through its matrix or its map (a map 256 across
 starts again), a bitmap that shows a display capture goes on with the
 capture's own sides, a fixed one has nothing there (but see *plain*
@@ -553,7 +555,9 @@ shadow not over the logo (the DS's depth test at one depth), with the touch
 screen's master brightness. It is as large as on the top screen, in the
 middle across, and in the middle of the lines above the touch screen's own
 text (the top of the flat polygons of its scene, 123 on the title), 4 DS
-pixels from it and from the top; smaller only where it would not fit. It is
+pixels from it and from the top; smaller only where it would not fit. While
+the text blinks the scene is without it: a top further down counts only
+after 15 scenes (`nds::SteadyTextTop`), so the logo stays. It is
 drawn at the window's resolution, with the screen filter (sharp, sharp
 with smooth edges or smooth), so above 1x it is as sharp as on the top
 screen. The title is known by what the screens show, not by the game's
@@ -587,8 +591,8 @@ depends on the view's width, and no map piece was missing at the sides
 The layers and effects of a battle (found on the cave save, in battles with
 attacks, critical hits, Growth and an enemy's Psynergy, the victory and
 fleeing, from the registers of each line and frame and the pictures at 1x,
-4x and 4x widescreen; djinn and summons were not seen, as the saves have
-none). Frames are those of one run, to show the order and the length:
+4x and 4x widescreen; djinn were not seen, as the saves have none; one
+summon, Megaera, was seen later, its layers not listed here). Frames are those of one run, to show the order and the length:
 
 | Layer or effect | What it does to the picture | How the game makes it | At 4x and in widescreen, before | Now |
 | --- | --- | --- | --- | --- |
@@ -685,7 +689,11 @@ recompilations): the game's matrices are blended, not its pictures.
   the field, 1.70 in a battle; screen move 0.18 at the start of a battle,
   0.38 in a battle) and well under a cut (the battle's three camera cuts,
   the title, whose 3D goes to each screen in turn: 80% of its groups jump
-  each scene, so the title is never blended).
+  each scene, so the title is never blended). Where the 3D goes to both
+  screens in turn (the title, a part of a summon) nothing is drawn between
+  the captures either: the last two must both be the touch screen's
+  (`GameScreen::Chain::on_bottom`), or the two screens' scenes would be
+  shown in turn on one.
 - *Effects made from captures.* The battle's trail and the swirl at its
   start blend each new capture with the last, `w` of the new each game
   capture. Between the game's captures the program makes captures of its
@@ -822,7 +830,12 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   DS place (`gfx::touch_point` with `TouchMove`; `--touch-wide X,Y@F` for
   runs). The game, its memory and its sprite attributes are not changed.
   An element not found whole in a frame (in a fade, while a box opens) is
-  drawn centred that frame. A speech bubble, and its text, stays where the
+  drawn centred that frame, but a battle's message stays at the side while
+  a summon leaves out the band behind it (until its text is gone for 30
+  frames, or a box, a bar or a bubble comes); where the summon's 3D goes to
+  both screens in turn, the message is in a captured picture and centred.
+  The B button beside a battle's help bar is a sprite that begins up to 12
+  lines above the bar. A speech bubble, and its text, stays where the
   game puts it (`WideHud::bubbles`): a framed box of at least three flat
   pieces that belong to no element is a bubble; an element whose text
   area it reaches is not moved, nor the party's numbers or a field icon

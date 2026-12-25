@@ -155,10 +155,18 @@ class WideHud {
     bool on = false;
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // Where it was (before it moved).
     float cut_left = 0, cut_right = 0;      // A bar: where its ends begin.
-    float frame_y0 = 0;                     // A bar: the top of its frame (the B button can reach higher).
+    float frame_y0 = 0;                     // A bar: the top of its frame (the B button can reach higher),
+    float frame_x1 = 0;                     // and its right edge (the B button is past it).
   };
   enum Element : unsigned { kCoins, kPrice, kItemInfo, kCommandRing, kHelpBar, kLogBand, kLabel, kStatus, kPageBar, kElements };
   std::array<Found, kElements> found_{};
+  // A battle's message whose band the game left out (a summon: the message
+  // stays over the scene): for this many frames after its band or its text
+  // was last seen, text in its place is taken for it, and moved as with the
+  // band. Not once a box, a bar or a bubble is there.
+  static constexpr unsigned kLogHeld = 30;
+  unsigned log_held_ = 0;
+  float log_top_ = 0;
   bool flat_over_stats_ = false;  // A flat polygon where the party's numbers are (a speech bubble).
   // The bubbles of the newest scene, and those of the scenes before, each
   // with the number of scenes since it was last seen.

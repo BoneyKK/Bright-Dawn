@@ -774,6 +774,9 @@ bool DisplayEngine::streamed_source(unsigned n) {
     return false;
   Streamed& streamed = streamed_[n];
   if (streamed.checked == frames_) return streamed.found;
+  // Newly shown (a battle begins): looked for often at first, as the game
+  // may still be putting the picture in place.
+  if (streamed.checked == 0 || frames_ - streamed.checked > kSearchWait) streamed.wait = 0, streamed.next_search = frames_;
   streamed.checked = frames_;
   const u32 map = vram_ + ((bg_control << 3) & 0x0F800) + ((control_ >> 11) & 0x70000);
   const u32 pixels = vram_ + ((bg_control << 12) & 0x3C000) + ((control_ >> 8) & 0x70000);
@@ -799,20 +802,32 @@ bool DisplayEngine::streamed_source(unsigned n) {
                                     (static_cast<u32>(at.across) & (kStreamedWidth - 1)));
   };
   const std::size_t size = static_cast<std::size_t>(kStreamedWidth) * kStreamedHeight;
+  // Whether the screen's columns are the picture's at `base`; `detailed`,
+  // if they are not all one colour (which much else is too).
+  bool detailed = false;
   const auto matches = [&](std::size_t base) {
     if (base + size > main_size_) return false;
+    detailed = false;
+    u32 before = 0;
     for (int x = 4; x < kWidth; x += 31) {
       const Spot at = spot(x);
       if (!laid_out(at)) return false;
       const u32 number = read(pixels + (at.entry & 0x3FF) * 64 + static_cast<u32>(at.row * 8 + (at.across & 7)), 1);
       if (main_memory_[base + in_picture(at, at.row)] != number) return false;
+      detailed = detailed || (x != 4 && number != before);
+      before = number;
     }
     return true;
   };
   if (streamed.found && matches(streamed.base)) return true;
   streamed.found = false;
+  // At a cut of the camera the background moves a frame before its new
+  // columns are in video memory. The picture is still where it was: tried
+  // again there each frame, not only when it may be looked for.
+  if (streamed.known && matches(streamed.base) && detailed) return streamed.found = true;
   if (frames_ < streamed.next_search) return false;
-  streamed.next_search = frames_ + 60;
+  streamed.wait = std::min(streamed.wait == 0 ? 4u : streamed.wait * 2, kSearchWait);
+  streamed.next_search = frames_ + streamed.wait;
   // Looked for by a tile of the screen's whose pixels are not all the same:
   // its eight lines, a picture's width apart.
   const std::uint8_t* const memory = main_memory_;
@@ -835,7 +850,7 @@ bool DisplayEngine::streamed_source(unsigned n) {
       for (int line = 1; whole && line < 8; ++line)
         whole = std::equal(tile.begin() + line * 8, tile.begin() + line * 8 + 8, found + line * kStreamedWidth);
       if (whole && matches(base)) {
-        streamed.found = true;
+        streamed.found = streamed.known = true;
         streamed.base = base;
         return true;
       }

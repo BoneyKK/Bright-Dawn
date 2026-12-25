@@ -199,6 +199,23 @@ TEST(title_check_needs_the_3d_in_turn_and_the_logo_on_the_top_screen) {
   CHECK(!early.title());
 }
 
+TEST(title_logo_stays_while_the_text_blinks) {
+  using bd::nds::SteadyTextTop;
+  constexpr int kNone = 170;  // Without the text: the line below it.
+  SteadyTextTop top;
+  CHECK(top.scene(130) == 130);
+  // The text away for 3 scenes of every 32, as on the title: no change.
+  for (int round = 0; round < 4; ++round)
+    for (int n = 0; n < 32; ++n) CHECK(top.scene(n < 3 ? kNone : 130) == 130);
+  // Higher text (a menu) counts at once.
+  CHECK(top.scene(90) == 90);
+  // Gone for good: after kHold scenes, the highest of those since.
+  for (int n = 1; n < SteadyTextTop::kHold; ++n) CHECK(top.scene(n == 4 ? 130 : kNone) == 90);
+  CHECK(top.scene(kNone) == 130);
+  top.reset();
+  CHECK(top.scene(kNone) == kNone);
+}
+
 TEST(layout_makes_both_screens_wide_with_touches_in_the_middle) {
   using namespace bd::gfx;
   // Both wide (the layout can; the game shows only the touch screen wide),

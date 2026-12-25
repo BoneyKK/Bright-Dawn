@@ -820,6 +820,38 @@ TEST(polygons_a_flat_band_across_the_screen_is_made_longer_in_a_wide_frame) {
   }
 }
 
+// A flash over the whole screen, drawn 255 DS pixels across (0 to 255, as a
+// battle's): it covers the wide picture's sides too. With a texture (a part
+// of a menu), or two pixels off the edge, a polygon stays as it is.
+TEST(polygons_a_flash_a_pixel_short_of_the_screens_edge_covers_a_wide_frame) {
+  const auto span = [](std::uint32_t texture, std::int32_t right, int& least, int& most) {
+    Fixture f;
+    f.g.set_wide(bd::nds::kWide16x9);
+    f.send(GeometryEngine::kViewport, {kWholeScreen});
+    f.send(GeometryEngine::kTextureParameters, {texture});
+    f.begin(GeometryEngine::kQuads, kBoth);
+    f.v(-W, W);
+    f.v(right, W);
+    f.v(right, -H);
+    f.v(-W, -H);
+    f.swap();
+    const GeometryEngine::Frame& wide = f.g.wide_finished();
+    least = 1000, most = -1000;
+    if (wide.polygons.size() != 1) return;
+    for (unsigned i = 0; i < wide.polygons[0].size; ++i) {
+      least = std::min(least, wide.vertices[wide.polygons[0].first + i].x);
+      most = std::max(most, wide.vertices[wide.polygons[0].first + i].x);
+    }
+  };
+  int least = 0, most = 0;
+  span(0, W - W / 128, least, most);
+  CHECK(least <= -42 && least >= -43 && most >= 298 && most <= 299);
+  span(0, W - W / 64, least, most);
+  CHECK(least == 0 && most == 254);
+  span(0x31b00000, W - W / 128, least, most);
+  CHECK(least == 0 && most == 255);
+}
+
 // At 16:10 the wide picture shows 77/64 of the DS's width (308 DS pixels,
 // 26 at each side): a polygon with perspective and a flat shape without a
 // texture are cut at the box test's view, 693/512 of w (128 + 693/512 *

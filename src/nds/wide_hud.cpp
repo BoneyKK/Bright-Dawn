@@ -102,6 +102,9 @@ constexpr Box kRingBeyondRegion{-64, 117, 320, 169};
 // An end reaches the bottom (kHelpBottom) and is at most kHelpEndMost wide.
 constexpr Box kHelpRegion{0, 157, 256, 193};
 constexpr float kHelpBottom = 191.5f, kHelpEndMost = 16;
+// How far the top of the B button's sprite can be over the bar's (9 in a
+// battle).
+constexpr float kHelpButtonOver = 12;
 
 // The band behind a battle's messages: a flat polygon across the wide
 // picture (GeometryEngine widens such a band) at the bottom, from about
@@ -451,6 +454,7 @@ void WideHud::apply_3d(const Frame& frame, Frame& out, bool moving) {
     f.cut_left = left;
     f.cut_right = right;
     f.frame_y0 = top;
+    f.frame_x1 = most;
     return frame_piece;
   };
   const Polygon* ring_frame = find_bar(kCommandRing, true);
@@ -736,21 +740,35 @@ const HudPlan& WideHud::plan_2d(const Screen2D& screen) {
     plan_.add_touch(static_cast<int>(f.x0), static_cast<int>(f.y0), static_cast<int>(std::ceil(f.x1)),
                     static_cast<int>(std::ceil(f.y1)), dx);
   }
-  // The help bar: its text to the left, what is at its right end (the B
-  // button) to the right.
+  // The help bar: its text to the left, all of it (a long one goes on into
+  // the bar's right end), and what is past the bar (the B button) to the
+  // right. In a battle the button is a sprite, its top over the bar's.
   if (const Found& f = found_[kHelpBar]; f.on) {
     menus = true;
-    const int cut = static_cast<int>(f.cut_right), top = static_cast<int>(f.frame_y0);
+    const int cut = static_cast<int>(f.frame_x1), top = static_cast<int>(f.frame_y0);
     plan_.add_area(0, top, cut, 192, -d, text_bit);
     plan_.add_area(cut, top, 256, 192, d, text_bit);
-    const Box left{-8, f.y0, static_cast<float>(cut), 200}, right{static_cast<float>(cut), f.y0, 264, 200};
+    const Box left{-8, f.y0, static_cast<float>(cut), 200}, right{static_cast<float>(cut), f.y0 - kHelpButtonOver, 264, 200};
     move_sprites(left, -d, false);
     move_sprites(right, d, false);
     plan_.add_touch(cut, static_cast<int>(f.y0), 256, 192, d);
   }
   if (found_[kCommandRing].on) menus = true;
   // A battle's message: to the left side.
-  if (const Found& f = found_[kLogBand]; f.on) {
+  const Found& band = found_[kLogBand];
+  if (band.on) {
+    log_held_ = kLogHeld;
+    log_top_ = band.y0;
+  } else if (menus || near_bubble(0, log_top_, 256, 192, 0)) {
+    log_held_ = 0;
+  } else if (log_held_ > 0) {
+    log_held_ = has(Box{0, log_top_, 256, 192}) ? kLogHeld : log_held_ - 1;
+    if (log_held_ == kLogHeld) {
+      menus = true;
+      plan_.add_area(0, static_cast<int>(log_top_), 256, 192, -d, text_bit);
+    }
+  }
+  if (const Found& f = band; f.on) {
     menus = true;
     plan_.add_area(0, static_cast<int>(f.y0), 256, 192, -d, text_bit);
     // The mark that the message goes on, with it.

@@ -119,13 +119,14 @@ TEST(wide_hud_extends_a_bar_with_its_ends_at_the_new_ends) {
     CHECK(left_of(out, 2) == 224 + shift && right_of(out, 2) == 232 + shift);
     CHECK(s_at(out, 2, false) == 256 && s_at(out, 2, true) == 384);
     CHECK(left_of(out, 3) == 232 + shift && right_of(out, 3) == 256 + shift);
-    // The help text with it: the area left of the right end to the left, the
-    // rest to the right.
+    // The help text with it: all that is on the bar to the left (a long one
+    // reaches into the right end), what is past the bar to the right.
     WideHud::Screen2D screen;
     screen.text_layer = 1;
     const HudPlan& plan = hud.plan_2d(screen);
     CHECK(plan.source_x(1, 180, 10 - shift) == 10);
-    CHECK(plan.source_x(1, 180, 230 + shift) == 230);
+    CHECK(plan.source_x(1, 180, 230 - shift) == 230);
+    CHECK(plan.source_x(1, 180, 234 + shift) == 234);
     CHECK(plan.source_x(1, 180, 10) == 10 + shift);
     CHECK(plan.source_x(1, 100, 10) == 10);
     // A touch on the B button goes to it.
@@ -523,6 +524,70 @@ TEST(wide_hud_moves_a_battle_face_with_the_party_numbers) {
   shaped_sprite(sprites, 1, 131, 0, 0, 2);
   numbers = false;
   CHECK(hud.plan_2d(screen).sprite_dx[1] == 0);
+}
+
+// A battle's message moves to the left side with the band behind it, and
+// stays there while a summon leaves the band out: until its text is gone for
+// a while, or a menu's bar comes. Without a band before, such text stays.
+TEST(wide_hud_keeps_a_battle_message_at_the_side_without_its_band) {
+  Frame band;
+  for (int line = 0; line < 3; ++line) rectangle(band, -kShift, 158.0f + line, 256 + kShift, 159.0f + line, 0, 0, 0);
+  rectangle(band, -kShift, 161, 256 + kShift, 192, 0, 0, 0);
+  WideHud hud;
+  hud.set_shift(kShift);
+  bool text = true;
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  screen.has_pixels = [&](unsigned layer, int, int y0, int, int) { return text && layer == 1 && y0 >= 150; };
+  Frame out;
+  const auto moved = [&](const Frame& in) {
+    hud.apply_3d(in, out);
+    return hud.plan_2d(screen).source_x(1, 180, 10 - kShift) == 10;
+  };
+  CHECK(!moved(Frame{}));
+  CHECK(moved(band));
+  for (int n = 0; n < 400; ++n) CHECK(moved(Frame{}));
+  // The text away for a moment, between two messages.
+  text = false;
+  for (int n = 0; n < 10; ++n) moved(Frame{});
+  text = true;
+  CHECK(moved(Frame{}));
+  // Away for long: other text is not the message.
+  text = false;
+  for (int n = 0; n < 40; ++n) CHECK(!moved(Frame{}));
+  text = true;
+  CHECK(!moved(Frame{}));
+  // A menu's bar: the message is over.
+  CHECK(moved(band));
+  moved(help_bar());
+  CHECK(!moved(Frame{}));
+}
+
+// The help bar of a battle's commands: the B button beside it is a sprite
+// that begins over the bar's top. It goes to the right side with the bar's
+// end, and a touch on it reaches it; a sprite further up stays.
+TEST(wide_hud_moves_a_battle_help_bars_button_with_its_end) {
+  Frame in;
+  rectangle(in, 0, 170, 12, 192, 0, 128, kFrameTexture);
+  rectangle(in, 12, 170, 218, 192, 128, 256, kFrameTexture);
+  rectangle(in, 218, 170, 230, 192, 256, 384, kFrameTexture);
+  WideHud hud;
+  hud.set_shift(kShift);
+  Frame out;
+  hud.apply_3d(in, out);
+  CHECK(right_of(out, 2) == 230 + kShift);
+  std::array<std::uint8_t, 0x400> sprites = no_sprites();
+  shaped_sprite(sprites, 0, 230, 161, 0, 2);  // The button, 32 by 32.
+  shaped_sprite(sprites, 1, 230, 120, 0, 2);
+  WideHud::Screen2D screen;
+  screen.text_layer = 1;
+  screen.sprites = sprites.data();
+  screen.sprites_on = true;
+  const HudPlan& plan = hud.plan_2d(screen);
+  CHECK(plan.sprite_dx[0] == kShift && plan.sprite_dx[1] == 0);
+  CHECK(plan.touch_x(242 + kShift, 176) == 242);
+  // The last letter of a long text, on the bar's right end: with the text.
+  CHECK(plan.source_x(1, 180, 222 - kShift) == 222);
 }
 
 // A menu's page bar ("L Change Page R"): a plate without texture, an L

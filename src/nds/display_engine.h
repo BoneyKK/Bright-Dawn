@@ -373,6 +373,8 @@ class DisplayEngine {
   // Background `n` goes on plain at the side being drawn.
   bool plain_here(unsigned n) const { return ((plain_ >> n) & (origin_ < 0 ? kPlainLeft : kPlainRight)) != 0; }
   static constexpr int kStreamedWidth = 512, kStreamedHeight = 128;
+  // At most this many frames from one search for it to the next.
+  static constexpr unsigned kSearchWait = 60;
   void place(unsigned background, int x, std::uint32_t colour, bool from_3d = false, std::uint8_t alpha = 0);
   void draw_sprites(int line, bool window_pass);
   void draw_3d(int line);
@@ -429,9 +431,11 @@ class DisplayEngine {
   unsigned frames_ = 0;  // Frames begun, for streamed_.
   struct Streamed {
     bool found = false;
+    bool known = false;         // It was found before, at `base`.
     std::size_t base = 0;       // In main memory, its top left pixel.
-    unsigned checked = ~0u;     // The frame it was checked on.
-    unsigned next_search = 0;   // The frame it may be looked for again.
+    unsigned checked = 0;       // The frame it was checked on (frames count from 1).
+    unsigned next_search = 0;   // The frame it may be looked for again,
+    unsigned wait = 0;          // and how many frames after the last search that was.
   };
   std::array<Streamed, 2> streamed_{};
   std::array<Dot, kWidth> top_{}, below_{};

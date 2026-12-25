@@ -112,9 +112,12 @@ bool out_of_view(const Vertex* v, std::size_t size) {
 // as large as the screen, as the story's parchment, stays as on the DS;
 // its edge pixels are not drawn out). One stretched further across (a
 // band's shading) goes on, as its edge's texels are the band's.
-void widen_across(Vertex* v, std::size_t size, u32 texture, i64 times, i64 over) {
+// `shape`: a polygon without a texture, which reaches a side from a DS pixel
+// off it too: the game draws a flash over the whole screen 255 across.
+void widen_across(Vertex* v, std::size_t size, u32 texture, i64 times, i64 over, bool shape) {
   const auto on_side = [&](const Vertex& p, int side) {
-    const i64 tolerance = std::max<i64>(std::abs(static_cast<i64>(p.w)) / 512, 1);
+    const i64 w = std::abs(static_cast<i64>(p.w));
+    const i64 tolerance = std::max<i64>(shape ? w / 128 + w / 512 : w / 512, 1);
     return std::abs(static_cast<i64>(p.x) - side * static_cast<i64>(p.w)) <= tolerance;
   };
   bool left = false, right = false;
@@ -1270,7 +1273,7 @@ void GeometryEngine::add_wide_polygon(const Polygon& polygon, const Vertex* corn
   const unsigned alpha = (polygon.attributes >> 16) & 31;
   const bool see_through_texture = !shape && alpha != 0 && alpha != 31;
   if (polygon.flat && size >= 3 && !see_through_texture)
-    widen_across(corner, size, polygon.texture, aspect_.view_times(), aspect_.view_over());
+    widen_across(corner, size, polygon.texture, aspect_.view_times(), aspect_.view_over(), shape);
   // For the widescreen HUD: a flat polygon the DS's view cuts, as far as the
   // wide picture goes too, unless that is the same.
   Vertex beyond[10];

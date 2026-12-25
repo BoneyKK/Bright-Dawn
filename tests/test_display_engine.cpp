@@ -1229,6 +1229,12 @@ TEST(display_widescreen_sides_of_a_background_filled_from_a_wider_picture) {
   memory[base + 3 * 512 + 99] ^= 0xFF;
   f.draw();
   CHECK(left(-1) == shown(picture(319, 3)));
+  // As soon as it does again, the picture's columns: at a cut of a battle's
+  // camera the two differ for one frame.
+  memory[base + 3 * 512 + 68] ^= 0xFF;
+  memory[base + 3 * 512 + 99] ^= 0xFF;
+  f.draw();
+  CHECK(left(-1) == shown(picture(63, 3)) && right(256) == shown(picture(320, 3)));
 }
 
 // The widescreen HUD (nds::HudPlan) on the processor's picture: a sprite at

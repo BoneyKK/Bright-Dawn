@@ -224,6 +224,22 @@ int text_top(const HardwareScene& scene) {
   return static_cast<int>(std::floor(top));
 }
 
+int SteadyTextTop::scene(int top) {
+  if (top <= top_) {
+    top_ = top;
+    lower_ = TitleLogo::kHeight;
+    scenes_ = 0;
+    return top_;
+  }
+  lower_ = std::min(lower_, top);
+  if (++scenes_ >= kHold) {
+    top_ = lower_;
+    lower_ = TitleLogo::kHeight;
+    scenes_ = 0;
+  }
+  return top_;
+}
+
 LogoPlace place_title_logo(const TitleLogo& logo, int text_top) {
   LogoPlace place;
   if (logo.empty()) return place;

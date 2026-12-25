@@ -50,6 +50,23 @@ bool find_title_logo(const HardwareScene& scene, TitleLogo& logo);
 // are none.
 int text_top(const HardwareScene& scene);
 
+// The text's top as the logo's place needs it: the title's text ("Touch the
+// Touch Screen") blinks, and in the moments without it the logo must not move
+// into its room. A higher top counts at once; a lower one only after kHold
+// scenes in a row without a higher (half a second; the text is away for 3).
+class SteadyTextTop {
+ public:
+  static constexpr int kHold = 15;
+  int scene(int top);
+  int top() const { return top_; }
+  void reset() { *this = SteadyTextTop{}; }
+
+ private:
+  int top_ = TitleLogo::kHeight;
+  int lower_ = TitleLogo::kHeight;  // The highest top since the lower ones began.
+  int scenes_ = kHold;              // Lower ones in a row; at first, any top counts.
+};
+
 // Where the logo goes on the touch screen, in DS pixels: its box's top left
 // corner (x, y) and how many times its size (at most 1). Across, in the
 // middle; down, in the middle of what is above `text_top` (the screen's own

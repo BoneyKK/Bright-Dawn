@@ -287,7 +287,7 @@ class GameScreen {
   nds::TitleCheck title_check_;
   bool title_shown_ = false;
   nds::TitleLogo logo_;
-  int text_top_ = nds::TitleLogo::kHeight;
+  nds::SteadyTextTop text_top_;
   SDL_Texture* logo_texture_ = nullptr;
   bool logo_stale_ = false;
   std::uint16_t logo_brightness_ = 0;
@@ -314,9 +314,14 @@ class GameScreen {
   static constexpr std::uint64_t kRatePause = 120, kRateSettled = 600;
   std::uint64_t rate_paused_until_ = 0, rate_drops_seen_ = 0;
   unsigned rate_backoff_ = 0;
-  // The game's last capture, to make again between its captures.
+  // The game's last capture, to make again between its captures. Only with
+  // both of the last two made for the touch screen (`on_bottom` of them in a
+  // row): where the 3D goes to both screens in turn (the title, a summon),
+  // the newest capture can be the top screen's, while the touch screen shows
+  // the one before.
   struct Chain {
     std::uint64_t number = 0, before = 0, frame = 0, period = 1, made_ns = 0;
+    unsigned on_bottom = 0;
     nds::CaptureRecipe recipe;
     std::vector<std::uint32_t> source, sides;
   };
