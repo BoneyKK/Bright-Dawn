@@ -46,7 +46,7 @@ was first planned.
 | `debug` | The frame log: each moment of a frame given to one part, and the file it is written to | `core` |
 | `platform` | Files, paths, windowing, devices, the settings file, crashes noted in the log | `core` |
 | `rom` | The only code that reads the user's ROM: validation, file system, decompression | `core` |
-| `assets` | Decodes original formats into neutral descriptions: screen-sized pictures, as the menus' backgrounds are kept, and the game's font (built); textures, meshes, skeletons, sequences; asset identifiers; cache in the user data directory (to come) | `core`, `rom` |
+| `assets` | Decodes original formats into neutral descriptions: screen-sized pictures, as the menus' backgrounds are kept, and the game's font; 3D texture sets, models, skeletal animations and sampled sounds, and their export as PNG, glTF and WAV (built, in a library of its own, `bd_game_files`, for `bdtool`); sequences; asset identifiers; cache in the user data directory (to come) | `core`, `rom`; `bd_game_files` also `nds`, whose texture, wave and 3D command decoders it shares, and `gfx` for PNG |
 | `mods` | Files of the player's in place of the game's: the mods' folders and what they say of themselves, their order, and the cartridge's file table and address space with their files in it (built). Replacements for single assets in other formats, on top of `assets` (to come) | `core`, `rom` (`assets` to come) |
 | `tools/translator` | Offline: machine code to C++ (Python). The owner's translator, with the changes listed in its README | nothing in `src` |
 | `runtime` | What the translated game calls: the dispatcher and the fallback interpreter. Knows nothing of the DS beyond its processor | `third_party/skyemu` |

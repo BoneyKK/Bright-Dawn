@@ -54,6 +54,7 @@ add_executable(bd_tests
   test_user_settings.cpp
   test_video_memory.cpp
   test_font.cpp
+  test_export.cpp
   test_model.cpp
   test_skeletal_animation.cpp
   test_sound_files.cpp
@@ -81,7 +82,8 @@ target_link_libraries(make_test_rom PRIVATE bd_test_support)
 
 set(BD_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/cli)
 add_test(NAME cli_make_rom
-  COMMAND make_test_rom ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/other_game.nds)
+  COMMAND make_test_rom ${BD_TEST_DIR}/dark_dawn_like.nds ${BD_TEST_DIR}/other_game.nds
+    ${BD_TEST_DIR}/with_3d_files.nds)
 set_tests_properties(cli_make_rom PROPERTIES FIXTURES_SETUP test_roms)
 
 function(bd_cli_test name)
@@ -156,6 +158,19 @@ bd_cli_test(cli_extract_missing_path extract ${BD_TEST_DIR}/dark_dawn_like.nds
   --out ${BD_TEST_DIR}/out no/such/file.bin)
 set_tests_properties(cli_extract_missing_path PROPERTIES
   PASS_REGULAR_EXPRESSION "no such file in the ROM")
+
+# The game's textures, models and sounds as files other programs open.
+bd_cli_test(cli_export export ${BD_TEST_DIR}/with_3d_files.nds / ${BD_TEST_DIR}/exported)
+set_tests_properties(cli_export PROPERTIES FIXTURES_SETUP exported
+  PASS_REGULAR_EXPRESSION "6 texture.s.\n +6 model.s. with 4 animation.s.\n +2 sampled sound.s. and 1 stream.*for your own use only")
+add_test(NAME cli_export_says_whose_it_is
+  COMMAND ${CMAKE_COMMAND} -E cat "${BD_TEST_DIR}/exported/READ ME.txt")
+set_tests_properties(cli_export_says_whose_it_is PROPERTIES FIXTURES_REQUIRED exported
+  PASS_REGULAR_EXPRESSION "for your own use only. Do not share them")
+bd_cli_test(cli_export_missing_path export ${BD_TEST_DIR}/with_3d_files.nds no/such ${BD_TEST_DIR}/exported_none)
+set_tests_properties(cli_export_missing_path PROPERTIES PASS_REGULAR_EXPRESSION "no such file or folder in the ROM")
+bd_cli_test(cli_export_needs_a_folder export ${BD_TEST_DIR}/with_3d_files.nds /)
+set_tests_properties(cli_export_needs_a_folder PROPERTIES PASS_REGULAR_EXPRESSION "a folder to write to")
 
 # Which files a mod replaces, and what of it is not used.
 file(WRITE ${BD_TEST_DIR}/mods/signs/mod.ini "name = Signs\nversion = 1.0\n")

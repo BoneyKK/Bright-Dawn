@@ -1549,8 +1549,50 @@ build/bdtool survey path/to/your-rom.nds
 | `list <rom>` | Every file in the ROM file system |
 | `survey <rom>` | Classifies the contents by format, including archive members and compressed data, and summarises the overlays |
 | `extract <rom> [--out DIR] [--code] [PATH...]` | Writes files to the per-user data directory; with `--code`, also the decompressed program code and a manifest of where each part loads |
+| `export <rom> PATH OUT` | Writes the textures, models, animations and sampled sounds of a file or folder of the ROM (`/` for all of it) as files other programs open ([below](#exporting-the-games-pictures-models-and-sounds)) |
 | `mods <rom> [FOLDER]` | Which of the game's files the mods in a folder (or one mod) replace, and what of them is not used and why ([MODS.md](MODS.md)) |
 | `boot <rom or code directory> [--instructions N]` | Runs the game's start-up code in the interpreter and reports what it asked of the machine. A development diagnostic; it does not run the game |
+
+### Exporting the game's pictures, models and sounds
+
+```bash
+build/bdtool export path/to/your-rom.nds model/btlchr/pc path/to/a/folder
+```
+
+**What it writes is the game's data, in another form. It is for your own use
+only: never put it in the repository, attach it to an issue or share it.**
+Choose a folder outside the repository. Each export has a `READ ME.txt` that
+says the same and lists what was left out.
+
+For each file of the ROM there is a folder with its path, and in it, for an
+archive, one for each of its files, by number:
+
+- 3D textures (`.nsbtx`, and those in models) as PNG pictures, once for each
+  palette the models beside them use them with.
+- Models (`.nsbmd`, also in `.cbmdl` files) as glTF 2.0 (`.glb`), which Blender
+  opens, with skeleton, weights, materials, textures and the animations that
+  belong to them (`.nsbca`, also the battle characters' own kind). Which
+  animation is for which model no file says: it is the one beside it with its
+  name, or the only one with as many nodes.
+- Sampled sounds as WAV with their loop points: the wave archives' (`waves`)
+  and the streams (`streams`) of the sound archive. The music is not among
+  them: it is sequences, played with these waves (Debug, Dump assets records
+  it).
+
+Seen on the European ROM: the whole of it takes under a minute and gives
+20,921 textures, 5,337 models with 7,756 animations, 762 waves and 45 streams;
+no file failed, and every model passes the Khronos glTF validator. A sample of
+the pictures, models and animations was looked at. 38 animations have no model
+in the ROM.
+
+What is missing or different: parts that turn to the viewer stand still (1,020
+models have some), a texture that is turned on its model is not (376
+materials), texture, material and visibility animations are not read, and
+corners moved by more than four nodes keep the four largest shares (56 models).
+Meshes the game shows only at times are left out, unless a model has no others.
+Animations run at the 30 frames a second the game draws at, which is an
+assumption. Many long waves drift away from the middle, as on the console
+(`src/assets/sound_files.h`).
 
 ### How you can help
 
@@ -1599,7 +1641,8 @@ src/rom        ROM validation, file system, archives, decompression, format dete
 src/mods       Mods: their folders, and their files in the place of the game's
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
-src/assets     The game's own formats decoded: the menus' font and screen-sized pictures
+src/assets     The game's own formats decoded: the menus' font and screen-sized pictures; 3D
+               textures, models, animations and samples, and their export (bdtool export)
 src/gfx        Where the screens go in a window; their pixels for the window system
 src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input

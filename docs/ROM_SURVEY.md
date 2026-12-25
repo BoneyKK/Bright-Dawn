@@ -198,6 +198,41 @@ More from the owner's notes:
   encoding. A stock decoder cannot read them, which matters for the model
   replacement pipeline.
 
+## The 3D files, decoded
+
+Measured on the European ROM with `bdtool export`, which looks into every
+archive (they lie up to fourteen deep) and container:
+
+- 5,337 models in some 3,480 files, 1,707 of them `.cbmdl`: the owner's figure.
+  Their triangles agree with the count in the file for all but 3, and their
+  corners lie within the box the file gives, to 1% of its size, for all but
+  about ten.
+- 7,794 skeletal animations: 5,861 of the standard kind, and 1,933 of
+  the battle characters' kind. The owner's 2,485 are not explained by this.
+- Every curve of the standard animations has a sample for each frame. The
+  format's wider steps do not occur.
+- Texture matrices are all of the kind Maya's exporter makes.
+- 762 waves (nearly all compressed) in 9 wave archives, and 45 streams, all in
+  stereo at 32,728 samples a second.
+
+The battle characters' animations, stamped `J`, 1, `AC` where the standard has
+`J`, 0, `AC`, have the standard's header, tracks and flags, with these
+differences (`src/assets/skeletal_animation.cpp`):
+
+- A rotation is 16 bits. The upper five, from 14 to 31, say where in the matrix
+  a 1 or a -1 is, for a rotation about an axis, and the lower eleven are its
+  angle, 2,048 to the turn. Below that, the 16 bits are the number of three
+  angles about X, Y and Z, in that order, 16,384 to the turn, in a list the
+  header points to.
+- The step code that would mean 8 frames means a list of keys: their count,
+  their frames, their samples' numbers (bit 15: a sample for each frame up to
+  the next key; else mixed), then the samples. Scales have no second number
+  there.
+
+This was worked out from the numbers in the files: with it every curve fills
+its space exactly, every rotation is one, and 20,674 rotations begin exactly at
+their model's rest.
+
 ## LZ40 compression
 
 Almost every data file, and every overlay, is compressed with LZ40 (type byte

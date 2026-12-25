@@ -15,6 +15,7 @@
 #include <system_error>
 #include <vector>
 
+#include "assets/export.h"
 #include "core/checksum.h"
 #include "core/version.h"
 #include "mods/mod.h"
@@ -59,6 +60,12 @@ void print_usage(std::FILE* out) {
       "      --code                       Also write decompressed program code and a\n"
       "                                   manifest of where each file loads\n"
       "      --code-only                  Only the program code and its manifest\n"
+      "  bdtool export <rom> PATH OUT     Write the textures (PNG), models with their\n"
+      "                                   animations (glTF, .glb) and sampled sounds (WAV)\n"
+      "                                   of the ROM's file or folder PATH (\"/\" for all)\n"
+      "                                   into the folder OUT. They are the game's data:\n"
+      "                                   for your own use only, never to be shared, put in\n"
+      "                                   the repository or attached to an issue\n"
       "  bdtool mods <rom> [FOLDER]       Which of the game's files the mods in FOLDER\n"
       "                                   replace, and what of them is not used and why.\n"
       "                                   FOLDER is one mod or a folder of mods (default:\n"
@@ -504,6 +511,29 @@ int cmd_extract(const std::filesystem::path& path, std::filesystem::path out_dir
   return kExitOk;
 }
 
+int cmd_export(const std::filesystem::path& path, const std::string& wanted, const std::filesystem::path& out) {
+  auto rom = Rom::open(path);
+  if (!rom) return report(rom.error());
+  print_warnings(rom.value());
+  note_if_other_game(rom.value());
+  auto result = bd::assets::export_files(rom.value(), wanted, out);
+  if (!result) return report(result.error());
+  const bd::assets::ExportCounts& c = result.value();
+  std::printf("Wrote to %s:\n", out.string().c_str());
+  std::printf("  %zu texture(s)\n  %zu model(s) with %zu animation(s)\n  %zu sampled sound(s) and %zu stream(s)\n", c.textures,
+              c.models, c.animations, c.waves, c.streams);
+  if (c.untextured != 0) std::printf("%zu model(s) have a texture that was not found.\n", c.untextured);
+  if (c.lone_animations != 0) std::printf("%zu animation(s) were left out: no model beside them fits.\n", c.lone_animations);
+  if (c.other != 0) std::printf("%zu file(s) are of kinds that are not exported.\n", c.other);
+  std::printf("What else was left out is in \"%s\" there.\n"
+              "These files are the game's data: for your own use only. Do not share them.\n",
+              bd::assets::kExportNoteFile);
+  if (c.failed == 0) return kExitOk;
+  std::fprintf(stderr, "error: %zu file(s) could not be read:\n", c.failed);
+  for (const std::string& problem : c.problems) std::fprintf(stderr, "  %s\n", printable(problem).c_str());
+  return kExitFailure;
+}
+
 // Every mod counts as switched on here.
 int cmd_mods(const std::filesystem::path& path, std::filesystem::path folder) {
   auto rom = Rom::open(path);
@@ -566,7 +596,7 @@ int main(int argc, char** argv) {
     return kExitOk;
   }
   if (command != "validate" && command != "info" && command != "list" && command != "survey" &&
-      command != "extract" && command != "mods" && command != "boot") {
+      command != "extract" && command != "export" && command != "mods" && command != "boot") {
     return usage_error(("unknown command: " + command).c_str());
   }
 
@@ -626,6 +656,8 @@ int main(int argc, char** argv) {
   if (positional.empty()) return usage_error("no ROM file given");
   if (command == "mods") {
     if (positional.size() > 2) return usage_error("'mods' takes a ROM file and a folder");
+  } else if (command == "export") {
+    if (positional.size() != 3) return usage_error("'export' takes a ROM file, a path in the ROM and a folder to write to");
   } else if (command != "extract" && positional.size() > 1)
     return usage_error(("'" + command + "' takes exactly one ROM file").c_str());
 
@@ -638,6 +670,7 @@ int main(int argc, char** argv) {
   if (command == "info") return cmd_info(rom_path);
   if (command == "list") return cmd_list(rom_path);
   if (command == "survey") return cmd_survey(rom_path, top);
+  if (command == "export") return cmd_export(rom_path, positional[1], positional[2]);
   if (command == "mods") return cmd_mods(rom_path, positional.size() > 1 ? positional[1] : std::string());
   return cmd_extract(rom_path, out_dir, with_code, code_only,
                      std::vector<std::string>(positional.begin() + 1, positional.end()));

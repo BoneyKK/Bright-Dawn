@@ -301,6 +301,7 @@ target_link_libraries(bd_ui PUBLIC bd_platform bd_gfx bd_input bd_assets)
 # glTF and WAV files (bdtool export). Apart from bd_assets, which the
 # launcher uses, because it shares the console's own decoders in bd_nds.
 add_library(bd_game_files STATIC
+  src/assets/export.cpp
   src/assets/gltf.cpp
   src/assets/model.cpp
   src/assets/nitro_file.cpp
@@ -310,7 +311,7 @@ add_library(bd_game_files STATIC
 target_link_libraries(bd_game_files PUBLIC bd_assets bd_nds bd_gfx)
 
 add_executable(bdtool tools/bdtool/main.cpp tools/bdtool/boot.cpp)
-target_link_libraries(bdtool PRIVATE bd_rom bd_mods bd_platform bd_nds)
+target_link_libraries(bdtool PRIVATE bd_rom bd_mods bd_platform bd_nds bd_game_files)
 
 # The game in a window. SDL 3 (zlib licence) is the window, input and,
 # later, sound layer. Unless an installed one is asked for, a pinned release

@@ -1,9 +1,10 @@
 // Writes generated ROM images for the command-line tests:
-//   make_test_rom <dark-dawn-like.nds> <other-game.nds>
+//   make_test_rom <dark-dawn-like.nds> <other-game.nds> <with-3d-files.nds>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 
+#include "export_rom.h"
 #include "rom_builder.h"
 
 namespace {
@@ -21,8 +22,8 @@ bool write(const std::filesystem::path& path, const bd_test::Bytes& data) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::fprintf(stderr, "usage: make_test_rom <dark-dawn-like.nds> <other-game.nds>\n");
+  if (argc != 4) {
+    std::fprintf(stderr, "usage: make_test_rom <dark-dawn-like.nds> <other-game.nds> <with-3d-files.nds>\n");
     return 2;
   }
   bd_test::RomSpec spec = bd_test::default_spec();
@@ -30,5 +31,8 @@ int main(int argc, char** argv) {
   spec.game_code = "ABCE";
   spec.title = "OTHERGAME";
   if (!write(argv[2], bd_test::build_rom(spec).image)) return 1;
+  spec = bd_test::default_spec();
+  spec.files = bd_test::export_files_of_a_rom();
+  if (!write(argv[3], bd_test::build_rom(spec).image)) return 1;
   return 0;
 }
