@@ -32,6 +32,10 @@ struct Window {
 
   Window() {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    // The window's picture straight into memory: else SDL shows it through
+    // the system's OpenGL, whose driver keeps memory for good (which the
+    // sanitizers report).
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
     if (!SDL_Init(SDL_INIT_VIDEO)) SKIP("no video");
     app.window = SDL_CreateWindow("test", 1024, 768, 0);
     app.renderer = app.window != nullptr ? SDL_CreateRenderer(app.window, "software") : nullptr;
