@@ -365,7 +365,7 @@
     {
       "part": "mods",
       "status": "part",
-      "now": "Files of your own in place of the game's, without changing the ROM: folders in the mods folder, also single files inside its archives, compressed for the game by itself; switched on the launcher's Mods page. Tried with the real game up to its first scene."
+      "now": "Files of your own in place of the game's, without changing the ROM: whole files, single files inside its archives, and PNG pictures for the textures of 3D models and maps in their own size; switched on the launcher's Mods page. Tried with the real game up to its first scene."
     },
     {
       "part": "translator",
@@ -424,6 +424,6 @@
     }
   ],
   "next": [
-    "Mods: pictures and models in common formats."
+    "Mods: finer pictures than the game's, 2D pictures, models in common formats."
   ]
 }

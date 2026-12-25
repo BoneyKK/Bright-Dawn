@@ -1569,7 +1569,8 @@ For each file of the ROM there is a folder with its path, and in it, for an
 archive, one for each of its files, by number:
 
 - 3D textures (`.nsbtx`, and those in models) as PNG pictures, once for each
-  palette the models beside them use them with.
+  palette the models beside them use them with. Painted over, they can go into
+  a mod ([MODS.md](MODS.md#textures-as-pictures)).
 - Models (`.nsbmd`, also in `.cbmdl` files) as glTF 2.0 (`.glb`), which Blender
   opens, with skeleton, weights, materials, textures and the animations that
   belong to them (`.nsbca`, also the battle characters' own kind). Which
@@ -1643,7 +1644,8 @@ src/mods       Mods: their folders, and their files in the place of the game's
 src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
 src/assets     The game's own formats decoded: the menus' font and screen-sized pictures; 3D
-               textures, models, animations and samples, and their export (bdtool export)
+               textures, models, animations and samples, and their export (bdtool export);
+               painted textures put back
 src/gfx        Where the screens go in a window; their pixels for the window system
 src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input

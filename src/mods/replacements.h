@@ -14,6 +14,9 @@
 // the game's own and what the mods have for it. A file that is not compressed
 // where the game's own is, is compressed the same way (rom/pack.h).
 //
+// A PNG file for a texture goes into the file with that texture, in its format
+// (assets/texture_paint.h), where `bdtool export` writes the picture.
+//
 // The program itself (ARM9, ARM7, overlays) is not replaced: the built game
 // is made from the ROM's own code.
 //
@@ -49,14 +52,20 @@ struct Replaced {
   std::uint32_t address = 0, size = 0, original_size = 0;  // As on the cartridge.
 };
 
-// A mod's file that is used: a whole file of the ROM's, or a member of an
-// archive ("data/people.narc/0003.bin").
+// A mod's file that is used: a whole file of the ROM's, a member of an
+// archive ("data/people.narc/0003.bin"), or a texture of either
+// ("data/signs.nsbtx/stone.png").
 struct Used {
   std::string path;
   std::size_t mod = 0;                // The mod, by its place in the list,
   std::vector<std::size_t> not_used;  // and the earlier ones that have it too, or have a part of it.
   std::uint64_t size = 0, original_size = 0;  // The mod's file, and the game's as it is stored.
   std::string compressed;  // How it was compressed for the game ("LZ40"); empty if it was not.
+  bool texture = false;    // A picture painted into a texture; `original_size` is then 0.
+  std::string note;        // What to know about how it was put in, if anything.
+
+  // All of that as a line for the log; `mod_name` is the mod's.
+  std::string text(const std::string& mod_name) const;
 };
 
 class Replacements {

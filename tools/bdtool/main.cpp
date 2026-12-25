@@ -588,9 +588,7 @@ int cmd_mods(const std::filesystem::path& path, std::filesystem::path folder) {
   for (const std::string& p : files.problems()) std::printf("problem: %s\n", printable(p).c_str());
   problems += files.problems().size();
   for (const auto& u : files.used()) {
-    std::printf("%s: %" PRIu64 " bytes from %s in place of %" PRIu64 "%s\n", printable(u.path).c_str(), u.size,
-                printable(list.mods[u.mod].name).c_str(), u.original_size,
-                u.compressed.empty() ? "" : ("; compressed as the game's own is (" + u.compressed + ")").c_str());
+    std::printf("%s\n", printable(u.text(list.mods[u.mod].name)).c_str());
     for (std::size_t other : u.not_used)
       std::printf("  %s has it too, and comes earlier: not used\n", printable(list.mods[other].name).c_str());
   }

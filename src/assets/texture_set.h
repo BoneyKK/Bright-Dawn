@@ -39,6 +39,7 @@ class TextureSet {
     // Where its colours start in the file, and where the block of all the
     // set's palettes ends: no size of its own is stored.
     std::size_t start = 0, end = 0;
+    std::size_t block = 0, entry = 0;  // Its TEX0 block, and its entry in that one's list.
   };
 
   // Reads the textures of a texture set or of a model (without compression).
