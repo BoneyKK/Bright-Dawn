@@ -94,6 +94,11 @@ inline std::uint64_t ticks() {
 #endif
 }
 
+// The clock the log keeps time by; tests of the log give their own instead.
+struct Ticks {
+  static std::uint64_t now() { return ticks(); }
+};
+
 struct State {
   int current = kArm9;
   std::uint64_t since = 0;  // In ticks; 0 before the first switch.
@@ -116,9 +121,10 @@ inline State& state() {
 }
 
 // Makes `column` current; returns the column that was.
+template <typename Clock = Ticks>
 inline int switch_to(int column) {
   State& s = state();
-  const std::uint64_t now = ticks();
+  const std::uint64_t now = Clock::now();
   if (s.since != 0) s.spent[s.current] += now - s.since;
   s.since = now;
   ++s.switches;
@@ -128,30 +134,33 @@ inline int switch_to(int column) {
 }
 
 // The times from now on, from zero.
+template <typename Clock = Ticks>
 inline void restart(int column) {
   State& s = state();
   s.current = column;
-  s.since = ticks();
+  s.since = Clock::now();
   for (std::uint64_t& t : s.spent) t = 0;
   s.switches = 0;
   s.counts = Counts{};
 }
 
-class Scope {
+template <typename Clock>
+class ScopeBy {
  public:
-  explicit Scope(int column) {
+  explicit ScopeBy(int column) {
     // Nothing to do when the column is current already: the time goes to it
     // either way, and the clock is not read.
-    if (enabled() && state().current != column) was_ = switch_to(column);
+    if (enabled() && state().current != column) was_ = switch_to<Clock>(column);
   }
-  ~Scope() {
-    if (was_ >= 0) switch_to(was_);
+  ~ScopeBy() {
+    if (was_ >= 0) switch_to<Clock>(was_);
   }
-  Scope(const Scope&) = delete;
-  Scope& operator=(const Scope&) = delete;
+  ScopeBy(const ScopeBy&) = delete;
+  ScopeBy& operator=(const ScopeBy&) = delete;
 
  private:
   int was_ = -1;
 };
+using Scope = ScopeBy<Ticks>;
 
 }  // namespace bd::frame_log

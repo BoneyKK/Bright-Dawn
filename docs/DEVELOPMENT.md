@@ -233,16 +233,23 @@ the music pack* fetches a ZIP archive of such files from Google Drive and puts
 it in the music folder (`src/app/music_download.h`). On the setup page, *Download
 the music pack too* (ticked at first, shown while the pack has a link) starts
 that download together with the build, where the music folder has no music
-in it yet. curl downloads it into
+in it yet. Playing ends the launcher and with it a download still running, so
+*Play* asks first: wait, or play without it. curl downloads it into
 `music.download` in the user data folder; Windows's tar, or elsewhere
-Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
+Python's `zipfile` (or `unzip`), unpacks it there. A second Bright Dawn cannot
+download it at the same time (`music.download.lock`, held while the first
+does). The music is the folder
 nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
 music folder with files in it already is kept as `music.before-pack` (then
 `music.before-pack-2` and so on: one kept before is never deleted). A web
 page in place of the archive (Google Drive's answer when the file is not
 shared with everyone, or was downloaded too often) is reported as such, and
 so is an archive cut short (`ui::whole_zip`: on Windows curl's exit status is
-not known). The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+not known). For the same reason, before the pack takes the music folder's
+place, each file it lists is looked for among those unpacked, by its size and
+CRC-32 (`ui::UnpackedCheck`): a full disk leaves some short or out. A
+connection that hangs ends the download after half a minute, tried three
+times (`curl_patience()`); a slow one goes on. The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
 link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
 turned into the file's direct download. It is empty until the pack is made,
 and the button then says that the pack is not available yet. Set
@@ -436,7 +443,9 @@ where the DS's rule would put a pixel of the 3D in whole, so that a model's
 edge is smooth over a 2D background too, and the 2D does not show along an
 edge with something translucent behind it. A device without the count asked for gets the
 nearest it has (a software Vulkan device has 4x alone), and the log says
-so. The 2D stays sharp. In battles the 3D reaches the screen through display
+so. Where MSAA's targets do not fit in the graphics memory, the scene is
+drawn without it, with a line in the log, until the scale, the aspect or the
+setting changes. The 2D stays sharp. In battles the 3D reaches the screen through display
 captures, which the graphics hardware makes and keeps at the resolution it
 draws at (only the copy in video memory, for the game to read, is the DS's).
 MSAA is resolved before a capture is made, so its edges are as smooth as on a

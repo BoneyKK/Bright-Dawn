@@ -6,6 +6,8 @@
 #include <string>
 #include <system_error>
 
+#include "core/utf8_path.h"
+
 namespace bd::rom {
 namespace {
 
@@ -13,12 +15,12 @@ Status write_file(const std::filesystem::path& path, ByteSpan data) {
   std::error_code ec;
   std::filesystem::create_directories(path.parent_path(), ec);
   if (ec)
-    return Error{ErrorCode::Io, "cannot create directory " + path.parent_path().string() + ": " + ec.message()};
+    return Error{ErrorCode::Io, "cannot create directory " + utf8(path.parent_path()) + ": " + ec.message()};
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (data.size() > 0)
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
   out.close();
-  if (!out) return Error{ErrorCode::Io, "cannot write " + path.string()};
+  if (!out) return Error{ErrorCode::Io, "cannot write " + utf8(path)};
   return {};
 }
 

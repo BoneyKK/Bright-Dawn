@@ -474,6 +474,13 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_dep
   return true;
 }
 
+void Hardware3D::release_msaa_targets() {
+  for (SDL_GPUTexture** t : {&msaa_colour_, &msaa_fog_, &msaa_numbers_, &msaa_depth_, &coverage_}) {
+    if (*t != nullptr) SDL_ReleaseGPUTexture(device_, *t);
+    *t = nullptr;
+  }
+}
+
 void Hardware3D::release_targets() {
   for (SDL_Texture*& t : smaller_shown_) {
     if (t != nullptr) SDL_DestroyTexture(t);
@@ -504,11 +511,11 @@ void Hardware3D::release_targets() {
     if (k.texture != nullptr) SDL_ReleaseGPUTexture(device_, k.texture);
     k = Kept{};
   }
-  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_, blurred_, blurred_across_,
-                            msaa_colour_, msaa_fog_, msaa_numbers_, msaa_depth_, coverage_})
+  for (SDL_GPUTexture* t : {scene_target_, fog_marks_, numbers_, depth_, edges_, nearby_, outlines_, blurred_, blurred_across_})
     if (t != nullptr) SDL_ReleaseGPUTexture(device_, t);
   scene_target_ = fog_marks_ = numbers_ = depth_ = edges_ = nearby_ = outlines_ = blurred_ = blurred_across_ = nullptr;
-  msaa_colour_ = msaa_fog_ = msaa_numbers_ = msaa_depth_ = coverage_ = nullptr;
+  release_msaa_targets();
+  msaa_missing_ = false;
   covered_now_ = false;
   blurred_from_ = 0;
   outlined_ = false;
@@ -598,22 +605,6 @@ bool Hardware3D::make_targets(int scale) {
   nearby_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8_UNORM, colour, (width + 15) / 16, height / 16);
   made = made && edges_ != nullptr && nearby_ != nullptr;
   depth_ = make(depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
-  // Anti-aliasing (set_anti_aliasing), where the DS's own is not drawn.
-  if (scale > 1 || wide_) {
-    if (msaa_samples_ > 1) {
-      const auto samples = sample_count(msaa_samples_);
-      msaa_colour_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width,
-                                  height, samples);
-      msaa_fog_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width,
-                               height, samples);
-      msaa_numbers_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
-                                   width, height, samples);
-      msaa_depth_ = make_texture(device_, depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height, samples);
-      coverage_ = make(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour);
-      made = made && msaa_colour_ != nullptr && msaa_fog_ != nullptr && msaa_numbers_ != nullptr &&
-             msaa_depth_ != nullptr && coverage_ != nullptr;
-    }
-  }
   const auto make_buffer = [&](SDL_GPUBufferUsageFlags usage, std::uint32_t bytes_a_pixel) {
     SDL_GPUBufferCreateInfo info{};
     info.usage = usage;
@@ -642,6 +633,28 @@ bool Hardware3D::make_targets(int scale) {
     log::warning("3d", std::string("cannot make the 3D targets at ") + std::to_string(scale) + " times: " + SDL_GetError());
     release_targets();
     return false;
+  }
+  // Anti-aliasing (set_anti_aliasing), where the DS's own is not drawn: the
+  // largest targets, made last, so that where they do not fit in the
+  // graphics memory the others are there and the scene is drawn without it.
+  if (msaa_samples_ > 1 && (scale > 1 || wide_)) {
+    const auto samples = sample_count(msaa_samples_);
+    const auto make_msaa = [&](SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage) {
+      return make_texture(device_, format, usage, width, height, samples);
+    };
+    msaa_colour_ = make_msaa(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    msaa_fog_ = make_msaa(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    msaa_numbers_ = make_msaa(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    coverage_ = make_texture(device_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, colour, width, height);
+    if (!refuse_msaa_targets_) msaa_depth_ = make_msaa(depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+    if (msaa_colour_ == nullptr || msaa_fog_ == nullptr || msaa_numbers_ == nullptr || msaa_depth_ == nullptr ||
+        coverage_ == nullptr) {
+      log::writef(log::Level::Warning, "3d",
+                  "cannot make the targets for MSAA %dx at %d times the DS's resolution, so it is off there: %s",
+                  msaa_samples_, scale, SDL_GetError());
+      release_msaa_targets();
+      msaa_missing_ = true;
+    }
   }
   scale_ = scale;
   width_ = width;

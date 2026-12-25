@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "app/hardware_3d.h"
+#include "core/log.h"
 #include "debug/frame_log.h"
 #include "gfx/screen_layout.h"
 #include "nds/arm9_io.h"
@@ -28,6 +29,7 @@
 #include "nds/scene_dump.h"
 #include "nds/video_memory.h"
 #include "nds/wide_hud.h"
+#include "temp_dir.h"
 #include "test.h"
 
 namespace {
@@ -606,6 +608,57 @@ TEST(hardware_draws_a_polygon_as_near_whole_on_steep_ground) {
       CHECK(missing == 0);
     }
   h.set_anti_aliasing(1);
+}
+
+// Where MSAA's targets do not fit in the graphics memory, the scene is drawn
+// without it: the log says so once, and they are not made again each frame,
+// only with the other targets (another scale here).
+TEST(hardware_msaa_without_memory_for_it_draws_the_scene_without_it) {
+  Hardware3D& h = hardware();
+  h.set_anti_aliasing(4);
+  const int samples = h.msaa_samples();
+  struct Restore {
+    Hardware3D& h;
+    ~Restore() {
+      bd::log::close_file();
+      h.refuse_msaa_targets(false);
+      h.set_anti_aliasing(1);
+    }
+  } restore{h};
+  if (samples == 1) SKIP("the graphics device has no MSAA");
+  const auto draw = [&](int scale) {
+    Frame f;
+    f.polygon({Frame::vertex(10, 10, 63, 0x100), Frame::vertex(10, 60, 63, 0x100), Frame::vertex(80, 60, 63, 0x100)},
+              kOpaque | number(8));
+    return f.graphics_hardware(scale);
+  };
+  const std::vector<u32> smooth = draw(2);
+  h.set_anti_aliasing(1);
+  const std::vector<u32> sharp = draw(2);
+  CHECK(smooth != sharp);
+
+  bd_test::TempDir dir;
+  REQUIRE(bd::log::open_file(dir.path() / "log").ok());
+  h.refuse_msaa_targets(true);
+  h.set_anti_aliasing(4);
+  auto& made = bd::frame_log::state().counts.targets_made;
+  const std::uint64_t made_before = made;
+  for (int frame = 0; frame < 3; ++frame) {
+    CHECK(draw(2) == sharp);
+    CHECK(h.msaa_samples() == 1);
+    h.set_anti_aliasing(4);  // As each time a setting changes.
+  }
+  CHECK(made == made_before + 1);
+  bd::log::close_file();
+  const std::string log = dir.read("log");
+  const std::size_t said = log.find("cannot make the targets for MSAA 4x");
+  CHECK(said != std::string::npos && log.find("cannot make", said + 1) == std::string::npos);
+
+  // With memory for them again, at the next change of the targets.
+  h.refuse_msaa_targets(false);
+  draw(3);
+  CHECK(h.msaa_samples() == samples);
+  CHECK(draw(2) == smooth);
 }
 
 // With MSAA a glow on the ground (drawn where it is as near) is given some of

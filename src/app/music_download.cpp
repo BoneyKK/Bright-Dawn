@@ -55,16 +55,24 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   file_ = work_ / "pack.zip";
   unpacked_ = work_ / "unpacked";
   std::error_code ec;
+  std::filesystem::create_directories(user_data, ec);
+  const std::filesystem::path lock = user_data / "music.download.lock";
+  if (bool taken = false; !lock_.hold(lock, taken)) {
+    error = taken ? "another Bright Dawn is downloading it already" : "cannot make " + utf8(lock);
+    return failed();
+  }
   std::filesystem::remove_all(work_, ec);
   if (!std::filesystem::create_directories(work_, ec)) {
     error = "cannot make " + utf8(work_) + (ec ? ": " + ec.message() : "");
+    lock_.release();
     return failed();
   }
   child_ = std::make_unique<ChildProcess>();
-  const std::vector<std::string> args = {system_program("curl"), "--location",
-                                         // Never on to a link without encryption, nor "[" or "{" as a pattern.
-                                         "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
-                                         "--retry", "2", "--output", utf8(file_), url};
+  std::vector<std::string> args = {system_program("curl"), "--location",
+                                   // Never on to a link without encryption, nor "[" or "{" as a pattern.
+                                   "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
+                                   "--retry", "2", "--output", utf8(file_), url};
+  for (std::string& a : curl_patience(patience_)) args.push_back(std::move(a));
   log::info("music", "downloading the music pack: " + url);
   if (!child_->start(args, false, error)) {
     error = "the download could not be started (" + args[0] + "): " + error;
@@ -87,11 +95,12 @@ void MusicDownload::fail(const std::string& why) {
   state_ = State::Failed;
   log::warning("music", "the music pack: " + why);
   child_.reset();
+  check_.reset();
   clean_up();
 }
 
 void MusicDownload::clean_up() {
-  if (work_.empty()) return;
+  if (!lock_.held()) return;  // Another's, or nothing.
   std::error_code ec;
   // On Windows a file can stay in use for a moment after its program ended.
   for (int i = 0; i < 20; ++i) {
@@ -100,9 +109,24 @@ void MusicDownload::clean_up() {
     SDL_Delay(50);
   }
   if (std::filesystem::exists(work_, ec)) log::warning("music", "could not remove " + utf8(work_));
+  lock_.release();
 }
 
 void MusicDownload::poll() {
+  if (check_) {
+    // A few megabytes a frame.
+    switch (check_->step(8 << 20)) {
+      case ui::UnpackedCheck::State::Reading: return;
+      case ui::UnpackedCheck::State::Whole:
+        check_.reset();
+        install();
+        return;
+      case ui::UnpackedCheck::State::Missing:
+        fail("not all of it could be unpacked" + (printed_.empty() ? "" : " (" + printed_ + ")") +
+             "; the disk may be full");
+        return;
+    }
+  }
   if (child_ == nullptr) return;
   child_->poll([&](std::string_view line) {
     log::info("music", std::string(line));
@@ -153,7 +177,10 @@ void MusicDownload::poll() {
            ")");
       return;
     }
-    install();
+    // Before it takes the music folder's place: where the exit status is not
+    // known (Windows), a full disk shows only in this.
+    check_.emplace(file_, unpacked_);
+    printed_ = printed;
   }
 }
 
@@ -235,6 +262,7 @@ void MusicDownload::stop() {
     }
     child_.reset();
   }
+  check_.reset();
   if (busy()) {
     state_ = State::Failed;
     error_ = "stopped";

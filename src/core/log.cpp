@@ -13,6 +13,8 @@
 #include <share.h>
 #endif
 
+#include "core/utf8_path.h"
+
 namespace bd::log {
 namespace {
 
@@ -122,7 +124,7 @@ bool enabled(Level level) {
 
 Status open_file(const std::filesystem::path& path) {
   std::FILE* file = open_for_writing(path);
-  if (file == nullptr) return Error{ErrorCode::Io, "cannot write the log file " + path.string()};
+  if (file == nullptr) return Error{ErrorCode::Io, "cannot write the log file " + utf8(path)};
   std::lock_guard lock(state().mutex);
   if (state().file != nullptr) std::fclose(state().file);
   state().file = file;

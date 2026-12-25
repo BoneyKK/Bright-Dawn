@@ -11,6 +11,7 @@
 
 #include "audio/ogg_writer.h"
 #include "core/log.h"
+#include "core/utf8_path.h"
 #include "gfx/png_file.h"
 #include "nds/wave.h"
 
@@ -72,7 +73,7 @@ AssetDump::~AssetDump() {
   const Counts c = counts();
   if (c.textures + c.sounds + c.music + c.failed > 0)
     log::info("dump", std::to_string(c.textures) + " textures, " + std::to_string(c.sounds) + " sounds and " +
-                          std::to_string(c.music) + " pieces of music written to " + folder_.string() +
+                          std::to_string(c.music) + " pieces of music written to " + utf8(folder_) +
                           (c.failed > 0 ? "; " + std::to_string(c.failed) + " could not be" : ""));
 }
 

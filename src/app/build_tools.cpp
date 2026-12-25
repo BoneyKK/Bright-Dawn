@@ -47,11 +47,6 @@ FoundTool find_tool(const std::vector<std::vector<std::string>>& candidates, std
 
 }  // namespace
 
-std::string utf8(const std::filesystem::path& path) {
-  const std::u8string s = path.u8string();
-  return std::string(s.begin(), s.end());
-}
-
 std::filesystem::path from_utf8(const std::string& text) {
   return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }

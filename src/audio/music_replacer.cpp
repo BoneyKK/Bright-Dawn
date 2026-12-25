@@ -6,6 +6,7 @@
 
 #include "audio/vorbis_file.h"
 #include "core/log.h"
+#include "core/utf8_path.h"
 
 namespace bd::audio {
 
@@ -86,14 +87,14 @@ void MusicReplacer::left(const Slot& slot) {
 void MusicReplacer::resume(Slot& slot) {
   const auto it = left_at_.find(slot.name);
   if (it == left_at_.end()) {
-    log::info("music", slot.name + " is played from a later place; " + slot.track->file.filename().string() +
+    log::info("music", slot.name + " is played from a later place; " + utf8(slot.track->file.filename()) +
                            " plays from its beginning, as no earlier place is known");
     return;
   }
   const std::uint64_t frame = it->second;
   left_at_.erase(it);
   if (slot.voice->seek(frame))
-    log::info("music", slot.name + " plays on: " + slot.track->file.filename().string() + " from frame " +
+    log::info("music", slot.name + " plays on: " + utf8(slot.track->file.filename()) + " from frame " +
                            std::to_string(slot.voice->position()));
 }
 
@@ -121,7 +122,7 @@ void MusicReplacer::update(const std::array<PlayerState, kPlayers>& players, flo
           std::string problem;
           const Loop loop = resolve_loop(*cur.track, file.value()->rate(), file.value()->length(), file.value()->tags(), problem);
           if (!problem.empty()) log::warning("music", cur.name + ": " + problem);
-          log::info("music", cur.name + " plays " + cur.track->file.filename().string() +
+          log::info("music", cur.name + " plays " + utf8(cur.track->file.filename()) +
                                  (loop.on ? ", looping from " + std::to_string(loop.start) + " to " + std::to_string(loop.end)
                                           : ", once"));
           cur.voice = std::make_shared<MusicVoice>(std::move(file.value()), loop, Mixer::kRate);

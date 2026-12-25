@@ -6,6 +6,8 @@
 #include <sstream>
 #include <system_error>
 
+#include "core/utf8_path.h"
+
 namespace bd::platform {
 namespace {
 
@@ -268,10 +270,10 @@ Result<std::vector<std::string>> Settings::load(const std::filesystem::path& pat
   std::error_code ec;
   if (!std::filesystem::exists(path, ec)) return std::vector<std::string>{};
   const auto size = std::filesystem::file_size(path, ec);
-  if (ec) return Error{ErrorCode::Io, "cannot read the settings file " + path.string() + ": " + ec.message()};
-  if (size > 1024 * 1024) return Error{ErrorCode::Corrupt, "the settings file " + path.string() + " is too large"};
+  if (ec) return Error{ErrorCode::Io, "cannot read the settings file " + utf8(path) + ": " + ec.message()};
+  if (size > 1024 * 1024) return Error{ErrorCode::Corrupt, "the settings file " + utf8(path) + " is too large"};
   std::ifstream in(path, std::ios::binary);
-  if (!in) return Error{ErrorCode::Io, "cannot read the settings file " + path.string()};
+  if (!in) return Error{ErrorCode::Io, "cannot read the settings file " + utf8(path)};
   std::ostringstream text;
   text << in.rdbuf();
   return from_text(text.str());
@@ -284,16 +286,16 @@ Status Settings::save(const std::filesystem::path& path) const {
   temporary += ".new";
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) return Error{ErrorCode::Io, "cannot write the settings file " + temporary.string()};
+    if (!out) return Error{ErrorCode::Io, "cannot write the settings file " + utf8(temporary)};
     const std::string text = to_text();
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     out.flush();
-    if (!out) return Error{ErrorCode::Io, "cannot write the settings file " + temporary.string()};
+    if (!out) return Error{ErrorCode::Io, "cannot write the settings file " + utf8(temporary)};
   }
   std::filesystem::rename(temporary, path, ec);
   if (ec) {
     std::filesystem::remove(temporary, ec);
-    return Error{ErrorCode::Io, "cannot replace the settings file " + path.string()};
+    return Error{ErrorCode::Io, "cannot replace the settings file " + utf8(path)};
   }
   return {};
 }

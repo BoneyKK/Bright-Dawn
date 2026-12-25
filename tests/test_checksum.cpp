@@ -25,6 +25,8 @@ TEST(crc16_matches_published_check_value) {
 TEST(crc32_matches_published_check_value) {
   CHECK(bd::crc32(bytes_of("123456789")) == 0xCBF43926u);
   CHECK(bd::crc32({}) == 0);
+  // The same in pieces.
+  CHECK(bd::crc32(bytes_of("6789"), bd::crc32(bytes_of("12345"))) == 0xCBF43926u);
 }
 
 TEST(in_range_does_not_overflow) {

@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <system_error>
+#include <utility>
 
 #include "core/log.h"
 #include "core/sha256.h"
@@ -35,8 +36,9 @@ bool Fetch::start(const Download& download, std::string& error) {
   }
   file_ = folder_ / "download";
   child_ = std::make_unique<ChildProcess>();
-  const std::vector<std::string> args = {system_program("curl"), "--location", "--fail", "--silent", "--show-error",
-                                         "--retry", "2", "--output", utf8(file_), download.url};
+  std::vector<std::string> args = {system_program("curl"), "--location", "--fail", "--silent", "--show-error",
+                                   "--retry", "2", "--output", utf8(file_), download.url};
+  for (std::string& a : curl_patience()) args.push_back(std::move(a));
   log::info("fetch", download.what + ": " + download.url + " into " + utf8(folder_));
   if (!child_->start(args, false, error)) {
     error = "the download could not be started (" + args[0] + "): " + error;

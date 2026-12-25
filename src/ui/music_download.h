@@ -11,10 +11,15 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace bd::ui {
 
@@ -45,6 +50,30 @@ DownloadKind kind_of_download(std::string_view first_bytes);
 // cut short (the connection lost, the disk full) starts like a whole one, and
 // Windows's tar unpacks what there is of it.
 bool whole_zip(const std::filesystem::path& file);
+
+// Whether every file of an archive was unpacked whole: with a full disk
+// Windows's tar leaves files cut short or out, and its exit status is not
+// known. Each file the archive lists, by its size and CRC-32, has to be
+// among those unpacked, whatever its name became. Not looked for are links,
+// and names that lead out of the folder, which are not unpacked there. The
+// pack is large, so it is read a piece at a time, while the launcher goes on
+// drawing.
+class UnpackedCheck {
+ public:
+  enum class State { Reading, Whole, Missing };
+
+  UnpackedCheck(const std::filesystem::path& archive, const std::filesystem::path& unpacked);
+  // Reads on, about `bytes` at most.
+  State step(std::size_t bytes);
+
+ private:
+  using File = std::pair<std::uint64_t, std::uint32_t>;  // Its size and CRC-32.
+  std::map<File, std::size_t> wanted_;  // How many of each are still to be found.
+  std::vector<std::filesystem::path> files_;  // Still to be read,
+  std::ifstream in_;                          // and the one being read.
+  File read_;
+  bool listed_ = false;  // The archive's list could be read.
+};
 
 // Where the music is in an unpacked pack: the folder nearest the top (the
 // top itself, or a folder at most three down) with an .ogg file or a

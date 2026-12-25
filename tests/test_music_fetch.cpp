@@ -12,7 +12,9 @@
 
 #include "app/child_process.h"
 #include "app/music_download.h"
+#include "stalled_server.h"
 #include "test.h"
+#include "ui/music_download.h"
 
 namespace {
 
@@ -193,4 +195,121 @@ TEST(music_pack_can_be_stopped_and_started_again) {
   CHECK(!fs::exists(user / "music.download") && !fs::exists(user / "music"));
   download(music, pack, user);
   CHECK(music.state() == MusicDownload::State::Done);
+}
+
+// Two launchers at once: the second is told, and leaves the first's download
+// alone, whatever it does; then it can download too.
+TEST(music_pack_is_downloaded_by_one_launcher_at_a_time) {
+  need_curl();
+  Folder f("bd-test-fetch-two");
+  const fs::path user = f.path / "user", pack = f.path / "pack.zip";
+  write(pack, zip({{"SEQ_MAP1.ogg", std::string(3000000, 'x')}}));
+  MusicDownload first;
+  std::string error;
+  REQUIRE(first.start(link_to(pack), "", user, error));
+  {
+    MusicDownload second;
+    CHECK(!second.start(link_to(pack), "", user, error));
+    CHECK(error == "another Bright Dawn is downloading it already");
+    CHECK(second.state() == MusicDownload::State::Failed && second.error() == error);
+    second.stop();
+  }
+  CHECK(fs::exists(user / "music.download"));
+  const std::uint64_t until = SDL_GetTicks() + 60000;
+  while (first.busy() && SDL_GetTicks() < until) {
+    first.poll();
+    SDL_Delay(5);
+  }
+  CHECK(first.state() == MusicDownload::State::Done);
+  CHECK(read(user / "music" / "SEQ_MAP1.ogg").size() == 3000000);
+  MusicDownload third;
+  download(third, pack, user);
+  CHECK(third.state() == MusicDownload::State::Done);
+  CHECK(!fs::exists(user / "music.download") && !fs::exists(user / "music.download.lock"));
+}
+
+// With a full disk Windows's tar leaves files short, or as long as they
+// should be but not filled, or out, and nothing tells: the pack is compared
+// with what was unpacked.
+TEST(music_pack_unpacked_in_part_is_found_out) {
+  using bd::ui::UnpackedCheck;
+  Folder f("bd-test-fetch-part");
+  const fs::path pack = f.path / "pack.zip", unpacked = f.path / "unpacked";
+  const std::string one(5000, '1'), two(3000000, '2');
+  // A piece at a time, so that it takes a few steps.
+  const auto check = [&] {
+    UnpackedCheck c(pack, unpacked);
+    UnpackedCheck::State state = UnpackedCheck::State::Reading;
+    for (int step = 0; step < 1000 && state == UnpackedCheck::State::Reading; ++step) state = c.step(100000);
+    return state;
+  };
+  const std::string archive =
+      zip({{"Pack/", ""}, {"Pack/a.ogg", one}, {"Pack/b.ogg", two}, {"Pack/empty.txt", ""}, {"../out.ogg", "bad"}});
+  write(pack, archive);
+  write(unpacked / "Pack" / "a.ogg", one);
+  write(unpacked / "Pack" / "empty.txt", "");
+  CHECK(check() == UnpackedCheck::State::Missing);
+  write(unpacked / "Pack" / "b.ogg", two.substr(0, 1000000));
+  CHECK(check() == UnpackedCheck::State::Missing);
+  write(unpacked / "Pack" / "b.ogg", two.substr(0, 1000000) + std::string(2000000, '\0'));
+  CHECK(check() == UnpackedCheck::State::Missing);
+  // Whole: one the archive's name for is not a name here is found too.
+  fs::remove(unpacked / "Pack" / "b.ogg");
+  write(unpacked / "Pack" / "b_.ogg", two);
+  CHECK(check() == UnpackedCheck::State::Whole);
+  // A list that cannot be read is not taken for a whole one.
+  std::string damaged = archive;
+  damaged[damaged.rfind("PK\x01\x02")] = 'x';
+  write(pack, damaged);
+  CHECK(check() == UnpackedCheck::State::Missing);
+}
+
+// The list of a large archive (ZIP64) is found, and the sizes in it.
+TEST(music_pack_check_reads_a_large_archive_s_list) {
+  using bd::ui::UnpackedCheck;
+  Folder f("bd-test-fetch-large");
+  const std::string plain = zip({{"a.ogg", "123456789"}});
+  const std::size_t list = plain.find("PK\x01\x02"), end = plain.find("PK\x05\x06");
+  std::string entry = plain.substr(list, end - list);
+  const auto put = [](std::uint64_t value, int bytes) {
+    std::string out;
+    for (int i = 0; i < bytes; ++i) out += static_cast<char>(value >> (8 * i));
+    return out;
+  };
+  // Its size in a field of its own, after another field.
+  entry.replace(24, 4, put(0xFFFFFFFF, 4));
+  entry.replace(30, 2, put(6 + 12, 2));
+  entry += put(0x7777, 2) + put(2, 2) + "xx" + put(1, 2) + put(8, 2) + put(9, 8);
+  const std::string large = std::string("PK\x06\x06", 4) + put(44, 8) + put(45, 2) + put(45, 2) + put(0, 8) + put(1, 8) +
+                            put(1, 8) + put(entry.size(), 8) + put(list, 8);
+  REQUIRE(large.size() == 56);
+  const std::string locator = std::string("PK\x06\x07", 4) + put(0, 4) + put(list + entry.size(), 8) + put(1, 4);
+  const std::string record =
+      std::string("PK\x05\x06", 4) + put(0, 4) + put(0xFFFF, 2) + put(0xFFFF, 2) + put(0xFFFFFFFF, 4) + put(0xFFFFFFFF, 4) + put(0, 2);
+  write(f.path / "pack.zip", plain.substr(0, list) + entry + large + locator + record);
+  CHECK(bd::ui::whole_zip(f.path / "pack.zip"));
+  write(f.path / "unpacked" / "a.ogg", "12345678");
+  CHECK(UnpackedCheck(f.path / "pack.zip", f.path / "unpacked").step(1000) == UnpackedCheck::State::Missing);
+  write(f.path / "unpacked" / "a.ogg", "123456789");
+  CHECK(UnpackedCheck(f.path / "pack.zip", f.path / "unpacked").step(1000) == UnpackedCheck::State::Whole);
+}
+
+// A download that hangs, here after its first bytes, does not go on for
+// ever: it ends (after the times curl tries again), and says so.
+TEST(music_pack_download_that_hangs_ends) {
+  need_curl();
+  Folder f("bd-test-fetch-hangs");
+  const bd_test::StalledServer server("HTTP/1.0 200 OK\\r\\nContent-Length: 1000000\\r\\n\\r\\nPK\\x03\\x04");
+  MusicDownload music;
+  music.set_patience(1);
+  std::string error;
+  REQUIRE(music.start("http://" + server.address() + "/pack.zip", "", f.path / "user", error));
+  const std::uint64_t until = SDL_GetTicks() + 60000;
+  while (music.busy() && SDL_GetTicks() < until) {
+    music.poll();
+    SDL_Delay(5);
+  }
+  CHECK(music.state() == MusicDownload::State::Failed);
+  CHECK(music.error().find("curl: (28)") != std::string::npos);  // "Operation too slow".
+  CHECK(!fs::exists(f.path / "user" / "music.download"));
 }
