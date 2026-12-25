@@ -9,8 +9,14 @@
 #include <utility>
 #include <vector>
 
+#include "core/checksum.h"
+
 namespace bd::ui {
 namespace {
+
+// An archive's end record, without its comment: it says where the list of
+// the files is.
+constexpr std::size_t kEndRecord = 22;
 
 constexpr std::string_view kDriveDownload = "https://drive.usercontent.google.com/download?id=";
 
@@ -36,6 +42,82 @@ std::string id_after(std::string_view link, std::string_view marker) {
 bool is_music(const std::filesystem::path& file) {
   const std::string name = lower(file.filename().string());
   return name == "music.ini" || (name.size() > 4 && name.ends_with(".ogg"));
+}
+
+// `bytes` bytes of `text` from `at`, the lowest first.
+std::uint64_t number(std::string_view text, std::size_t at, int bytes) {
+  std::uint64_t value = 0;
+  for (int i = 0; i < bytes; ++i)
+    value |= std::uint64_t{static_cast<unsigned char>(text[at + static_cast<std::size_t>(i)])} << (8 * i);
+  return value;
+}
+
+// Where the end record starts in the last bytes of an archive, `end`, which
+// start at `from` in it; nothing if it is not whole.
+std::optional<std::size_t> end_record(std::string_view end, std::uint64_t from) {
+  if (end.size() < kEndRecord) return std::nullopt;
+  for (std::size_t at = end.size() - kEndRecord + 1; at-- > 0;) {
+    if (!starts_with(end.substr(at), std::string_view("PK\x05\x06", 4))) continue;
+    if (at + kEndRecord + number(end, at + 20, 2) != end.size()) continue;
+    // The list of its files ends where the record starts (in a large archive,
+    // ZIP64, another record says where it is).
+    const std::uint64_t list = number(end, at + 12, 4), start = number(end, at + 16, 4);
+    if (list == 0xFFFFFFFF || start == 0xFFFFFFFF || start + list <= from + at) return at;
+  }
+  return std::nullopt;
+}
+
+// The last bytes of a file, as many as an end record and a comment take, and
+// where they start.
+bool read_end(std::ifstream& in, std::string& end, std::uint64_t& from) {
+  constexpr std::uint64_t kLargestComment = 0xFFFF;
+  in.seekg(0, std::ios::end);
+  if (!in) return false;
+  const auto size = static_cast<std::uint64_t>(in.tellg());
+  from = size - std::min(size, kEndRecord + kLargestComment);
+  end.assign(static_cast<std::size_t>(size - from), '\0');
+  in.seekg(static_cast<std::streamoff>(from));
+  return static_cast<bool>(in.read(end.data(), static_cast<std::streamsize>(end.size())));
+}
+
+// The archive's list of its files, as it is in it.
+std::optional<std::string> read_list(const std::filesystem::path& archive) {
+  std::ifstream in(archive, std::ios::binary);
+  std::string end;
+  std::uint64_t from = 0;
+  if (!in || !read_end(in, end, from)) return std::nullopt;
+  const std::optional<std::size_t> record = end_record(end, from);
+  if (!record) return std::nullopt;
+  // It lies just before the record; in a ZIP64 archive just before another
+  // one (56 bytes, then the 20 that say where that is).
+  std::uint64_t size = number(end, *record + 12, 4), ends_at = from + *record;
+  constexpr std::uint64_t kLargeRecord = 56, kLocator = 20;
+  if (ends_at >= kLargeRecord + kLocator) {
+    std::string large(kLargeRecord + kLocator, '\0');
+    in.seekg(static_cast<std::streamoff>(ends_at - large.size()));
+    if (!in.read(large.data(), static_cast<std::streamsize>(large.size()))) return std::nullopt;
+    if (starts_with(large, std::string_view("PK\x06\x06", 4)) &&
+        starts_with(std::string_view(large).substr(kLargeRecord), std::string_view("PK\x06\x07", 4))) {
+      size = number(large, 40, 8);
+      ends_at -= large.size();
+    }
+  }
+  if (size > ends_at) return std::nullopt;
+  std::string list(static_cast<std::size_t>(size), '\0');
+  in.seekg(static_cast<std::streamoff>(ends_at - size));
+  if (!in.read(list.data(), static_cast<std::streamsize>(list.size()))) return std::nullopt;
+  return list;
+}
+
+// Whether a name in an archive leads out of the folder it is unpacked into.
+bool leads_out(std::string_view name) {
+  if (name.empty() || name.front() == '/' || name.front() == '\\' || name.find(':') != std::string_view::npos) return true;
+  for (std::size_t at = 0; at <= name.size();) {
+    const std::size_t end = std::min(name.find_first_of("/\\", at), name.size());
+    if (name.substr(at, end - at) == "..") return true;
+    at = end + 1;
+  }
+  return false;
 }
 
 }  // namespace
@@ -72,31 +154,72 @@ DownloadKind kind_of_download(std::string_view first_bytes) {
 }
 
 bool whole_zip(const std::filesystem::path& file) {
-  // The end record: 22 bytes, then a comment of at most 65535.
-  constexpr std::uint64_t kRecord = 22, kLargestComment = 0xFFFF;
-  std::ifstream in(file, std::ios::binary | std::ios::ate);
-  if (!in) return false;
-  const auto size = static_cast<std::uint64_t>(in.tellg());
-  if (size < kRecord) return false;
-  const std::uint64_t from = size - std::min(size, kRecord + kLargestComment);
-  std::string end(static_cast<std::size_t>(size - from), '\0');
-  in.seekg(static_cast<std::streamoff>(from));
-  if (!in.read(end.data(), static_cast<std::streamsize>(end.size()))) return false;
-  const auto number = [&](std::size_t at, int bytes) {
-    std::uint64_t value = 0;
-    for (int i = 0; i < bytes; ++i)
-      value |= std::uint64_t{static_cast<unsigned char>(end[at + static_cast<std::size_t>(i)])} << (8 * i);
-    return value;
-  };
-  for (std::size_t at = end.size() - kRecord + 1; at-- > 0;) {
-    if (!starts_with(std::string_view(end).substr(at), std::string_view("PK\x05\x06", 4))) continue;
-    if (at + kRecord + number(at + 20, 2) != end.size()) continue;
-    // The list of its files ends where the record starts (in a large archive,
-    // ZIP64, another record says where it is).
-    const std::uint64_t list = number(at + 12, 4), start = number(at + 16, 4);
-    if (list == 0xFFFFFFFF || start == 0xFFFFFFFF || start + list <= from + at) return true;
+  std::ifstream in(file, std::ios::binary);
+  std::string end;
+  std::uint64_t from = 0;
+  return in && read_end(in, end, from) && end_record(end, from).has_value();
+}
+
+UnpackedCheck::UnpackedCheck(const std::filesystem::path& archive, const std::filesystem::path& unpacked) {
+  const std::optional<std::string> list = read_list(archive);
+  if (!list) return;
+  const std::string_view entries = *list;
+  constexpr std::size_t kEntry = 46;  // An entry's fixed part; its name and more follow.
+  std::map<std::string_view, File> by_name;  // Of two with the same name, the last stays.
+  for (std::size_t at = 0; at < entries.size();) {
+    if (entries.size() - at < kEntry || !starts_with(entries.substr(at), std::string_view("PK\x01\x02", 4))) return;
+    const std::size_t name_size = number(entries, at + 28, 2), extra_size = number(entries, at + 30, 2);
+    const std::size_t next = at + kEntry + name_size + extra_size + number(entries, at + 32, 2);
+    if (next > entries.size()) return;
+    const std::string_view name = entries.substr(at + kEntry, name_size);
+    const std::string_view extra = entries.substr(at + kEntry + name_size, extra_size);
+    const auto crc = static_cast<std::uint32_t>(number(entries, at + 16, 4));
+    std::uint64_t size = number(entries, at + 24, 4);
+    // ZIP64: a size too large for its place is the first in a field of its own.
+    for (std::size_t field = 0; size == 0xFFFFFFFF && field + 12 <= extra.size();
+         field += 4 + number(extra, field + 2, 2))
+      if (number(extra, field, 2) == 1) {
+        size = number(extra, field + 4, 8);
+        break;
+      }
+    // Unix's file type, for archives made there: a link has no contents.
+    const bool made_on_unix = entries[at + 5] == 3;
+    const bool link = made_on_unix && (number(entries, at + 40, 2) & 0170000) == 0120000;
+    if (!link && !leads_out(name) && name.back() != '/' && name.back() != '\\') by_name[name] = {size, crc};
+    at = next;
   }
-  return false;
+  for (const auto& [name, file] : by_name) ++wanted_[file];
+  listed_ = true;
+  std::error_code ec;
+  for (std::filesystem::recursive_directory_iterator it(unpacked, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code none;
+    if (!it->is_symlink(none) && it->is_regular_file(none)) files_.push_back(it->path());
+  }
+}
+
+UnpackedCheck::State UnpackedCheck::step(std::size_t bytes) {
+  if (!listed_) return State::Missing;
+  std::vector<char> piece(std::min<std::size_t>(bytes, 1 << 20));
+  for (std::size_t done = 0; done < bytes && !wanted_.empty();) {
+    if (!in_.is_open()) {
+      if (files_.empty()) return State::Missing;
+      in_.open(files_.back(), std::ios::binary);
+      files_.pop_back();
+      read_ = {};
+      if (!in_.is_open()) continue;
+    }
+    in_.read(piece.data(), static_cast<std::streamsize>(piece.size()));
+    const auto count = static_cast<std::size_t>(in_.gcount());
+    read_.first += count;
+    read_.second = crc32({reinterpret_cast<const std::uint8_t*>(piece.data()), count}, read_.second);
+    done += count;
+    if (in_) continue;
+    // At its end.
+    in_.close();
+    in_.clear();
+    if (const auto found = wanted_.find(read_); found != wanted_.end() && --found->second == 0) wanted_.erase(found);
+  }
+  return wanted_.empty() ? State::Whole : State::Reading;
 }
 
 std::optional<std::filesystem::path> pack_root(const std::filesystem::path& unpacked) {

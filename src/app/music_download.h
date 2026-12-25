@@ -15,10 +15,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "app/child_process.h"
 #include "platform/file_lock.h"
+#include "ui/music_download.h"
 
 namespace bd::app {
 
@@ -59,6 +61,7 @@ class MusicDownload {
   platform::FileLock lock_;  // Held while work_ is this one's to fill and remove.
   std::string sha256_;
   std::unique_ptr<ChildProcess> child_;
+  std::optional<ui::UnpackedCheck> check_;  // Unpacked: whether all of it was.
   State state_ = State::Idle;
   std::string error_, result_;
   std::string printed_;  // The first line the program running has written.

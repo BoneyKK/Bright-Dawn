@@ -245,7 +245,9 @@ music folder with files in it already is kept as `music.before-pack` (then
 page in place of the archive (Google Drive's answer when the file is not
 shared with everyone, or was downloaded too often) is reported as such, and
 so is an archive cut short (`ui::whole_zip`: on Windows curl's exit status is
-not known). The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+not known). For the same reason, before the pack takes the music folder's
+place, each file it lists is looked for among those unpacked, by its size and
+CRC-32 (`ui::UnpackedCheck`): a full disk leaves some short or out. The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
 link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
 turned into the file's direct download. It is empty until the pack is made,
 and the button then says that the pack is not available yet. Set

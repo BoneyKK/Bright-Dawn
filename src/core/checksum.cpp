@@ -28,8 +28,8 @@ std::uint16_t crc16(ByteSpan data) {
   return static_cast<std::uint16_t>(crc);
 }
 
-std::uint32_t crc32(ByteSpan data) {
-  std::uint32_t crc = 0xFFFFFFFFu;
+std::uint32_t crc32(ByteSpan data, std::uint32_t before) {
+  std::uint32_t crc = before ^ 0xFFFFFFFFu;
   for (std::uint8_t byte : data) crc = kCrc32Table[(crc ^ byte) & 0xFF] ^ (crc >> 8);
   return crc ^ 0xFFFFFFFFu;
 }

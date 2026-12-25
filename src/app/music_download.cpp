@@ -94,6 +94,7 @@ void MusicDownload::fail(const std::string& why) {
   state_ = State::Failed;
   log::warning("music", "the music pack: " + why);
   child_.reset();
+  check_.reset();
   clean_up();
 }
 
@@ -111,6 +112,20 @@ void MusicDownload::clean_up() {
 }
 
 void MusicDownload::poll() {
+  if (check_) {
+    // A few megabytes a frame.
+    switch (check_->step(8 << 20)) {
+      case ui::UnpackedCheck::State::Reading: return;
+      case ui::UnpackedCheck::State::Whole:
+        check_.reset();
+        install();
+        return;
+      case ui::UnpackedCheck::State::Missing:
+        fail("not all of it could be unpacked" + (printed_.empty() ? "" : " (" + printed_ + ")") +
+             "; the disk may be full");
+        return;
+    }
+  }
   if (child_ == nullptr) return;
   child_->poll([&](std::string_view line) {
     log::info("music", std::string(line));
@@ -161,7 +176,10 @@ void MusicDownload::poll() {
            ")");
       return;
     }
-    install();
+    // Before it takes the music folder's place: where the exit status is not
+    // known (Windows), a full disk shows only in this.
+    check_.emplace(file_, unpacked_);
+    printed_ = printed;
   }
 }
 
@@ -243,6 +261,7 @@ void MusicDownload::stop() {
     }
     child_.reset();
   }
+  check_.reset();
   if (busy()) {
     state_ = State::Failed;
     error_ = "stopped";
