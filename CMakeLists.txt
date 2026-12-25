@@ -122,7 +122,7 @@ target_link_libraries(bd_rom PUBLIC bd_core)
 # Mods: files that take the place of the game's own, as another view of the
 # cartridge (docs/MODS.md).
 add_library(bd_mods STATIC src/mods/mod.cpp src/mods/replacements.cpp)
-target_link_libraries(bd_mods PUBLIC bd_rom)
+target_link_libraries(bd_mods PUBLIC bd_rom PRIVATE bd_game_files bd_gfx)
 
 # Decodes the game's own formats, from the player's ROM, into what the
 # program can show.
