@@ -8,7 +8,8 @@
 //       files/data/sign.bin       ; in place of the game's data/sign.bin
 //
 // The files lie under "files" as `bdtool extract` writes the game's own:
-// their paths in the ROM's file system. mod.ini says what the mod is:
+// their paths in the ROM's file system. A folder in the place of an archive
+// holds files for some of its members. mod.ini says what the mod is:
 //
 //   name = Better signs
 //   author = Someone

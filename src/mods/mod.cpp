@@ -14,8 +14,9 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kMostProblems = 50;
-// More than the game has files (13,237), and deeper than any of them lies.
-constexpr std::size_t kMostFiles = 20000;
+// More than the game has files (13,237, and 15,755 in its archives), and
+// deeper than any of them lies.
+constexpr std::size_t kMostFiles = 40000;
 constexpr int kDeepest = 32;
 constexpr std::uint64_t kLargestIni = 64 * 1024;
 constexpr std::size_t kLongestText = 200, kLongestDescription = 2000;

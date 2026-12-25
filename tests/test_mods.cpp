@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mods/mod.h"
@@ -14,6 +15,9 @@
 #include "nds/cartridge.h"
 #include "nds/dma.h"
 #include "nds/interrupts.h"
+#include "rom/compression.h"
+#include "rom/narc.h"
+#include "rom/pack.h"
 #include "rom/rom.h"
 #include "rom_builder.h"
 #include "temp_dir.h"
@@ -128,6 +132,15 @@ bool any_has(const std::vector<std::string>& lines, const std::string& text) {
   return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
 }
 
+Bytes bytes(bd::ByteSpan b) { return Bytes(b.begin(), b.end()); }
+
+const bd::mods::Used* used(const Replacements& files, const std::string& path) {
+  for (const auto& u : files.used())
+    if (u.path == path) return &u;
+  static const bd::mods::Used none{"none", 999, {}, 0, 0, {}};
+  return &none;
+}
+
 }  // namespace
 
 TEST(mods_replace_files_of_any_size) {
@@ -237,7 +250,7 @@ TEST(mods_the_later_folder_wins) {
   Game game(f.rom, files.patches());
   CHECK(game.file("readme.txt") == from_b);
   CHECK(game.file("data/model/town.bin") == alone);
-  for (const auto& r : files.replaced()) {
+  for (const auto& r : files.used()) {
     if (r.path == "readme.txt") CHECK(r.mod == 1 && r.not_used == std::vector<std::size_t>{0});
     else CHECK(r.mod == 0 && r.not_used.empty());
   }
@@ -355,16 +368,200 @@ TEST(mods_ini) {
   CHECK(signs.title() == "Better signs 1.0 by Someone (signs)");
 }
 
-TEST(mods_warn_of_compression_that_differs) {
+TEST(mods_compress_what_the_game_has_compressed) {
   Fixture f;
-  f.put("m/files/model/hero.cbmdl", sample_data(400, 9));                            // The game's own is LZ40.
-  f.put("m/files/model/hero.cbarc", bd_test::lz40_compress(sample_data(400, 9)));    // Its own is not compressed.
-  f.put("m/files/model/packed.narc", bd_test::lz40_compress(sample_data(400, 10)));  // As its own.
+  const Bytes plain = sample_data(3000, 9), packed = bd::rom::pack(bd::rom::FileFormat::Lz40, sample_data(400, 10)).value();
+  f.put("m/files/model/hero.cbmdl", plain);        // The game's own is LZ40,
+  f.put("m/files/model/twice.nsbtx", plain);       // twice,
+  f.put("m/files/data/model/hero.nsbmd", plain);   // LZ10,
+  f.put("m/files/model/packed.narc", packed);      // LZ40 as this one is already,
+  f.put("m/files/model/hero.cbarc", packed);       // and not compressed.
   const Replacements files(f.rom, f.find().mods);
-  CHECK(files.replaced().size() == 3);  // Used all the same.
-  CHECK(files.problems().size() == 2);
-  CHECK(any_has(files.problems(), "model/hero.cbmdl is not compressed and the game's own is LZ40"));
+  CHECK(files.replaced().size() == 5);
+  CHECK(files.problems().size() == 1);
   CHECK(any_has(files.problems(), "model/hero.cbarc is LZ40 and the game's own is not compressed"));
+  Game game(f.rom, files.patches());
+  using bd::rom::FileFormat;
+  const std::pair<const char*, std::vector<FileFormat>> kinds[] = {
+      {"model/hero.cbmdl", {FileFormat::Lz40}},
+      {"model/twice.nsbtx", {FileFormat::Lz40, FileFormat::Lz40}},
+      {"data/model/hero.nsbmd", {FileFormat::Lz10}}};
+  for (const auto& [path, layers] : kinds) {
+    Bytes content;
+    CHECK(bd::rom::compression_layers(game.file(path), &content) == layers);
+    CHECK(content == plain);
+    CHECK(used(files, path)->mod == 0 && !used(files, path)->compressed.empty() && used(files, path)->size == 3000);
+  }
+  CHECK(used(files, "model/twice.nsbtx")->compressed == "LZ40 in LZ40");
+  CHECK(game.file("model/packed.narc") == packed && used(files, "model/packed.narc")->compressed.empty());
+
+  // Packed by another tool, without LZ40's mark for the end, which the game
+  // needs: packed anew.
+  {
+    Fixture h;
+    const Bytes no_mark = bd_test::lz40_compress(plain);
+    h.put("m/files/model/hero.cbmdl", no_mark);
+    const Replacements anew(h.rom, h.find().mods);
+    REQUIRE(anew.replaced().size() == 1 && anew.problems().empty());
+    const Bytes read = Game(h.rom, anew.patches()).file("model/hero.cbmdl");
+    Bytes content;
+    bool ended = false;
+    CHECK(read != no_mark && bd::rom::compression_layers(read, &content, &ended).size() == 1);
+    CHECK(ended && content == plain && anew.used()[0].compressed == "LZ40");
+  }
+
+  // One layer is there, the outer is not.
+  Fixture g;
+  g.put("m/files/model/twice.nsbtx", packed);
+  const Replacements outer(g.rom, g.find().mods);
+  REQUIRE(outer.replaced().size() == 1 && outer.problems().empty());
+  CHECK(bd::rom::lz40_decompress_file(Game(g.rom, outer.patches()).file("model/twice.nsbtx")).value() == packed);
+
+  // More than a packed file can hold: the game's own stays.
+  g.put("m/files/model/twice.nsbtx", Bytes(bd::rom::kMostPacked + 1));
+  const Replacements large(g.rom, g.find().mods);
+  CHECK(large.replaced().empty() && any_has(large.problems(), "it cannot be compressed as the game's own is"));
+}
+
+TEST(mods_replace_members_of_archives) {
+  Fixture f;
+  const Bytes texture = sample_data(900, 1), third = sample_data(33, 2), inner = sample_data(5000, 3);
+  f.put("m/files/model/hero.cbarc/hero.nsbtx", texture);
+  f.put("m/files/model/hero.cbarc/0002.bin", third);
+  f.put("m/files/model/packed.narc/0000.bin", inner);
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.problems().empty());
+  CHECK(files.replaced().size() == 2 && files.used().size() == 3);
+  Game game(f.rom, files.patches());
+
+  const Bytes was = f.original("model/hero.cbarc");
+  const Bytes is = game.file("model/hero.cbarc", true);
+  const auto before = bd::rom::Narc::parse(was), after = bd::rom::Narc::parse(is);
+  REQUIRE(before.ok() && after.ok() && after.value().file_count() == 3);
+  for (std::size_t i = 0; i < 3; ++i) CHECK(after.value().name(i) == before.value().name(i));
+  // The first is LZ40 in the game's archive, so it is in this one.
+  CHECK(bd::rom::lz40_decompress_file(after.value().file(0)).value() == texture);
+  CHECK(used(files, "model/hero.cbarc/hero.nsbtx")->compressed == "LZ40");
+  CHECK(bytes(after.value().file(1)) == bytes(before.value().file(1)));
+  CHECK(bytes(after.value().file(2)) == third);
+
+  // The archive is compressed as a whole, as before.
+  const auto unpacked = bd::rom::lz40_decompress_file(game.file("model/packed.narc"));
+  REQUIRE(unpacked.ok());
+  CHECK(bytes(bd::rom::Narc::parse(unpacked.value()).value().file(0)) == inner);
+}
+
+TEST(mods_members_conflict_one_by_one) {
+  Fixture f;
+  const Bytes a = sample_data(50, 1), b = sample_data(60, 2), c = sample_data(68, 3);
+  f.put("a/files/model/hero.cbarc/hero.nsbca", a);
+  f.put("a/files/model/hero.cbarc/0002.bin", a);
+  f.put("b/files/model/hero.cbarc/0002.bin", b);
+  {
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+    const auto narc = bd::rom::Narc::parse(made);
+    REQUIRE(narc.ok());
+    CHECK(bytes(narc.value().file(1)) == a && bytes(narc.value().file(2)) == b);
+    CHECK(used(files, "model/hero.cbarc/hero.nsbca")->not_used.empty());
+    CHECK(used(files, "model/hero.cbarc/0002.bin")->mod == 1);
+    CHECK(used(files, "model/hero.cbarc/0002.bin")->not_used == std::vector<std::size_t>{0});
+  }
+  // A whole archive after them: theirs are gone. Members after it go into it,
+  // by the names it has.
+  const Bytes whole = bd_test::build_narc({{"new.bin", c}, {"other.bin", c}});
+  f.put("c/files/model/hero.cbarc", whole);
+  f.put("d/files/model/hero.cbarc/new.bin", a);
+  f.put("d/files/model/hero.cbarc/hero.nsbca", a);
+  {
+    const Replacements files(f.rom, f.find().mods);
+    const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+    CHECK(made == bd_test::build_narc({{"new.bin", a}, {"other.bin", c}}));
+    CHECK(files.used().size() == 2);
+    CHECK(used(files, "model/hero.cbarc")->mod == 2);
+    CHECK(used(files, "model/hero.cbarc")->not_used == (std::vector<std::size_t>{0, 1}));
+    CHECK(used(files, "model/hero.cbarc/new.bin")->mod == 3);
+    CHECK(files.problems().size() == 1);
+    CHECK(any_has(files.problems(), "d: model/hero.cbarc/hero.nsbca is not used: the game's archive has no such member"));
+  }
+  // The whole file cannot be read any more: the earlier members are back.
+  const ModList list = f.find();
+  fs::remove(f.dir.path() / "c/files/model/hero.cbarc");
+  const Replacements files(f.rom, list.mods);
+  const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+  CHECK(bytes(bd::rom::Narc::parse(made).value().file(1)) == a);  // d's, after a's.
+  CHECK(used(files, "model/hero.cbarc/hero.nsbca")->mod == 3);
+}
+
+TEST(mods_members_of_archives_in_archives) {
+  const Bytes own = sample_data(44, 1);
+  bd_test::RomSpec spec = bd_test::default_spec();
+  spec.tables_from = 0x9000;
+  const Bytes inside = bd_test::lz40_compress(bd_test::build_narc({{"x.bin", own}, {"y.bin", own}}));
+  Bytes deep = bd_test::build_narc({{"", own}});
+  for (int i = 0; i < 12; ++i) deep = bd_test::build_narc({{"", deep}});
+  for (auto& file : spec.files) {
+    if (file.first == "model/hero.cbarc") file.second = bd_test::build_narc({{"in.narc", inside}, {"z.bin", own}});
+    if (file.first == "model/packed.narc") file.second = deep;
+  }
+  Fixture f(bd_test::build_rom(spec).image);
+  const Bytes other = sample_data(500, 2);
+  f.put("m/files/model/hero.cbarc/in.narc/y.bin", other);
+  std::string far = "m/files/model/packed.narc";
+  for (int i = 0; i < 12; ++i) far += "/0000.bin";
+  f.put(far, other);
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.replaced().size() == 1);
+  CHECK(files.problems().size() == 1 && any_has(files.problems(), "it lies in too many archives"));
+  CHECK(used(files, "model/hero.cbarc/in.narc/y.bin")->mod == 0);
+  const Bytes made = Game(f.rom, files.patches()).file("model/hero.cbarc");
+  const auto outer = bd::rom::Narc::parse(made);
+  REQUIRE(outer.ok());
+  CHECK(bytes(outer.value().file(1)) == own);
+  const auto unpacked = bd::rom::lz40_decompress_file(outer.value().file(0));
+  REQUIRE(unpacked.ok());
+  CHECK(unpacked.value() == bd_test::build_narc({{"x.bin", own}, {"y.bin", other}}));
+}
+
+TEST(mods_refused_members) {
+  Fixture f;
+  f.put("m/files/model/hero.cbarc/HERO.nsbca", Bytes{1});
+  f.put("m/files/model/hero.cbarc/0001.bin", Bytes{1});  // It has a name.
+  f.put("m/files/model/hero.cbarc/hero.nsbca/x.bin", Bytes{1});
+  f.put("m/files/model/hero.cbarc/0002.bin", Bytes{});
+  f.put("m/files/readme.txt/0000.bin", Bytes{1});
+  f.put("m/files/MODEL/packed.narc/0000.bin", Bytes{1});
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.replaced().empty() && files.used().empty() && files.patches().empty());
+  CHECK(files.problems().size() == 6);
+  CHECK(any_has(files.problems(), "HERO.nsbca is not used: the member is hero.nsbca, and capitals must match"));
+  CHECK(any_has(files.problems(), "0001.bin is not used: the game's archive has no such member"));
+  CHECK(any_has(files.problems(), "x.bin is not used: model/hero.cbarc/hero.nsbca is not an archive"));
+  CHECK(any_has(files.problems(), "0002.bin is not used: it is empty"));
+  CHECK(any_has(files.problems(), "0000.bin is not used: readme.txt is not an archive"));
+  CHECK(any_has(files.problems(), "MODEL/packed.narc/0000.bin is not used: the game's file is model/packed.narc"));
+}
+
+TEST(mods_archives_with_any_damage) {
+  const Bytes good = bd_test::build_narc({{"a.bin", sample_data(90, 1)}, {"", sample_data(50, 2)}, {"c.bin", sample_data(70, 3)}});
+  Fixture f;
+  f.put("a/files/model/hero.cbarc", good);
+  f.put("b/files/model/hero.cbarc/a.bin", sample_data(200, 4));
+  f.put("b/files/model/hero.cbarc/0001.bin", sample_data(20, 5));
+  const std::vector<Mod> mods = f.find().mods;
+  std::uint32_t random = 4711;
+  const auto next = [&random] { return random = random * 1664525u + 1013904223u, random >> 8; };
+  std::size_t rebuilt = 0;
+  for (int round = 0; round < 1500; ++round) {
+    Bytes bad = good;
+    for (std::uint32_t i = 0, n = 1 + next() % 3; i < n; ++i) bad[next() % 90] = static_cast<std::uint8_t>(next());
+    f.put("a/files/model/hero.cbarc", bad);
+    const Replacements files(f.rom, mods);
+    REQUIRE(files.replaced().size() == 1);  // At the least the damaged file itself.
+    if (files.used().size() == 1) CHECK(bytes(*files.file(files.replaced()[0].file_id)) == bad && !files.problems().empty());
+    else ++rebuilt;
+  }
+  CHECK(rebuilt > 20);
 }
 
 TEST(mods_go_in_the_empty_end_of_the_chip) {
