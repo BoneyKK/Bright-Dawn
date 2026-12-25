@@ -17,6 +17,11 @@
 // A PNG file for a texture goes into the file with that texture, in its format
 // (assets/texture_paint.h), where `bdtool export` writes the picture.
 //
+// Such a picture can be a whole number of times as large as the texture. The
+// file then gets one of the texture's size, made from it, and the graphics
+// hardware shows the fine one where the game draws the texture
+// (nds/fine_textures.h).
+//
 // The program itself (ARM9, ARM7, overlays) is not replaced: the built game
 // is made from the ROM's own code.
 //
@@ -27,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -36,6 +42,10 @@
 #include "rom/image_patch.h"
 #include "rom/rom.h"
 
+namespace bd::nds {
+class FineTextures;
+}
+
 namespace bd::mods {
 
 // The largest file a mod can have, and the largest cartridge there is: the
@@ -44,6 +54,9 @@ inline constexpr std::uint64_t kLargestFile = 128ull * 1024 * 1024;
 inline constexpr std::uint64_t kLargestCartridge = 512ull * 1024 * 1024;
 // Archives in archives are looked into this deep.
 inline constexpr int kDeepestArchive = 8;
+// The most memory the pictures finer than the game's textures take, all
+// together; those past it are shown in the game's size.
+inline constexpr std::uint64_t kMostFineBytes = 256ull * 1024 * 1024;
 
 // A file of the ROM's file system that is another one now.
 struct Replaced {
@@ -63,6 +76,7 @@ struct Used {
   std::string compressed;  // How it was compressed for the game ("LZ40"); empty if it was not.
   bool texture = false;    // A picture painted into a texture; `original_size` is then 0.
   std::string note;        // What to know about how it was put in, if anything.
+  int times_finer = 1;     // The picture is shown this many times as fine as the texture.
 
   // All of that as a line for the log; `mod_name` is the mod's.
   std::string text(const std::string& mod_name) const;
@@ -74,8 +88,10 @@ class Replacements {
   // The files of `mods` for the game in `rom`: of two for the same file or
   // member the later mod's; a whole archive goes in place of what earlier
   // mods have for its members, and later mods' members go into it. As far
-  // as a cartridge of `room` bytes holds them.
-  Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, std::uint64_t room = kLargestCartridge);
+  // as a cartridge of `room` bytes holds them, and pictures finer than the
+  // game's in `fine_room` bytes of memory.
+  Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, std::uint64_t room = kLargestCartridge,
+               std::uint64_t fine_room = kMostFineBytes);
   Replacements(Replacements&&) = default;
   Replacements& operator=(Replacements&&) = default;
   Replacements(const Replacements&) = delete;  // The patches point into it.
@@ -91,6 +107,9 @@ class Replacements {
   std::vector<rom::ImagePatch> patches() const;
   // A replaced file's bytes; nothing for the others.
   std::optional<ByteSpan> file(std::uint16_t file_id) const;
+  // The pictures finer than the game's textures, for the graphics hardware;
+  // null if there are none.
+  const std::shared_ptr<const nds::FineTextures>& fine_textures() const { return fine_; }
 
  private:
   std::vector<Replaced> replaced_;
@@ -99,6 +118,7 @@ class Replacements {
   std::uint32_t table_address_ = 0;
   std::vector<std::uint8_t> table_;
   std::vector<std::string> problems_;
+  std::shared_ptr<const nds::FineTextures> fine_;
 };
 
 }  // namespace bd::mods

@@ -55,7 +55,7 @@ the state of each, and what comes next.
 | --- | --- | --- |
 | `rom` | 🟢 Works | Checks the ROM, reads its file system, archives and every kind of compression the game uses. |
 | `assets` | 🟡 Partly works | Decodes the menus' pictures and the game's font (NFTR) for the launcher, and the game's 3D textures, models, skeletal animations and sampled sounds: bdtool export writes them from your own ROM as PNG, glTF and WAV, for your own use only. All of them decode on the real game. Texture, material and visibility animations: not yet. The game does not use replacements for them yet. |
-| `mods` | 🟡 Partly works | Files of your own in place of the game's, without changing the ROM: whole files, single files inside its archives, and PNG pictures for the textures of 3D models and maps in their own size; switched on the launcher's Mods page. Tried with the real game up to its first scene. |
+| `mods` | 🟡 Partly works | Files of your own in place of the game's, without changing the ROM: whole files, single files inside its archives, and PNG pictures for the textures of 3D models and maps, in their own size or 2 to 8 times as fine; switched on the launcher's Mods page. Tried with the real game up to its first scene. |
 | `translator` | 🟢 Works | Translates 18,271 functions of the game's code, and the interrupt entry of Bright Dawn's own BIOS, to C++, on your computer, with interrupt polls and instruction counts. Where code puts its own return address in lr before a jump, that address is translated too, and so is the place a saved thread context is resumed at, and code whose address the program loads as a constant (its interrupt handler, for example). |
 | `game builder` | 🟢 Works | Downloads its compiler (and Python on Windows) for the build and deletes it after. The downloaded compiler is not yet tried on a real build. |
 | `game library` | 🟢 Works | Builds, loads and runs: played from the opening to battles. Up to the name entry it was compared with the interpreted game: the same, about twice as fast (600 frames in 11 s instead of 24). |
@@ -70,7 +70,7 @@ the state of each, and what comes next.
 
 **Next:**
 
-1. Mods: finer pictures than the game's, 2D pictures, models in common formats.
+1. Mods: 2D pictures, models in common formats.
 
 The same, as a page of its own: [the project map](https://claude.ai/artifact/Gt9rSTaUus5uaPnmhWNwN8).
 <!-- project-map:end -->

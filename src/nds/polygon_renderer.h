@@ -67,6 +67,7 @@
 
 #include "core/workers.h"
 #include "nds/arm9_io.h"
+#include "nds/fine_textures.h"
 #include "nds/geometry_engine.h"
 #include "nds/hardware_scene.h"
 #include "nds/polygon_outline.h"
@@ -160,6 +161,15 @@ class PolygonRenderer {
   // program can read.
   void ram_overflowed() { control_ |= kRamOverflow; }
 
+  // Finer pictures of textures, by mods (nds/fine_textures.h), for the
+  // scenes made for the graphics hardware; null for none.
+  void set_fine_textures(std::shared_ptr<const FineTextures> textures) {
+    if (textures == fine_textures_) return;
+    fine_textures_ = std::move(textures);
+    decoded_.clear();
+    decoded_bytes_ = 0;
+  }
+
   // Draws a frame. Textures are read from `video` as it is now.
   const Image& draw(const GeometryEngine::Frame& frame, const VideoMemory& video);
   const Image& image() const { return image_; }
@@ -212,10 +222,12 @@ class PolygonRenderer {
     std::uint32_t fog_colour = 0, fog_offset = 0;
     std::array<std::uint8_t, 32> fog_table{};
     std::array<std::uint16_t, 32> toon_table{};
+    std::shared_ptr<const FineTextures> fine_textures;
   };
   Registers registers() const {
     return {texture_filter_, edge_marking_,  fine_positions_, control_,     edge_colours_, alpha_reference_, clear_colour_,
-            clear_depth_,    clear_image_offset_, fog_colour_, fog_offset_, fog_table_,    toon_table_};
+            clear_depth_,    clear_image_offset_, fog_colour_, fog_offset_, fog_table_,    toon_table_,
+            fine_textures_};
   }
   void set_registers(const Registers& r) {
     texture_filter_ = r.texture_filter;
@@ -231,6 +243,7 @@ class PolygonRenderer {
     fog_offset_ = r.fog_offset;
     fog_table_ = r.fog_table;
     toon_table_ = r.toon_table;
+    set_fine_textures(r.fine_textures);
   }
   // A renderer that only makes scenes between (build_between) keeps every
   // texture it decodes: this lets them go once many are kept.
@@ -351,6 +364,7 @@ class PolygonRenderer {
     int width = 0, height = 0;
     std::uint64_t last_used = 0;
     bool whole = false;  // HardwareScene::Texture::whole.
+    std::shared_ptr<const HardwareScene::Fine> fine;
   };
   const HardwareScene& build_into(HardwareScene& scene, const GeometryEngine::Frame& frame, const VideoMemory& video,
                                   bool wide);
@@ -359,6 +373,7 @@ class PolygonRenderer {
   std::uint64_t between_serials_ = 0;
   std::unordered_map<std::uint64_t, Decoded> decoded_;
   std::size_t decoded_bytes_ = 0;
+  std::shared_ptr<const FineTextures> fine_textures_;
   std::unordered_map<std::uint64_t, std::uint32_t> scene_textures_;  // This scene's, by texture and palette words.
   // The polygons in the last pair of runs of a translucent polygon of full
   // alpha (its runs from pair_runs_), which more such polygons can join.

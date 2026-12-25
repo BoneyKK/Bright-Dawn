@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "assets/export.h"
+#include "assets/fine_picture.h"
 #include "assets/shared_palette.h"
 #include "assets/texture_names.h"
 #include "damage.h"
@@ -20,6 +21,7 @@
 #include "nds/arm9_io.h"
 #include "nds/cartridge.h"
 #include "nds/dma.h"
+#include "nds/fine_textures.h"
 #include "nds/interrupts.h"
 #include "rom/compression.h"
 #include "rom/narc.h"
@@ -727,7 +729,7 @@ TEST(mods_textures_go_into_a_whole_file) {
 TEST(mods_refused_textures) {
   Fixture f(image_with(bd_test::export_files_of_a_rom()));
   f.put("a/files/chr/hero.narc/0003/stone.png", png_of(8, 8, kBlue));
-  f.put("b/files/chr/hero.narc/0003/stone.png", png_of(16, 16, kBlue));
+  f.put("b/files/chr/hero.narc/0003/stone.png", png_of(20, 16, kBlue));
   f.put("c/files/map/field/field.nsbtx/Stone.png", png_of(8, 8, kBlue));  // Not in b: one name on Windows.
   f.put("b/files/map/field/field.nsbtx/stone.png", std::string("not a picture"));
   f.put("b/files/chr/hero.narc/0009/stone.png", png_of(8, 8, kBlue));
@@ -737,7 +739,7 @@ TEST(mods_refused_textures) {
   // The earlier mod's is used where the later one's cannot be.
   CHECK(files.replaced().size() == 1 && files.used().size() == 1 && files.used()[0].mod == 0);
   CHECK(files.problems().size() == 6);
-  CHECK(any_has(files.problems(), "stone.png is not used: it is 16 x 16, and the game's is 8 x 8: a texture keeps its size"));
+  CHECK(any_has(files.problems(), "stone.png is not used: it is 20 x 16, and the game's is 8 x 8: a picture has that size, or 2 to 8 times as many pixels both ways (16 x 16 to 64 x 64)"));
   CHECK(any_has(files.problems(), "Stone.png is not used: the texture is stone.png, and capitals must match"));
   CHECK(any_has(files.problems(), "field.nsbtx/stone.png is not used: it is not a PNG file"));
   CHECK(any_has(files.problems(), "0009/stone.png is not used: the game's archive has no such member"));
@@ -827,6 +829,187 @@ TEST(mods_characters_get_their_painted_colours) {
   }
 }
 
+namespace {
+
+// A picture `times` as fine as one of 8 by 8: its texel (x, y) in the colour
+// `at(x, y)`, with a pixel of it lighter and one darker by as much.
+template <typename At>
+Bytes finer_png(int times, const At& at) {
+  const int side = 8 * times;
+  std::vector<std::uint32_t> pixels(static_cast<std::size_t>(side * side));
+  for (int y = 0; y < side; ++y)
+    for (int x = 0; x < side; ++x) {
+      const std::uint32_t c = at(x / times, y / times);
+      const bool first = y % times == 0 && x % times == 0, second = y % times == 0 && x % times == 1;
+      pixels[static_cast<std::size_t>(y * side + x)] = first ? c + 0x080808 : second ? c - 0x080808 : c;
+    }
+  return bd::gfx::png_bytes(side, side, pixels.data());
+}
+std::uint32_t checks(int x, int y) { return (x + y) % 2 == 0 ? 0xFFC63918u : 0xFF29A584u; }
+
+std::vector<std::uint32_t> texels_of(const Bytes& file, const std::string& name, const std::vector<std::uint16_t>& other_colours = {}) {
+  Bytes content = unpacked(file);
+  auto set = bd::assets::TextureSet::parse(content);
+  REQUIRE(set.ok());
+  for (const auto& p : bd::assets::named_pictures(set.value(), {})) {
+    if (p.name != name) continue;
+    const std::size_t start = set.value().palettes()[*p.palette].start;
+    for (std::size_t i = 0; i < other_colours.size(); ++i) {
+      content[start + 2 * i] = static_cast<std::uint8_t>(other_colours[i]);
+      content[start + 2 * i + 1] = static_cast<std::uint8_t>(other_colours[i] >> 8);
+    }
+    set = bd::assets::TextureSet::parse(content);
+    const auto picture = set.value().decode(p.texture, p.palette).value();
+    std::vector<std::uint32_t> texels;
+    for (std::size_t i = 0; i < picture.rgba.size(); i += 4) texels.push_back(bd::le32(picture.rgba, i));
+    return texels;
+  }
+  return {};
+}
+
+}  // namespace
+
+TEST(mods_finer_pictures) {
+  auto rom_files = bd_test::export_files_of_a_rom();
+  for (auto& [path, file] : rom_files)  // With one palette, which can have new colours.
+    if (path == "map/field/field.nsbtx") file = bd_test::nitro_file("BTX0", {bd_test::one_texture("stone", {{"stone_pl", {0, 5, 9, 0}}})});
+  Fixture f(image_with(rom_files));
+  f.put("a/files/map/field/field.nsbtx/stone.png", finer_png(4, checks));
+  f.put("a/files/chr/hero.narc/0003/stone.png", finer_png(3, [](int x, int y) { return checks(x / 2, y); }));
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.problems().empty());
+  REQUIRE(files.fine_textures() != nullptr);
+  CHECK(files.fine_textures()->size() == 2);
+  CHECK(used(files, "map/field/field.nsbtx/stone.png")->text("Mod").starts_with(
+      "map/field/field.nsbtx/stone.png: the picture of Mod, 4 times as fine"));
+  // The game gets one of its own size, and is known by it.
+  Game game(f.rom, files.patches());
+  const auto field = texels_of(game.file("map/field/field.nsbtx"), "stone");
+  REQUIRE(field.size() == 64);
+  // The averages, in the DS's 32 steps of a colour.
+  CHECK((field[0] & 0xF8F8F8) == (checks(0, 0) & 0xF8F8F8) && (field[1] & 0xF8F8F8) == (checks(1, 0) & 0xF8F8F8));
+  const auto fine = files.fine_textures()->find(8, 8, field);
+  REQUIRE(fine != nullptr);
+  CHECK(fine->factor == 4 && fine->pixels->size() == 32 * 32 && fine->whole && (*fine->pixels)[0] == 0xFFCE4120);
+  const auto hero = files.fine_textures()->find(8, 8, texels_of(member(game.file("chr/hero.narc"), 3), "stone"));
+  CHECK(hero != nullptr && hero->factor == 3);
+  // Not with another colour, size, or the texture as it was.
+  auto faded = field;
+  faded[9] ^= 0x08;
+  CHECK(files.fine_textures()->find(8, 8, faded) == nullptr);
+  CHECK(files.fine_textures()->find(16, 4, field) == nullptr);
+  CHECK(files.fine_textures()->find(8, 8, texels_of(f.original("map/field/field.nsbtx"), "stone")) == nullptr);
+  // One takes 4 KiB: the other has no room, and is used in the game's size.
+  const Replacements little(f.rom, f.find().mods, bd::mods::kLargestCartridge, 5000);
+  CHECK(little.used().size() == 2 && little.fine_textures()->size() == 1);
+  CHECK(little.problems().size() == 1 && any_has(little.problems(), "is shown in the game's size only: the finer pictures of all mods"));
+  // Without mods, or with none finer, there is nothing to look in.
+  CHECK(Replacements(f.rom, {}).fine_textures() == nullptr);
+  f.put("a/files/map/field/field.nsbtx/stone.png", png_of(8, 8, kBlue));
+  f.put("a/files/chr/hero.narc/0003/stone.png", png_of(8, 8, kGreen));
+  CHECK(Replacements(f.rom, f.find().mods).fine_textures() == nullptr);
+}
+
+// The game's own picture enlarged leaves its file as it was, also by a
+// program that changes the colours a little.
+TEST(mods_enlarged_pictures_change_no_byte) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  const auto own = texels_of(f.original("map/field/field.nsbtx"), "stone");
+  for (const int change : {0, 7, 40}) {
+    std::vector<std::uint32_t> pixels(16 * 16);
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+      const std::uint32_t c = own[i / 32 * 8 + i % 16 / 2];
+      for (unsigned shift = 0; shift < 24; shift += 8) {
+        const int part = static_cast<int>((c >> shift) & 255);
+        pixels[i] |= static_cast<std::uint32_t>(part < 128 ? part + change : part - change) << shift;
+      }
+      pixels[i] |= c & 0xFF000000u;
+    }
+    f.put("a/files/map/field/field.nsbtx/stone.png", bd::gfx::png_bytes(16, 16, pixels.data()));
+    const Replacements files(f.rom, f.find().mods);
+    REQUIRE(files.used().size() == 1);
+    Game game(f.rom, files.patches());
+    CHECK((unpacked(game.file("map/field/field.nsbtx")) == unpacked(f.original("map/field/field.nsbtx"))) == (change < 40));
+  }
+}
+
+TEST(mods_finer_pictures_that_cannot_be_told_apart) {
+  Fixture f(image_with(bd_test::export_files_of_a_rom()));
+  // All of one colour in the game's size.
+  f.put("a/files/map/field/field.nsbtx/stone.png", finer_png(4, [](int, int) { return 0xFFC63918u; }));
+  // Two that are the same there, but not in full.
+  f.put("a/files/chr/hero.narc/0003/stone.png", finer_png(4, checks));
+  f.put("a/files/chr/fire.cbmdl/flame.png", finer_png(2, checks));
+  const Replacements files(f.rom, f.find().mods);
+  CHECK(files.used().size() == 3);  // In the game's size, all are used.
+  CHECK(any_has(files.problems(), "field.nsbtx/stone.png is shown in the game's size only: in that size it is all of one colour"));
+  Game game(f.rom, files.patches());
+  const auto stone = texels_of(member(game.file("chr/hero.narc"), 3), "stone");
+  CHECK(any_has(files.problems(), "flame.png is shown in the game's size only: in that size it is the same as another finer picture") ||
+        any_has(files.problems(), "stone.png is shown in the game's size only: in that size it is the same as another finer picture"));
+  CHECK(files.fine_textures()->find(8, 8, stone) == nullptr);
+  // The same twice is no problem.
+  bd::nds::FineTextures set;
+  const std::vector<std::uint32_t> texels = {1, 2, 0xFF000003, 0xFF000004};
+  const auto fine = [](std::uint32_t colour) {
+    auto made = std::make_shared<bd::nds::FineTextures::Fine>();
+    made->factor = 2;
+    made->pixels = std::make_shared<const std::vector<std::uint32_t>>(16, colour);
+    return made;
+  };
+  using Added = bd::nds::FineTextures::Added;
+  CHECK(set.add(2, 2, texels, fine(5)) == Added::Yes && set.add(2, 2, texels, fine(5)) == Added::Yes);
+  CHECK(set.find(2, 2, {7, 0, 0xFF000003, 0xFF000004}) != nullptr);  // Clear is clear.
+  CHECK(set.add(2, 2, texels, fine(6)) == Added::Ambiguous && set.find(2, 2, texels) == nullptr);
+  CHECK(set.add(2, 2, texels, fine(5)) == Added::Ambiguous && set.find(2, 2, texels) == nullptr);
+}
+
+// A character is known in the palette the game draws it with: the shared
+// one, or its own if it got one.
+TEST(mods_finer_pictures_of_characters) {
+  const std::string path = "flmodel/hero.narc";
+  std::vector<std::uint16_t> shared_colours(256);
+  for (std::size_t i = 0; i < 256; ++i) shared_colours[i] = static_cast<std::uint16_t>(i * 3);
+  shared_colours[0] = 0x1234;
+  const Bytes shared = bd_test::nitro_file("BTX0", {bd_test::tex0_block({}, {{"many_pl", shared_colours}})});
+  Fixture f(image_with({{"flmodel/pltttest1.nsbtx", shared}, {"flmodel/pltttest2.nsbtx", shared},
+                        {"flmodel/pltttest3.nsbtx", shared}, {path, character(1)}}));
+  const auto own = texels_of(member(f.original(path), 1), "hero");
+  std::vector<std::uint32_t> pixels(16 * 16);
+  for (std::size_t i = 0; i < pixels.size(); ++i) pixels[i] = own[i / 32 * 8 + i % 16 / 2];
+  f.put("m/files/flmodel/hero.narc/0001/hero.png", bd::gfx::png_bytes(16, 16, pixels.data()));
+  {
+    const Replacements files(f.rom, f.find().mods);
+    REQUIRE(files.fine_textures() != nullptr);
+    const Bytes made = Game(f.rom, files.patches()).file(path);
+    CHECK(files.fine_textures()->find(8, 8, texels_of(member(made, 1), "hero", {0x1234})) != nullptr);
+    CHECK(files.fine_textures()->find(8, 8, texels_of(member(made, 1), "hero")) == nullptr);  // Its copy is not used.
+  }
+  f.put("m/files/flmodel/hero.narc/0001/hero.png", finer_png(2, checks));
+  {
+    const Replacements files(f.rom, f.find().mods);
+    REQUIRE(files.fine_textures() != nullptr);
+    const Bytes made = Game(f.rom, files.patches()).file(path);
+    CHECK(!bd::assets::shared_palette(unpacked(member(made, 0))));
+    CHECK(files.fine_textures()->find(8, 8, texels_of(member(made, 1), "hero")) != nullptr);
+  }
+}
+
+TEST(mods_finer_pictures_have_whole_sizes) {
+  using bd::assets::Picture;
+  const auto size = [](int width, int height) { return Picture{width, height, {}}; };
+  CHECK(bd::assets::times_finer(size(16, 8), size(16, 8)) == 1);
+  CHECK(bd::assets::times_finer(size(48, 24), size(16, 8)) == 3);
+  CHECK(bd::assets::times_finer(size(128, 64), size(16, 8)) == 8);
+  for (const Picture& p : {size(144, 72), size(32, 8), size(32, 24), size(8, 4), size(24, 12), size(33, 16), size(0, 0)})
+    CHECK(bd::assets::times_finer(p, size(16, 8)) == 0);
+  CHECK(bd::assets::times_finer(size(2048, 2048), size(1024, 1024)) == 2);
+  CHECK(bd::assets::times_finer(size(3072, 3072), size(1024, 1024)) == 0);
+  // By how much of each pixel is there: a clear one's colour does not count.
+  const Picture red_and_clear{2, 2, {200, 0, 0, 255, 9, 99, 199, 0, 100, 0, 0, 255, 9, 99, 199, 0}};
+  CHECK(bd::assets::averaged(red_and_clear, 2, {1, 1, {0, 0, 0, 0}}).rgba == Bytes({150, 0, 0, 128}));
+}
+
 TEST(mods_textures_with_any_damage) {
   // The game's file and the picture, damaged.
   Fixture f(image_with(bd_test::export_files_of_a_rom()));
@@ -838,6 +1021,12 @@ TEST(mods_textures_with_any_damage) {
   });
   f.put("m/files/flmodel/hero.narc/0001/hero.png", good);
   bd_test::for_damaged_copies(unpacked(character(1)), 300, 6, [&](const Bytes& archive) {
+    const Rom rom = Rom::from_bytes(image_with({{"flmodel/hero.narc", archive}})).value();
+    const Replacements files(rom, f.find().mods);
+    CHECK(files.used().size() <= 1);
+  });
+  f.put("m/files/flmodel/hero.narc/0001/hero.png", finer_png(2, checks));
+  bd_test::for_damaged_copies(unpacked(character(1)), 300, 7, [&](const Bytes& archive) {
     const Rom rom = Rom::from_bytes(image_with({{"flmodel/hero.narc", archive}})).value();
     const Replacements files(rom, f.find().mods);
     CHECK(files.used().size() <= 1);

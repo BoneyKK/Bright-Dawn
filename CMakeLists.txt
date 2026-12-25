@@ -249,6 +249,7 @@ add_library(bd_nds STATIC
   src/nds/scene_blend.cpp
   src/nds/polygon_outline.cpp
   src/nds/polygon_renderer.cpp
+  src/nds/fine_textures.cpp
   src/nds/texture_filter.cpp
   src/nds/scene_dump.cpp
   src/nds/interrupts.cpp
@@ -312,6 +313,7 @@ add_library(bd_game_files STATIC
   src/assets/shared_palette.cpp
   src/assets/sound_files.cpp
   src/assets/texture_names.cpp
+  src/assets/fine_picture.cpp
   src/assets/texture_paint.cpp
   src/assets/texture_set.cpp)
 target_link_libraries(bd_game_files PUBLIC bd_assets bd_nds bd_gfx)

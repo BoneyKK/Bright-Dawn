@@ -10,12 +10,14 @@
 #include <unordered_map>
 #include <utility>
 
+#include "assets/fine_picture.h"
 #include "assets/model.h"
 #include "assets/shared_palette.h"
 #include "assets/texture_names.h"
 #include "assets/texture_paint.h"
 #include "assets/texture_set.h"
 #include "gfx/png_reader.h"
+#include "nds/fine_textures.h"
 #include "rom/export_path.h"
 #include "rom/file_format.h"
 #include "rom/narc.h"
@@ -105,9 +107,8 @@ Result<Bytes> packed(Bytes bytes, const Layers& layers, std::size_t count) {
   return bytes;
 }
 
-// The DS's largest texture, and more than a PNG file of that size takes.
-constexpr int kMostTextureSide = 1024;
-constexpr std::uint64_t kLargestPicture = 16ull * 1024 * 1024;
+// More than a PNG file of the largest picture's size (assets/fine_picture.h) takes.
+constexpr std::uint64_t kLargestPicture = 32ull * 1024 * 1024;
 
 // The files whose palettes the characters share; their pictures are not drawn.
 constexpr std::string_view kSharedPalettes = "flmodel/pltttest";
@@ -158,11 +159,36 @@ struct Edit {
   std::string inside;
 };
 
+// A picture finer than its texture, and where that is: the members of
+// archives to go through in the ROM's file, and the numbers of the texture
+// and its palette in the file there.
+struct FinePlace {
+  std::vector<std::size_t> members;
+  std::size_t texture = 0;
+  std::optional<std::size_t> palette;
+  std::shared_ptr<const nds::FineTextures::Fine> fine;
+};
+// By their places in `used`.
+using FinePlaces = std::map<std::size_t, FinePlace>;
+
+std::string only_in_the_game_s_size(const Mod& mod, const std::string& path, const std::string& why) {
+  return mod.name + ": " + path + " is shown in the game's size only: " + why;
+}
+
 // Makes the game's files anew from its own and the mods'.
 class Composer {
  public:
-  Composer(const rom::Rom& rom, const std::vector<Mod>& mods, std::vector<std::string>& problems, std::vector<Used>& used)
-      : rom_(rom), mods_(mods), problems_(problems), used_(used) {}
+  Composer(const rom::Rom& rom, const std::vector<Mod>& mods, std::vector<std::string>& problems, std::vector<Used>& used,
+           FinePlaces& fine, std::uint64_t fine_room)
+      : rom_(rom), mods_(mods), problems_(problems), used_(used), fine_(fine), fine_room_(fine_room) {}
+
+  // Only the first `count` files used stay so.
+  void take_back(std::size_t count) {
+    used_.resize(count);
+    const auto first = fine_.lower_bound(count);
+    for (auto it = first; it != fine_.end(); ++it) fine_room_ += it->second.fine->pixels->size() * 4;
+    fine_.erase(first, fine_.end());
+  }
 
   // `original`, called `path`, with `edits`, which are in the mods' order.
   // Nothing when none of them can be used.
@@ -193,7 +219,7 @@ class Composer {
     const std::size_t uses = used_.size();
     std::optional<Bytes> made = with_parts(whole ? ByteSpan(*whole) : original, edits, path, beside, depth);
     if (made) return made;
-    used_.resize(uses);
+    take_back(uses);
     return whole;
   }
 
@@ -315,17 +341,34 @@ class Composer {
           not_used(e, "it cannot be read");
           continue;
         }
-        auto png = gfx::read_png(file, kMostTextureSide);
-        if (!png) {
-          not_used(e, png.error().message);
+        auto png = gfx::read_png(file, assets::kMostFineSide);
+        const auto original = painter.value().original(picture);
+        if (!png || !original) {
+          not_used(e, (png ? original.error() : png.error()).message);
           continue;
         }
-        auto note = painter.value().paint(picture, {png.value().width, png.value().height, std::move(png.value().rgba)});
+        const assets::Picture painted{png.value().width, png.value().height, std::move(png.value().rgba)};
+        const int times = assets::times_finer(painted, original.value());
+        if (times == 0) {
+          not_used(e, wrong_size(painted, original.value()));
+          continue;
+        }
+        auto note = painter.value().paint(picture, times == 1 ? painted : assets::averaged(painted, times, original.value()));
         if (!note) {
           not_used(e, note.error().message);
           continue;
         }
         Used u;
+        u.times_finer = times;
+        if (times > 1 && painted.rgba.size() > fine_room_) {
+          add_problem(problems_, only_in_the_game_s_size(mods_[e.mod], path + "/" + e.inside,
+                                                         "the finer pictures of all mods take too much memory together"));
+          u.times_finer = 1;
+        } else if (times > 1) {
+          fine_room_ -= painted.rgba.size();
+          auto fine = fine_of(painted, times, painter.value().alphas(picture));
+          fine_[used_.size()] = {inside_, pictures[picture].texture, pictures[picture].palette, std::move(fine)};
+        }
         u.path = path + "/" + e.inside;
         u.mod = e.mod;
         u.size = file.size();
@@ -342,6 +385,37 @@ class Composer {
     Bytes made(content.begin(), content.begin() + static_cast<std::ptrdiff_t>(at));
     made.insert(made.end(), painter.value().file().begin(), painter.value().file().end());
     return made;
+  }
+
+  static std::string wrong_size(const assets::Picture& picture, const assets::Picture& original) {
+    const auto size = [](int width, int height) { return std::to_string(width) + " x " + std::to_string(height); };
+    std::string why = "it is " + size(picture.width, picture.height) + ", and the game's is " + size(original.width, original.height);
+    int most = assets::kMostTimesFiner;
+    while (most > 1 && std::max(original.width, original.height) * most > assets::kMostFineSide) --most;
+    return why + ": a picture has that size, or " + (most > 2 ? "2 to " + std::to_string(most) : std::string("2")) +
+           " times as many pixels both ways (" + size(original.width * 2, original.height * 2) +
+           (most > 2 ? " to " + size(original.width * most, original.height * most) : std::string()) + ")";
+  }
+
+  // `painted` as the graphics hardware shows it. A texture without alphas of
+  // its own is drawn or not at each pixel, and one without clear parts is
+  // drawn at all.
+  static std::shared_ptr<const nds::FineTextures::Fine> fine_of(const assets::Picture& painted, int times,
+                                                                assets::TexturePainter::Alphas alphas) {
+    using Alphas = assets::TexturePainter::Alphas;
+    nds::FineTextures::Fine fine;
+    fine.factor = times;
+    fine.own_alpha = alphas == Alphas::Many;
+    fine.whole = true;
+    std::vector<std::uint32_t> pixels(painted.rgba.size() / 4);
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+      std::uint32_t p = le32(painted.rgba, i * 4);
+      if (alphas != Alphas::Many) p = (p & 0xFFFFFFu) | (alphas == Alphas::Full || p >> 24 >= 128 ? 0xFF000000u : 0u);
+      fine.whole = fine.whole && p >> 24 == 0xFF;
+      pixels[i] = p;
+    }
+    fine.pixels = std::make_shared<const std::vector<std::uint32_t>>(std::move(pixels));
+    return std::make_shared<const nds::FineTextures::Fine>(std::move(fine));
   }
 
   std::optional<Bytes> with_members(const Bytes& unpacked, const rom::Narc& archive, const std::vector<Edit>& edits,
@@ -401,7 +475,9 @@ class Composer {
     for (auto& [index, list] : wanted) {
       const std::string member_path = path + "/" + names[index];
       const bool painted = std::none_of(list.begin(), list.end(), [](const Edit& e) { return e.inside.empty(); });
+      inside_.push_back(index);
       auto bytes = compose(archive.file(index), std::move(list), member_path, beside, depth + 1);
+      inside_.pop_back();
       if (!bytes) continue;
       if (Bytes content = unpacked_of(*bytes); shared && assets::palettes_differ(unpacked_of(archive.file(index)), content)) {
         other_colours = true;
@@ -453,6 +529,57 @@ class Composer {
   const std::vector<Mod>& mods_;
   std::vector<std::string>& problems_;
   std::vector<Used>& used_;
+  FinePlaces& fine_;
+  std::uint64_t fine_room_;  // The bytes left for them.
+  std::vector<std::size_t> inside_;  // The archives' members being made.
+};
+
+// The files made, each unpacked and gone into as far as the last question
+// asked: pictures come one after another for the same.
+class Unpacked {
+ public:
+  // The content of the member `members` of `stored`, which is the ROM's file
+  // `file_id`; nothing if there is none.
+  const Bytes* at(std::uint16_t file_id, ByteSpan stored, const std::vector<std::size_t>& members) {
+    if (levels_.empty() || file_id != file_id_) {
+      file_id_ = file_id;
+      levels_.clear();
+      levels_.push_back({0, unpacked_of(stored)});
+    }
+    std::size_t same = 0;
+    while (same < members.size() && same + 1 < levels_.size() && levels_[same + 1].member == members[same]) ++same;
+    levels_.resize(same + 1);
+    for (; same < members.size(); ++same) {
+      auto inner = member(levels_.back().content, members[same]);
+      if (!inner) return nullptr;
+      levels_.push_back({members[same], std::move(*inner)});
+    }
+    return &levels_.back().content;
+  }
+  // The description of the character that file is of, if it is of one.
+  std::optional<Bytes> description() const {
+    if (levels_.size() < 2) return std::nullopt;
+    const Bytes& archive = levels_[levels_.size() - 2].content;
+    const auto narc = rom::Narc::parse(archive);
+    if (!narc) return std::nullopt;
+    const std::vector<std::string> names = rom::member_paths(narc.value());
+    const auto it = std::find(names.begin(), names.end(), assets::kDescriptionName);
+    if (it == names.end()) return std::nullopt;
+    return unpacked_of(narc.value().file(static_cast<std::size_t>(it - names.begin())));
+  }
+
+ private:
+  struct Level {
+    std::size_t member;
+    Bytes content;
+  };
+  static std::optional<Bytes> member(const Bytes& archive, std::size_t index) {
+    const auto narc = rom::Narc::parse(archive);
+    if (!narc || index >= narc.value().file_count()) return std::nullopt;
+    return unpacked_of(narc.value().file(index));
+  }
+  std::uint16_t file_id_ = 0;
+  std::vector<Level> levels_;
 };
 
 }  // namespace
@@ -462,11 +589,12 @@ std::string Used::text(const std::string& mod_name) const {
   if (texture) line += "the picture of " + mod_name;
   else line += std::to_string(size) + " bytes from " + mod_name + " in place of " + std::to_string(original_size);
   if (!compressed.empty()) line += "; compressed as the game's own is (" + compressed + ")";
+  if (times_finer > 1) line += ", " + std::to_string(times_finer) + " times as fine";
   if (!note.empty()) line += "; " + note;
   return line;
 }
 
-Replacements::Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, std::uint64_t room) {
+Replacements::Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, std::uint64_t room, std::uint64_t fine_room) {
   if (std::all_of(mods.begin(), mods.end(), [](const Mod& m) { return m.files.empty(); })) return;
 
   // The game's files, by the paths `bdtool extract` gives them.
@@ -539,7 +667,9 @@ Replacements::Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, st
 
   std::uint64_t address = free_space(rom);
   std::vector<std::string> problems;
-  Composer composer(rom, mods, problems, used_);
+  FinePlaces fine_places;
+  std::map<std::size_t, std::uint16_t> fine_files;  // The ROM's file each of those is in.
+  Composer composer(rom, mods, problems, used_, fine_places, fine_room);
   // By the ROM's folders, what lies in them.
   std::map<std::string, Beside> folders;
   const auto folder_of = [](const std::string& path) {
@@ -562,9 +692,10 @@ Replacements::Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, st
     if (!bytes) continue;
     if (address + bytes->size() > room) {
       add_problem(problems, w.original->path + " stays as it is: there is no room left on the cartridge for the mods' file");
-      used_.resize(uses);
+      composer.take_back(uses);
       continue;
     }
+    for (auto it = fine_places.lower_bound(uses); it != fine_places.end(); ++it) fine_files[it->first] = id;
     Replaced r;
     r.path = w.original->path;
     r.file_id = id;
@@ -577,6 +708,64 @@ Replacements::Replacements(const rom::Rom& rom, const std::vector<Mod>& mods, st
     replaced_.push_back(std::move(r));
     files_.push_back(std::move(*bytes));
   }
+
+  // What the game will have of the textures with finer pictures, now that
+  // all files are as it reads them: their texels in the palette it draws
+  // them with, which for most characters is one of those they share.
+  std::map<unsigned, Bytes> shared_palettes;
+  const auto shared_colours = [&](unsigned number) -> const Bytes& {
+    const auto [it, first] = shared_palettes.try_emplace(number);
+    if (!first) return it->second;
+    const rom::NamedFile* f = rom.fs().find(std::string(kSharedPalettes) + std::to_string(number) + ".nsbtx");
+    if (f == nullptr) return it->second;
+    std::optional<ByteSpan> stored = file(f->file_id);
+    if (const auto own = rom.file(f->file_id); !stored && own) stored = own.value();
+    if (!stored) return it->second;
+    const Bytes content = unpacked_of(*stored);
+    const auto set = assets::TextureSet::parse(content);
+    if (!set || set.value().palettes().empty()) return it->second;
+    const assets::TextureSet::Palette& palette = set.value().palettes()[0];
+    it->second.assign(content.begin() + static_cast<std::ptrdiff_t>(palette.start), content.begin() + static_cast<std::ptrdiff_t>(palette.end));
+    return it->second;
+  };
+  auto fine = std::make_shared<nds::FineTextures>();
+  Unpacked made;
+  for (auto& [index, place] : fine_places) {
+    Used& u = used_[index];
+    const auto in_the_game_s_size = [&](const std::string& why) {
+      add_problem(problems, only_in_the_game_s_size(mods[u.mod], u.path, why));
+      u.times_finer = 1;
+    };
+    const std::uint16_t id = fine_files.at(index);
+    const Bytes* content = made.at(id, *file(id), place.members);
+    const auto at = content != nullptr ? assets::find_3d_file(*content) : std::nullopt;
+    if (!at) continue;
+    Bytes textures(content->begin() + static_cast<std::ptrdiff_t>(*at), content->end());
+    auto set = assets::TextureSet::parse(textures);
+    if (const auto description = made.description(); set && description && place.palette && *place.palette < set.value().palettes().size()) {
+      if (const auto number = assets::shared_palette(*description)) {
+        const Bytes& colours = shared_colours(*number);
+        const assets::TextureSet::Palette& own = set.value().palettes()[*place.palette];
+        std::copy_n(colours.begin(), std::min(colours.size(), own.end - own.start), textures.begin() + static_cast<std::ptrdiff_t>(own.start));
+        set = assets::TextureSet::parse(textures);
+      }
+    }
+    if (!set) continue;
+    const auto decoded = set.value().decode(place.texture, place.palette);
+    if (!decoded) continue;
+    std::vector<std::uint32_t> texels(decoded.value().rgba.size() / 4);
+    for (std::size_t i = 0; i < texels.size(); ++i) texels[i] = le32(decoded.value().rgba, i * 4);
+    switch (fine->add(decoded.value().width, decoded.value().height, std::move(texels), place.fine)) {
+      case nds::FineTextures::Added::Yes: break;
+      case nds::FineTextures::Added::OneColour:
+        in_the_game_s_size("in that size it is all of one colour, as other textures are too, and cannot be told from them");
+        break;
+      case nds::FineTextures::Added::Ambiguous:
+        in_the_game_s_size("in that size it is the same as another finer picture, and the two cannot be told apart (neither is shown)");
+        break;
+    }
+  }
+  if (fine->size() != 0) fine_ = std::move(fine);
   problems_.insert(problems_.end(), problems.begin(), problems.end());
 }
 

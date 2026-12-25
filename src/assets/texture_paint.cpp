@@ -247,6 +247,17 @@ bool TexturePainter::grow(std::size_t palette, std::size_t colours) {
   return true;
 }
 
+Result<Picture> TexturePainter::original(std::size_t number) const {
+  if (number >= pictures_.size()) return Error{ErrorCode::InvalidArgument, "no such picture"};
+  return original_.decode(pictures_[number].texture, pictures_[number].palette);
+}
+
+TexturePainter::Alphas TexturePainter::alphas(std::size_t number) const {
+  const TextureSet::Texture& t = original_.textures()[pictures_[number].texture];
+  if (t.format == 1 || t.format == 6) return Alphas::Many;
+  return t.format == 5 || t.format == 7 || t.transparent_0 ? Alphas::ClearOrFull : Alphas::Full;
+}
+
 Result<std::string> TexturePainter::paint(std::size_t number, const Picture& painted) {
   if (number >= pictures_.size()) return Error{ErrorCode::InvalidArgument, "no such picture"};
   const NamedPicture& picture = pictures_[number];
@@ -260,8 +271,8 @@ Result<std::string> TexturePainter::paint(std::size_t number, const Picture& pai
   const std::size_t count = before.value().rgba.size() / 4;
   if (painted.rgba.size() != count * 4) return Error{ErrorCode::InvalidArgument, "it has too few pixels"};
 
-  const bool many_alphas = t.format == 1 || t.format == 6;
-  const bool clear_known = many_alphas || t.format == 5 || t.format == 7 || t.transparent_0;
+  const bool many_alphas = alphas(number) == Alphas::Many;
+  const bool clear_known = alphas(number) != Alphas::Full;
   Pixels pixels;
   pixels.changed.resize(count);
   pixels.colour.resize(count);

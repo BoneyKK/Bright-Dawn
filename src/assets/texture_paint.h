@@ -56,6 +56,12 @@ class TexturePainter {
   // The pictures of the file, named as the export does it.
   const std::vector<NamedPicture>& pictures() const { return pictures_; }
 
+  // One of them, as the file had it.
+  Result<Picture> original(std::size_t picture) const;
+  // What alphas its texels can have.
+  enum class Alphas { Full, ClearOrFull, Many };
+  Alphas alphas(std::size_t picture) const;
+
   // Puts one of them in. Gives a sentence on what could not be kept of it, or
   // nothing; an error, and no change, when it does not fit the texture.
   Result<std::string> paint(std::size_t picture, const Picture& painted);

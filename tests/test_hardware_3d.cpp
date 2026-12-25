@@ -23,6 +23,7 @@
 #include "nds/arm9_io.h"
 #include "nds/display.h"
 #include "nds/display_engine.h"
+#include "nds/fine_textures.h"
 #include "nds/geometry_engine.h"
 #include "nds/interrupts.h"
 #include "nds/polygon_renderer.h"
@@ -2644,6 +2645,366 @@ TEST(hardware_reads_a_kept_capture_texture_with_its_wrapping) {
   // (lines 192 to 255, then held at the last).
   const std::vector<u32> lower = textured_by_capture({bd::nds::kNotWide, 3, true, 0, 0, 128}, &kept);
   CHECK(differing(lower, kept, 3, bd::nds::kNotWide, false, 128) == 0);
+}
+
+// Mods' finer pictures of textures (nds/fine_textures.h).
+namespace {
+
+using bd::nds::FineTextures;
+
+// A quad over the DS's screen with a texture of 16 by 8 texels (format 3, 16
+// colours, number 0 clear), and a finer picture of it, `factor` times as
+// fine: each texel's part of it in colours of its own.
+struct FineScene : Frame {
+  static constexpr int kW = 16, kH = 8;
+  std::vector<u32> texels, fine_pixels;
+  int factor;
+  std::shared_ptr<const FineTextures> textures;
+
+  explicit FineScene(int times, unsigned seed = 7) : factor(times) {
+    std::mt19937 random(seed);
+    video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+    for (u32 i = 0; i < kW * kH / 2; ++i) video.write(0x06800000 + i, 1, random() & 0xFF);
+    video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+    palette(3);
+    control(PolygonRenderer::kTextures);
+    io.write(PolygonRenderer::kClearColour, 4, 31u << 10 | 31u << 16);
+    // What the game's texture decodes as, as the renderer tells it.
+    r.on_new_texture = [this](int, int, const std::vector<u32>& rgba) { texels = rgba; };
+    quad(0, 0, kW, kH);
+    r.build_scene(frame, video);
+    r.on_new_texture = nullptr;
+    REQUIRE(texels.size() == kW * kH);
+
+    fine_pixels.resize(texels.size() * static_cast<std::size_t>(factor * factor));
+    for (int y = 0; y < kH * factor; ++y)
+      for (int x = 0; x < kW * factor; ++x) {
+        const bool there = texels[static_cast<std::size_t>(y / factor * kW + x / factor)] >> 24 != 0;
+        fine_pixels[static_cast<std::size_t>(y * kW * factor + x)] = (random() & 0xFFFFFF) | (there ? 0xFF000000u : 0u);
+      }
+    auto fine = std::make_shared<FineTextures::Fine>();
+    fine->factor = factor;
+    fine->pixels = std::make_shared<const std::vector<u32>>(fine_pixels);
+    auto set = std::make_shared<FineTextures>();
+    REQUIRE(set->add(kW, kH, texels, fine) == FineTextures::Added::Yes);
+    textures = set;
+  }
+
+  // The 16 colours, another set for each `kind`.
+  void palette(u32 kind) {
+    video.set_control(VideoMemory::kE, VideoMemory::kEnable);
+    for (u32 i = 0; i < 16; ++i) video.write(0x06880000 + i * 2, 2, (i * 2 + kind) % 32 | (31 - i) << 5 | (i * kind % 32) << 10);
+    video.set_control(VideoMemory::kE, VideoMemory::kEnable | 3);
+  }
+  // The quad alone, `s` and `t` from (s0, t0) at the screen's top left to
+  // (s1, t1) at its bottom right.
+  void quad(int s0, int t0, int s1, int t1, u32 repeat_flip = 0, bool flat = false) {
+    frame.vertices.clear();
+    frame.polygons.clear();
+    const auto corner = [&](int x, int y) {
+      Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x400000);
+      v.s = static_cast<std::int16_t>((x == 0 ? s0 : s1) * 16);
+      v.t = static_cast<std::int16_t>((y == 0 ? t0 : t1) * 16);
+      return v;
+    };
+    const Vertex corners[4] = {corner(0, 0), corner(0, 192), corner(256, 192), corner(256, 0)};
+    polygon(corners, 4, kOpaque | number(1), 3u << 26 | 1u << 20 | 0u << 23 | 1u << 29 | repeat_flip, 0);
+    frame.polygons.back().flat = flat;
+  }
+  // The finer picture's pixel at (x, y), wrapped as the texture word says.
+  u32 fine_at(int x, int y, u32 repeat_flip) const {
+    const auto wrapped = [&](int c, int size, unsigned bit) {
+      if ((repeat_flip >> (16 + bit) & 1) == 0) return std::clamp(c, 0, size - 1);
+      const int around = ((c % (2 * size)) + 2 * size) % (2 * size);
+      if (around < size) return around;
+      return (repeat_flip >> (18 + bit) & 1) != 0 ? 2 * size - 1 - around : around - size;
+    };
+    const u32 p = fine_pixels[static_cast<std::size_t>(wrapped(y, kH * factor, 1) * kW * factor + wrapped(x, kW * factor, 0))];
+    return p >> 24 != 0 ? p & 0xFFFFFF : 0xFF0000;  // The clear colour, blue, behind.
+  }
+};
+
+bool near(u32 a, u32 b, int most = 2) {
+  for (int k = 0; k < 24; k += 8)
+    if (std::abs(static_cast<int>((a >> k) & 255) - static_cast<int>((b >> k) & 255)) > most) return false;
+  return true;
+}
+
+}  // namespace
+
+// Above 1x, a texture with a finer picture is drawn from that: each pixel of
+// it where it belongs, repeated, mirrored or held as the texture is, in 3D
+// and without perspective (a HUD), running either way, with each filter. The
+// quad shows a texel a DS pixel, so at the picture's own factor a pixel each.
+TEST(hardware_draws_finer_pictures_of_textures) {
+  hardware();
+  for (const int factor : {2, 3, 4, 8}) {
+    FineScene f(factor);
+    f.r.set_fine_textures(f.textures);
+    for (const u32 repeat_flip : {0u, 3u << 16, 0xFu << 16}) {
+      for (const bool backwards : {false, true}) {
+        for (const int how : {0, 1, 2, 3}) {  // Sharp, a HUD, bilinear, three-point.
+          if (factor == 8 && how > 1) continue;  // Enough of the large ones.
+          f.r.set_texture_filter(how == 2   ? PolygonRenderer::TextureFilter::Bilinear
+                                 : how == 3 ? PolygonRenderer::TextureFilter::ThreePoint
+                                            : PolygonRenderer::TextureFilter::Nearest);
+          if (backwards) f.quad(256, 192, 0, 0, repeat_flip, how == 1);
+          else f.quad(0, 0, 256, 192, repeat_flip, how == 1);
+          const std::vector<u32> drawn = f.graphics_hardware(factor);
+          CHECK(hardware().fine_textures_drawn() == 1);
+          int differ = 0;
+          const int width = 256 * factor, height = 192 * factor;
+          for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+              // A HUD's texels are the DS's: running backwards, each pixel
+              // has the one its left (or upper) side is on, one further.
+              const int on = backwards && how == 1 ? factor : 0;
+              const u32 want = f.fine_at(backwards ? width - 1 - x + on : x, backwards ? height - 1 - y + on : y, repeat_flip);
+              const u32 got = drawn[static_cast<std::size_t>(y) * width + x];
+              if (near(got, want)) continue;
+              if (differ++ < 3)
+                std::printf("    %d times, way %d%s, wrap %x: (%d, %d) is %06x, not %06x\n", factor, how,
+                            backwards ? " backwards" : "", repeat_flip >> 16, x, y, got & 0xFFFFFF, want);
+            }
+          CHECK(differ == 0);
+        }
+      }
+    }
+  }
+}
+
+// A pixel that covers several of the picture's has their average; one that
+// covers a whole texel, the texture's own.
+TEST(hardware_averages_finer_pictures_drawn_smaller) {
+  hardware();
+  FineScene f(4);
+  f.r.set_fine_textures(f.textures);
+  f.quad(0, 0, 256, 192, 3u << 16);
+  const std::vector<u32> drawn = f.graphics_hardware(2);
+  int differ = 0;
+  for (int y = 0; y < 384; ++y)
+    for (int x = 0; x < 512; ++x) {
+      // The clear and the full part of a texel are the texel's here.
+      u32 sum[3] = {};
+      for (int i = 0; i < 4; ++i) {
+        const u32 p = f.fine_at(x * 2 + i % 2, y * 2 + i / 2, 3u << 16);
+        for (int k = 0; k < 3; ++k) sum[k] += (p >> (8 * k)) & 255;
+      }
+      differ += near(drawn[static_cast<std::size_t>(y) * 512 + x], sum[0] / 4 | sum[1] / 4 << 8 | sum[2] / 4 << 16) ? 0 : 1;
+    }
+  CHECK(differ == 0);
+  // Two texels a DS pixel: one a pixel at 2x.
+  f.quad(0, 0, 512, 384, 3u << 16);
+  const std::vector<u32> small = f.graphics_hardware(2);
+  f.r.set_fine_textures(nullptr);
+  CHECK(small == f.graphics_hardware(2));
+}
+
+// With MSAA (a full pixel is as without it), in widescreen, and in the scenes
+// another renderer makes with the same registers (Frame rate).
+TEST(finer_pictures_with_msaa_in_widescreen_and_between) {
+  Hardware3D& h = hardware();
+  FineScene f(4);
+  f.r.set_fine_textures(f.textures);
+  f.quad(0, 0, 256, 192, 3u << 16);
+  const std::vector<u32> plain = f.graphics_hardware(4);
+  h.set_anti_aliasing(4);
+  if (h.msaa_samples() > 1) {
+    const std::vector<u32> smoothed = f.graphics_hardware(4);
+    int differ = 0;
+    for (std::size_t i = 0; i < plain.size(); ++i) differ += near(plain[i], smoothed[i]) ? 0 : 1;
+    CHECK(differ == 0 && h.fine_textures_drawn() == 1);
+  }
+  h.set_anti_aliasing(1);
+
+  PolygonRenderer other;
+  other.set_registers(f.r.registers());
+  bd::nds::HardwareScene between;
+  other.build_between(between, f.frame, f.video, true);
+  REQUIRE(between.textures.size() == 1);
+  CHECK(between.textures[0].fine != nullptr);
+  h.set_wide(bd::nds::kWide16x9);
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
+  between = unseen(between);
+  bool failed = false;
+  std::vector<u32> wide;
+  REQUIRE(h.draw(0, screen, &between, 0, nullptr, 0, 4, failed) != nullptr && !failed);
+  REQUIRE(h.read_screen(0, wide));
+  CHECK(h.fine_textures_drawn() == 1);
+  h.set_wide(bd::nds::kNotWide);
+  const int width = Hardware3D::picture_width(4, bd::nds::kWide16x9), left = (width - 1024) / 2;
+  int differ = 0;
+  for (int y = 0; y < 768; ++y)
+    for (int x = 0; x < 1024; ++x)
+      differ += near(wide[static_cast<std::size_t>(y) * width + left + x], plain[static_cast<std::size_t>(y) * 1024 + x]) ? 0 : 1;
+  CHECK(differ == 0);
+}
+
+// Without a finer picture for just these texels in just this palette, all is
+// as if there were none: another palette (a fade), other texels, at 1x, and
+// the processor's picture.
+TEST(finer_pictures_never_show_for_another_texture) {
+  hardware();
+  FineScene f(4);
+  const auto same_without = [&](int scale) {
+    f.r.set_fine_textures(f.textures);
+    const std::vector<u32> with = f.graphics_hardware(scale);
+    const std::size_t drawn = hardware().fine_textures_drawn();
+    f.r.set_fine_textures(nullptr);
+    CHECK(hardware().fine_textures_drawn() == drawn);
+    return std::pair(with == f.graphics_hardware(scale), drawn);
+  };
+  for (const auto filter : {PolygonRenderer::TextureFilter::Nearest, PolygonRenderer::TextureFilter::Bilinear}) {
+    f.r.set_texture_filter(filter);
+    f.quad(0, 0, 256, 192, 3u << 16);
+    CHECK(same_without(4) == std::pair(false, std::size_t{1}));  // It does show where it belongs,
+    CHECK(same_without(1) == std::pair(true, std::size_t{0}));   // and not at 1x.
+    f.palette(5);
+    CHECK(same_without(4) == std::pair(true, std::size_t{0}));
+    f.palette(3);
+    CHECK(same_without(4) == std::pair(false, std::size_t{1}));  // Back again.
+  }
+  f.r.set_fine_textures(f.textures);
+  const std::vector<u32> processor = f.processor();
+  f.r.set_fine_textures(nullptr);
+  CHECK(processor == f.processor());
+  // One texel of it drawn over by the game.
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+  f.video.write(0x06800000 + 20, 1, static_cast<u32>(f.video.texture(20)) ^ 0x11);
+  f.video.write(0x06800000 + 20, 1, 0x5A);
+  f.video.write(0x06800000 + 21, 1, 0xA5);
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+  CHECK(same_without(4) == std::pair(true, std::size_t{0}));
+}
+
+// More finer pictures than their atlas holds: as many as fit are drawn, the
+// other textures from their own texels; and the next scene has its own.
+TEST(hardware_draws_what_finer_pictures_fit) {
+  hardware();
+  Frame f;
+  f.control(PolygonRenderer::kTextures);
+  std::mt19937 random(3);
+  constexpr int kTextures = 6, kSide = 256;
+  // Direct colours take too much room for six: two bits a texel.
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+  for (u32 i = 0; i < 0x20000; i += 2) f.video.write(0x06800000 + i, 2, random() & 0xFFFF);
+  f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+  f.video.set_control(VideoMemory::kE, VideoMemory::kEnable);
+  for (u32 i = 0; i < 4; ++i) f.video.write(0x06880000 + i * 2, 2, 31u >> i | (31u >> (3 - i)) << 5);
+  f.video.set_control(VideoMemory::kE, VideoMemory::kEnable | 3);
+  const auto scene_of = [&](int first, int count) {
+    f.frame.vertices.clear();
+    f.frame.polygons.clear();
+    for (int n = 0; n < count; ++n) {
+      Vertex corners[4];
+      for (int c = 0; c < 4; ++c) {
+        const int right = c >= 2, low = c == 1 || c == 2;
+        corners[c] = Frame::vertex(n * 40 + right * 40, low * 192, 0x3FFFF, 0x400000);
+        corners[c].s = static_cast<std::int16_t>(right * 40 * 16);
+        corners[c].t = static_cast<std::int16_t>(low * 192 * 16);
+      }
+      f.polygon(corners, 4, kOpaque | number(static_cast<u32>(n)),
+                2u << 26 | 5u << 20 | 5u << 23 | static_cast<u32>(first + n) * (kSide * kSide / 4 / 8), 0);
+    }
+  };
+  const auto set = std::make_shared<FineTextures>();
+  int added = 0;
+  f.r.on_new_texture = [&](int width, int height, const std::vector<u32>& rgba) {
+    auto fine = std::make_shared<FineTextures::Fine>();
+    fine->factor = 8;
+    // All of one colour of its own: green is how it is told.
+    fine->pixels = std::make_shared<const std::vector<u32>>(static_cast<std::size_t>(width * 8) * height * 8,
+                                                            0xFF000000u | static_cast<u32>(++added));
+    fine->whole = true;
+    CHECK(set->add(width, height, rgba, fine) == FineTextures::Added::Yes);
+  };
+  scene_of(0, kTextures);
+  f.r.build_scene(f.frame, f.video);
+  f.r.on_new_texture = nullptr;
+  REQUIRE(added == kTextures);
+  f.r.set_fine_textures(set);
+
+  const auto fine_ones = [&](const std::vector<u32>& pixels, int count) {
+    int fine = 0;
+    for (int n = 0; n < count; ++n) {
+      const u32 p = pixels[static_cast<std::size_t>(200 * 512 + n * 80 + 41)] & 0xFFFFFF;
+      fine += p >= 1 && p <= static_cast<u32>(kTextures) ? 1 : 0;
+    }
+    return fine;
+  };
+  const std::vector<u32> all = f.graphics_hardware(2);
+  CHECK(hardware().fine_textures_drawn() == 4 && fine_ones(all, kTextures) == 4);
+  // Again: nothing goes up a second time.
+  const std::uint64_t uploads = bd::frame_log::state().counts.textures_uploaded;
+  CHECK(f.graphics_hardware(2) == all);
+  CHECK(bd::frame_log::state().counts.textures_uploaded == uploads);
+  // The two that had no room, alone: there is room now.
+  std::size_t shown_later = 0;
+  for (int first : {0, 1, 2, 3, 4, 5}) {
+    scene_of(first, 1);
+    const std::vector<u32> one = f.graphics_hardware(2);
+    shown_later += hardware().fine_textures_drawn();
+    CHECK(fine_ones(one, 1) == 1);
+  }
+  CHECK(shown_later == 6);
+}
+
+// Smoothed, a finer picture keeps to the polygon's side of a seam, as
+// smoothed_textures_never_mix_in_texels_past_a_seam has it for textures.
+TEST(finer_pictures_never_mix_in_texels_past_a_seam) {
+  hardware();
+  for (const int factor : {2, 3, 4}) {
+    for (const auto filter : {PolygonRenderer::TextureFilter::Nearest, PolygonRenderer::TextureFilter::Bilinear,
+                              PolygonRenderer::TextureFilter::ThreePoint}) {
+      Frame f;
+      f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+      std::vector<u32> texels, pixels(static_cast<std::size_t>(256 * factor * factor));
+      for (u32 i = 0; i < 256; ++i) f.video.write(0x06800000 + i * 2, 2, 0x8000 | (i % 16 < 8 ? (8 + i / 16) << 5 : 31u));
+      for (int y = 0; y < 16 * factor; ++y)
+        for (int x = 0; x < 16 * factor; ++x)
+          pixels[static_cast<std::size_t>(y * 16 * factor + x)] =
+              0xFF000000u | (x < 8 * factor ? (100u + static_cast<u32>(x * 7 + y * 3) % 100) << 8 : 0xFFu);
+      f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+      f.control(PolygonRenderer::kTextures);
+      f.io.write(PolygonRenderer::kClearColour, 4, 31u << 16);
+      f.r.set_texture_filter(filter);
+      const auto corner = [](int x, int y, int s, int t) {
+        Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x400000);
+        v.s = static_cast<std::int16_t>(s * 16);
+        v.t = static_cast<std::int16_t>(t * 16);
+        return v;
+      };
+      const u32 texture = 7u << 26 | 1u << 20 | 1u << 23;
+      const Vertex a[4] = {corner(0, 0, 0, 0), corner(0, 192, 0, 16), corner(128, 192, 8, 16), corner(128, 0, 8, 0)};
+      const Vertex b[4] = {corner(128, 0, 16, 0), corner(128, 192, 16, 16), corner(256, 192, 8, 16), corner(256, 0, 8, 0)};
+      // And small ones, of which a pixel covers several of the picture's.
+      const Vertex c[4] = {corner(10, 10, 0, 0), corner(10, 21, 0, 16), corner(20, 21, 8, 16), corner(20, 10, 8, 0)};
+      f.polygon(a, 4, kOpaque | number(1), texture);
+      f.polygon(b, 4, kOpaque | number(2), texture);
+      Vertex near_c[4];
+      for (int i = 0; i < 4; ++i) near_c[i] = c[i], near_c[i].z = 0x200000;
+      f.polygon(near_c, 4, kOpaque | number(3), texture);
+      f.r.on_new_texture = [&](int, int, const std::vector<u32>& rgba) { texels = rgba; };
+      f.r.build_scene(f.frame, f.video);
+      auto fine = std::make_shared<FineTextures::Fine>();
+      fine->factor = factor;
+      fine->whole = true;
+      fine->pixels = std::make_shared<const std::vector<u32>>(pixels);
+      const auto set = std::make_shared<FineTextures>();
+      REQUIRE(set->add(16, 16, texels, fine) == FineTextures::Added::Yes);
+      f.r.set_fine_textures(set);
+      const std::vector<u32> drawn = f.graphics_hardware(4);
+      CHECK(hardware().fine_textures_drawn() == 1);
+      int foreign = 0;
+      for (int y = 0; y < 768; ++y)
+        for (int x = 0; x < 1024; ++x) {
+          const u32 p = drawn[static_cast<std::size_t>(y) * 1024 + x];
+          foreign += (x < 512 ? (p & 0xFF) != 0 : (p & 0xFFFF00) != 0) ? 1 : 0;
+        }
+      if (foreign != 0) std::printf("    %d times, filter %d: %d pixels\n", factor, static_cast<int>(filter), foreign);
+      CHECK(foreign == 0);
+    }
+  }
 }
 
 // A screen whose picture would come out as it is, is not drawn again

@@ -47,6 +47,11 @@
 // size (small()), and enlarged to the resolution of the others, each of its
 // pixels a block, only where the window needs it so (whole()).
 //
+// Above 1x, a texture a mod has a finer picture for (nds::HardwareScene::
+// Texture::fine) is read from that: a second atlas, made when the first such
+// texture is drawn, keeps those (place_fine()). One it has no room for is
+// drawn from its own texels, which are in the first atlas in any case.
+//
 // Widescreen (set_wide): the scene, from the geometry engine's wide frame
 // (nds::HardwareScene::wide), is drawn wider than the DS's screen, as the
 // aspect (nds::WideAspect, 16:9 or 16:10) makes it (picture_width()), the
@@ -69,6 +74,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -82,6 +88,8 @@ namespace bd::app {
 class Hardware3D {
  public:
   static constexpr int kLargestScale = 8;
+  // The atlas of mods' finer pictures: 64 MiB, once there are any.
+  static constexpr int kFineAtlasSize = 4096;
   // The captures the console keeps (nds::Display::kKept); one more is kept
   // here, the one being made.
   static constexpr std::size_t kConsoleKept = 4;
@@ -200,6 +208,9 @@ class Hardware3D {
   // enlarged (without smoothing) if it is small(): the very pixels compose
   // would have made at that size. Null if it cannot be made.
   SDL_Texture* whole(int which);
+  // For tests and checks: how many of the last scene's textures were drawn
+  // from mods' finer pictures.
+  std::size_t fine_textures_drawn() const { return fine_drawn_; }
   // The scale the pictures are made at; 0 before the first.
   int scale() const { return scale_; }
   // Whether the last draw() of screen `which` gave the picture made before,
@@ -423,6 +434,13 @@ class Hardware3D {
   void release_msaa_targets();
   // A place in the atlas for a texture, or false when it is full.
   bool allocate(int width, int height, Place& place);
+  // The places in fine_atlas_ of the finer pictures of the scene's
+  // textures, by the textures' indices, in steps of nds::HardwareScene::
+  // kFineStep; those not there yet are to go up (fine_pending_, from
+  // fine_transfer_).
+  static constexpr std::uint32_t kNoFine = ~std::uint32_t{0};
+  void place_fine(const nds::HardwareScene& scene, const std::vector<bool>& placed, std::vector<std::uint32_t>& places);
+  void forget_fine();  // fine_atlas_ starts again, empty.
   bool ensure_transfer(std::uint32_t bytes);
   bool ensure_vertex_buffer(std::uint32_t bytes);
   // A storage buffer of at least `bytes`: for the rasterizer, or (`graphics`)
@@ -606,6 +624,24 @@ class Hardware3D {
   std::uint64_t scene_drawn_ = 0;  // The serial of the scene in scene_target_; 0 for none.
   std::uint64_t scene_passes_ = 0;  // Scenes drawn: another number for each time scene_target_ is.
   std::vector<std::uint32_t> pending_;  // Indices of the scene's textures to upload.
+
+  // The atlas of finer pictures (place_fine()), made when needed.
+  struct FinePlaced {
+    std::shared_ptr<const nds::HardwareScene::Fine> fine;  // Held, so that its address stays its own.
+    int pixel_width = 0;
+    int width = 0, height = 0;                             // The room it takes.
+    Place place;
+    std::uint32_t bytes() const { return static_cast<std::uint32_t>(fine->pixels->size() * 4); }
+  };
+  SDL_GPUTexture* fine_atlas_ = nullptr;
+  bool no_fine_atlas_ = false;  // There is no memory for it.
+  bool fine_full_noted_ = false;
+  std::unordered_map<const nds::HardwareScene::Fine*, FinePlaced> fine_placed_;
+  int fine_shelf_y_ = 0, fine_shelf_x_ = 0, fine_shelf_height_ = 0;
+  std::uint64_t fine_next_start_ = 0;  // The scene_passes_ from which it may start again for less.
+  std::vector<const FinePlaced*> fine_pending_;
+  SDL_GPUTransferBuffer* fine_transfer_ = nullptr;
+  std::size_t fine_drawn_ = 0;
 };
 
 }  // namespace bd::app

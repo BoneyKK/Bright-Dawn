@@ -78,6 +78,16 @@ struct HardwareScene {
   // four bits, 1 plus which of the scene's textures that are a kept
   // display capture (Texture::capture) the texture is; 0 for none.
   static constexpr std::uint32_t kCapturedShift = 12;
+  // Set by the drawing side too, for a texture drawn from a finer picture
+  // (Texture::fine): in info[1], above the width, from kFinerShift three
+  // bits, how many times as fine it is, less 1 (0 for none), and
+  // kFinerOwnAlpha, Fine::own_alpha; and in info[2], from kFinePlaceShift,
+  // its place in their atlas, x and y in eight bits each, in steps of
+  // kFineStep pixels.
+  static constexpr std::uint32_t kFinerShift = 12;
+  static constexpr std::uint32_t kFinerOwnAlpha = 1u << 15;
+  static constexpr std::uint32_t kFinePlaceShift = 16;
+  static constexpr std::uint32_t kFineStep = 16;
 
   // A side of a smoothed polygon that no other polygon goes on from (a seam,
   // PolygonRenderer::find_seams), in its texture: the texels wholly on its
@@ -128,13 +138,23 @@ struct HardwareScene {
     bool whole = false;
   };
 
+  // A mod's finer picture of a texture (nds/fine_textures.h).
+  struct Fine {
+    int factor = 1;  // This many times the texture's width and height.
+    std::shared_ptr<const std::vector<std::uint32_t>> pixels;
+    bool whole = false;      // Every pixel is of full alpha.
+    // The texture has an alpha of its own (formats 1 and 6); others are
+    // drawn or not, and so is each pixel of this: alpha 0 or 255.
+    bool own_alpha = false;
+  };
+
   // A texture as red, green, blue and alpha bytes, row after row. The key
   // names its contents: the same key is the same picture.
   struct Texture {
     std::uint64_t key = 0;
     int width = 0, height = 0;
     std::shared_ptr<const std::vector<std::uint32_t>> pixels;
-    bool whole = false;  // Every texel is of full alpha.
+    bool whole = false;  // Every texel is of full alpha (and every pixel of `fine`).
     // Where its texels are a display capture the graphics hardware keeps
     // (marked by nds::Display, as the game reads a capture back as a
     // texture): the capture's number, 0 for none; the pixel of its bank
@@ -144,6 +164,9 @@ struct HardwareScene {
     // can then read those from the capture at its own resolution.
     std::uint64_t capture = 0;
     std::uint32_t capture_start = 0, captured = 0;
+    // Shown in its place above the DS's resolution, if there is one (and it
+    // is no kept capture).
+    std::shared_ptr<const Fine> fine;
   };
 
   std::uint64_t serial = 0;  // One more for each scene made.
