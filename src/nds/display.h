@@ -364,7 +364,7 @@ class Display {
   // The kept capture still in video memory that `colours` (kWidth * kHeight,
   // the colour in the low 18 bits) show most of, at one pixel in many; it
   // counts if three quarters of those it covers are the same. Through a
-  // background only with `through_backgrounds`. Modern: on the second
+  // background only with `through_backgrounds`. On the second
   // engine, also a kept capture no longer in video memory, where the
   // picture shows it as its bank would: the game copies it a line at a time
   // into a bitmap of that engine as it is shown (the title, whose 3D goes

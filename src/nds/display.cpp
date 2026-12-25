@@ -739,9 +739,10 @@ Display::Shown Display::shown_capture(const DisplayEngine& engine, const std::ve
                                       bool through_backgrounds) const {
   Shown best;
   unsigned best_count = 0;
-  // Modern: a copy of a kept capture on the second engine, wherever the game
-  // keeps it.
-  const bool copies = modern_ && &engine == &second_;
+  // A copy of a kept capture on the second engine, wherever the game keeps
+  // it. Also without the modern effects: the copy has the lowest bits that
+  // tell captures apart (capture_line()), seen on black as a flicker.
+  const bool copies = &engine == &second_;
   for (const Kept& kept : kept_) {
     // A capture made in this frame is not complete until the frame is: what
     // the engines show now can only be an earlier one. Only one still in

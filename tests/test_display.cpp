@@ -471,6 +471,54 @@ TEST(display_a_screen_shows_the_capture_it_reads_when_the_screens_swap_every_fra
   CHECK(f.display.frame_fill(1).fill == Display::Fill::kCapture && f.display.frame_fill(1).capture == now);
 }
 
+// The 3D on both screens in turn (the title, a part of a summon): every
+// frame is captured into bank B, which the main engine shows in the next;
+// the second engine shows a copy of the capture before that one, whose bank
+// has been written over. Both screens show the kept captures themselves: in
+// video memory their lowest bits tell them apart, which black would show as
+// a faint flicker. Also at 1x without widescreen (no modern effects).
+TEST(display_shows_no_marks_of_the_captures_with_the_3d_on_both_screens_in_turn) {
+  for (const bool modern : {false, true}) {
+    Fixture f;
+    f.display.set_hardware_3d(true);
+    f.display.set_modern_effects(modern);
+    f.io.write(0x04000350, 4, 31u << 16);  // Black, not see-through, behind the triangle.
+    f.send_triangle();
+    f.frame();
+    // The second engine: background 2, a bitmap of colours as such, 256 by
+    // 256, in bank C.
+    f.video.set_control(VideoMemory::kC, VideoMemory::kEnable | 4);
+    f.io.write(0x04001000, 4, kPicture | 5u | 1u << 10);
+    f.io.write(0x0400100C, 2, 0x4084);
+    f.io.write(0x04001020, 2, 256);
+    f.io.write(0x04001026, 2, 256);
+    const u32 picture = DisplayEngine::kBackground0Is3D | 1u << 8 | 2u << 16 | 1u << 18;  // Bank B shown.
+    f.io.write(0x04000000, 4, picture);
+    std::vector<std::uint64_t> made;
+    for (unsigned n = 0; n < 12; ++n) {
+      f.io.write(Display::kPowerControl, 2, (n & 1) != 0 ? Display::kMainOnTop : 0);
+      f.io.write(Display::kCaptureControl, 4, Display::kCaptureOn | 3u << 20 | 1u << 16);
+      std::vector<u32> bank(256 * 192);
+      for (u32 i = 0; i < bank.size(); ++i) bank[i] = f.video.read(0x06820000 + i * 2, 2);
+      f.frame();
+      made.push_back(f.display.frame_capture());
+      REQUIRE(made.back() != 0);
+      const int main_screen = (n & 1) != 0 ? 0 : 1;
+      if (n >= 3) {
+        const Display::ScreenFill& main = f.display.frame_fill(main_screen);
+        CHECK(main.fill == Display::Fill::kCapture && main.capture == made[n - 1]);
+        const Display::ScreenFill& second = f.display.frame_fill(1 - main_screen);
+        CHECK(second.fill == Display::Fill::kCapture && second.capture == made[n - 2]);
+        for (const auto* screen : {&f.display.top_screen(), &f.display.bottom_screen()})
+          CHECK(((*screen)[255] & DisplayEngine::kCapturedBelow) != 0 &&
+                ((*screen)[191 * 256] & DisplayEngine::kCapturedBelow) != 0);
+      }
+      // What the main engine showed in this frame, for the second in the next.
+      for (u32 i = 0; i < bank.size(); ++i) f.video.write(0x06200000 + i * 2, 2, bank[i]);
+    }
+  }
+}
+
 // Captures the graphics hardware makes with the 3D scene, whatever they
 // take and wherever they go; the frames are the graphics hardware's.
 

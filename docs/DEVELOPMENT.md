@@ -958,13 +958,16 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   capture through the second engine: the game copies it, a line at a time
   in the horizontal blank, into a small bitmap that the second engine shows
   (direct colours, banks H and I), and the capture's bank is written over by
-  the next capture. With the modern effects (above 1x or in widescreen), a
+  the next capture. A summon (Megaera) does the same for a part of its
+  scene. At every resolution, a
   picture of the second engine that is a kept capture's, pixel for pixel
   where it was made (three quarters of those looked at), shows that capture
   at its resolution, with its sides, though it is no longer in its bank; one
-  more capture is kept for it (four, and five by the graphics hardware). At
-  1x without widescreen, as before (the DS's picture). Before, at 4x the
-  title showed each screen sharp and at 1x in turn.
+  more capture is kept with the modern effects (four, and five by the
+  graphics hardware). Before, at 4x the title showed each screen sharp and
+  at 1x in turn. At 1x without widescreen the copy was shown as it is in
+  video memory until this was done there too: with the lowest bits that tell
+  captures apart (`Display::capture_line`), so that black flickered faintly.
 - *Shapes over the scene as wide as the picture*
   (`GeometryEngine::add_wide_polygon`): a flat polygon without a texture
   (the rays of light at a battle's start) is cut at the wide view, not at
