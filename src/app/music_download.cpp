@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "app/app.h"
@@ -37,9 +38,16 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   if (busy()) return true;
   error_.clear();
   result_.clear();
+  printed_.clear();
+  // Failed, for the launcher to say so and why.
+  const auto failed = [&] {
+    state_ = State::Failed;
+    error_ = error;
+    return false;
+  };
   if (user_data.empty()) {
     error = "there is no user data folder for the music";
-    return false;
+    return failed();
   }
   user_data_ = user_data;
   sha256_ = sha256;
@@ -50,17 +58,19 @@ bool MusicDownload::start(const std::string& url, const std::string& sha256, con
   std::filesystem::remove_all(work_, ec);
   if (!std::filesystem::create_directories(work_, ec)) {
     error = "cannot make " + utf8(work_) + (ec ? ": " + ec.message() : "");
-    return false;
+    return failed();
   }
   child_ = std::make_unique<ChildProcess>();
-  const std::vector<std::string> args = {system_program("curl"), "--location", "--fail", "--silent", "--show-error",
+  const std::vector<std::string> args = {system_program("curl"), "--location",
+                                         // Never on to a link without encryption, nor "[" or "{" as a pattern.
+                                         "--proto-redir", "=https", "--globoff", "--fail", "--silent", "--show-error",
                                          "--retry", "2", "--output", utf8(file_), url};
   log::info("music", "downloading the music pack: " + url);
   if (!child_->start(args, false, error)) {
     error = "the download could not be started (" + args[0] + "): " + error;
     child_.reset();
     clean_up();
-    return false;
+    return failed();
   }
   state_ = State::Downloading;
   return true;
@@ -94,14 +104,15 @@ void MusicDownload::clean_up() {
 
 void MusicDownload::poll() {
   if (child_ == nullptr) return;
-  std::string printed;
   child_->poll([&](std::string_view line) {
     log::info("music", std::string(line));
-    if (printed.empty()) printed = std::string(line);
+    if (printed_.empty()) printed_ = std::string(line);
   });
   if (!child_->ended()) return;
   const int code = child_->exit_code();
   child_.reset();
+  // What it said first: read in this call or in an earlier one.
+  const std::string printed = std::exchange(printed_, {});
   if (state_ == State::Downloading) {
     if (ChildProcess::kExitCodeKnown && code != 0) {
       fail("the download failed (curl exit status " + std::to_string(code) + (printed.empty() ? "" : ": " + printed) +
@@ -115,9 +126,15 @@ void MusicDownload::poll() {
              "file may have been downloaded too often today; try again later");
         return;
       case ui::DownloadKind::Other:
-        fail(received() == 0 ? "the download failed: nothing was received"
+        fail(received() == 0 ? "the download failed: nothing was received" + (printed.empty() ? "" : " (" + printed + ")")
                              : "what was downloaded is not a ZIP archive");
         return;
+    }
+    // Where the exit status is not known (Windows), a lost connection shows
+    // only in this.
+    if (!ui::whole_zip(file_)) {
+      fail("the download ended before the pack did" + (printed.empty() ? "" : " (" + printed + ")") + "; try again");
+      return;
     }
     if (!sha256_.empty()) {
       const auto sha = sha256_of_file(file_);
@@ -176,11 +193,14 @@ void MusicDownload::install() {
     return;
   }
   const std::filesystem::path music = music_folder(user_data_);
-  const std::filesystem::path before = user_data_ / "music.before-pack";
+  std::filesystem::path before = user_data_ / "music.before-pack";
   std::error_code ec;
+  // Beside what was kept before: that can be the player's own music, and the
+  // folder now a pack downloaded since.
+  for (int n = 2; std::filesystem::exists(std::filesystem::symlink_status(before, ec)); ++n)
+    before = user_data_ / ("music.before-pack-" + std::to_string(n));
   bool kept = false;
   if (has_files(music)) {
-    std::filesystem::remove_all(before, ec);
     std::filesystem::rename(music, before, ec);
     if (ec) {
       fail("the music folder there is could not be put aside: " + ec.message());
@@ -200,7 +220,7 @@ void MusicDownload::install() {
   const std::size_t pieces = ui::music_files(music);
   result_ = "The music pack is in place: " + std::to_string(pieces) + (pieces == 1 ? " piece" : " pieces") +
             " of music, from the next start of the game." +
-            (kept ? " The music folder there was before is kept as \"music.before-pack\"." : "");
+            (kept ? " The music folder there was before is kept as \"" + utf8(before.filename()) + "\"." : "");
   log::info("music", result_ + " (" + utf8(music) + ")");
   state_ = State::Done;
   clean_up();

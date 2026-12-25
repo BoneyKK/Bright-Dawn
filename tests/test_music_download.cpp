@@ -1,5 +1,6 @@
 // The music pack's download: what its link becomes, what a download is,
 // and where the music is in an unpacked pack.
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -56,6 +57,35 @@ TEST(music_download_tells_an_archive_from_a_page) {
   CHECK(bd::ui::kind_of_download("<HTML><head>") == DownloadKind::Page);
   CHECK(bd::ui::kind_of_download("OggS") == DownloadKind::Other);
   CHECK(bd::ui::kind_of_download("") == DownloadKind::Other);
+}
+
+// The end record, with where the list of files is and how long, and a comment.
+TEST(music_download_tells_a_whole_archive_from_one_cut_short) {
+  Folder f("bd-test-pack-whole");
+  const auto whole = [&](const std::string& bytes) {
+    std::ofstream(f.path / "pack.zip", std::ios::binary) << bytes;
+    return bd::ui::whole_zip(f.path / "pack.zip");
+  };
+  const std::string files = std::string("PK\x03\x04", 4) + std::string(100000, 'x') + std::string("PK\x01\x02", 4);
+  const auto end = [](std::uint32_t start, std::uint32_t size, const std::string& comment) {
+    std::string record("PK\x05\x06\0\0\0\0\1\0\1\0", 12);
+    for (const std::uint32_t value : {size, start})
+      for (int i = 0; i < 4; ++i) record += static_cast<char>(value >> (8 * i));
+    record += static_cast<char>(comment.size());
+    record += static_cast<char>(comment.size() >> 8);
+    return record + comment;
+  };
+  const std::string archive = files + end(100004, 4, "");
+  CHECK(whole(archive));
+  CHECK(whole(files + end(100004, 4, "a comment, PK\x05\x06 in it")));
+  CHECK(whole(files + end(100004, 4, std::string(65535, 'c'))));
+  CHECK(whole(files + end(0xFFFFFFFF, 0xFFFFFFFF, "")));
+  CHECK(whole(end(0, 0, "")));  // Nothing in it.
+  for (const std::size_t cut : {std::size_t{1}, std::size_t{21}, std::size_t{22}, std::size_t{30}, std::size_t{50000}})
+    CHECK(!whole(archive.substr(0, archive.size() - cut)));
+  CHECK(!whole(files.substr(0, 1000) + end(100004, 4, "")));
+  CHECK(!whole(""));
+  CHECK(!bd::ui::whole_zip(f.path / "missing.zip"));
 }
 
 TEST(music_download_finds_the_music_in_the_pack) {

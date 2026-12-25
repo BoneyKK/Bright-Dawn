@@ -130,8 +130,8 @@ struct Frame {
   std::vector<u32> processor() { return r.draw(frame, video); }
   // The graphics hardware's, at the DS's resolution, as the screen shows
   // it: eight bits a part. The screen is all 3D, or `given`.
-  std::vector<u32> graphics_hardware(int scale = 1, const std::vector<u32>* given = nullptr) {
-    Hardware3D& h = hardware();
+  std::vector<u32> graphics_hardware(int scale = 1, const std::vector<u32>* given = nullptr, Hardware3D* on = nullptr) {
+    Hardware3D& h = on != nullptr ? *on : hardware();
     const std::vector<u32> all_3d(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D);
     const std::vector<u32>& screen = given != nullptr ? *given : all_3d;
     const bd::nds::HardwareScene* scene = &fresh_scene();
@@ -605,6 +605,130 @@ TEST(hardware_draws_a_polygon_as_near_whole_on_steep_ground) {
       if (missing != 0) std::printf("    MSAA %dx, by %c: %d pixels of the ground show\n", samples, by_w ? 'w' : 'z', missing);
       CHECK(missing == 0);
     }
+  h.set_anti_aliasing(1);
+}
+
+// With MSAA a glow on the ground (drawn where it is as near) is given some of
+// the ground's slope, but never so much that it shows through what stands in
+// front: not even at the horizon, where the ground's w grows without end from
+// one pixel to the next and there is no ground past it. Nor is the ground
+// itself, on a device without a floating point depth buffer, where the shader
+// writes every polygon's depth.
+TEST(hardware_msaa_hides_the_ground_behind_a_wall_at_the_horizon) {
+  constexpr int kScale = 4, kRow = kWidth * kScale;
+  hardware();
+  for (const bool float_depth : {true, false}) {
+    Hardware3D h;
+    std::string error;
+    if (!h.open(Gpu::get().renderer, error, float_depth)) SKIP(error.c_str());
+    h.set_anti_aliasing(4);
+    for (const bool with_glow : {false, true})
+      for (int horizon = 80 * 16; horizon < 82 * 16; horizon += 4) {
+        Frame f;
+        f.r.set_fine_positions(true);
+        f.frame.depth_is_w = true;
+        f.control(0);
+        const auto at = [&](int x, int fine_y, u32 colour, int w) {
+          Vertex v = Frame::vertex(x, fine_y / 16, colour, 0x123456, w);
+          v.fine_y = fine_y;
+          return v;
+        };
+        // The ground from the player's feet to the horizon, and the glow on it.
+        for (const bool glow : {false, true}) {
+          if (glow && !with_glow) continue;
+          const u32 colour = glow ? 63 : 63 << 12;
+          f.polygon({at(0, horizon, colour, 0x7FF000), at(0, 192 * 16, colour, 0x1000),
+                     at(256, 192 * 16, colour, 0x1000), at(256, horizon, colour, 0x7FF000)},
+                    kOpaque | number(1) | (glow ? 1u << 14 : 0u));
+        }
+        // A wall far in front of the horizon.
+        f.polygon({at(40, 60 * 16, 63 << 6, 0x2000), at(40, 90 * 16, 63 << 6, 0x2000),
+                   at(200, 90 * 16, 63 << 6, 0x2000), at(200, 60 * 16, 63 << 6, 0x2000)},
+                  kOpaque | number(2));
+        const std::vector<u32> pixels = f.graphics_hardware(kScale, nullptr, &h);
+        int through = 0;
+        for (int y = 62 * kScale; y < 88 * kScale; ++y)
+          for (int x = 42 * kScale; x < 198 * kScale; ++x)
+            through += (pixels[static_cast<std::size_t>(y * kRow + x)] & 0xFFFFFF) != 0x00FF00 ? 1 : 0;
+        if (through != 0)
+          std::printf("    %s depths, horizon at %d / 16: %d pixels of the %s show through the wall\n",
+                      float_depth ? "floating point" : "whole number", horizon, through, with_glow ? "glow" : "ground");
+        CHECK(through == 0);
+      }
+  }
+}
+
+// MSAA puts an opaque polygon's edge over the 2D as far as anything of the
+// 3D covers the pixel: where a translucent polygon, or a clear colour with an
+// alpha of its own, is behind the edge, the DS shows the 3D whole there on
+// either side of it, and nothing of the 2D shows along the edge.
+TEST(hardware_msaa_shows_no_2d_along_an_edge_over_translucent_3d) {
+  constexpr int kScale = 4, kRow = kWidth * kScale;
+  Hardware3D& h = hardware();
+  h.set_anti_aliasing(4);
+  const std::vector<u32> screen(static_cast<std::size_t>(kWidth) * kHeight, bd::nds::DisplayEngine::kMark3D | 63 << 6);
+  for (const bool sheet : {true, false}) {
+    Frame f;
+    f.control(PolygonRenderer::kAlphaBlending);
+    f.io.write(PolygonRenderer::kClearColour, 4, sheet ? 0 : 31u << 10 | 8u << 16);
+    // Red, a slanting edge; behind it all blue, translucent.
+    f.polygon({Frame::vertex(40, 20, 63, 0x100000), Frame::vertex(70, 170, 63, 0x100000),
+               Frame::vertex(200, 150, 63, 0x100000)},
+              kOpaque | number(1));
+    if (sheet)
+      f.polygon({Frame::vertex(0, 0, 63 << 12, 0x400000), Frame::vertex(0, 192, 63 << 12, 0x400000),
+                 Frame::vertex(256, 192, 63 << 12, 0x400000), Frame::vertex(256, 0, 63 << 12, 0x400000)},
+                alpha(8) | number(2));
+    const std::vector<u32> pixels = f.graphics_hardware(kScale, &screen);
+    int green = 0;
+    for (const u32 p : pixels) green += ((p >> 8) & 255) > 8 ? 1 : 0;
+    if (green != 0) {
+      std::printf("    %s: the 2D shows on %d pixels\n", sheet ? "a translucent polygon" : "the clear colour", green);
+      for (std::size_t i = 0; i < pixels.size(); ++i)
+        if (((pixels[i] >> 8) & 255) > 8) {
+          std::printf("      (%d, %d): %06x\n", static_cast<int>(i % kRow), static_cast<int>(i / kRow), pixels[i] & 0xFFFFFF);
+          break;
+        }
+    }
+    CHECK(green == 0);
+  }
+  h.set_anti_aliasing(1);
+}
+
+// With MSAA a pixel at a polygon's edge can have its middle past the edge:
+// its texel is still the polygon's, not the one beside it in the texture (a
+// model's textures hold many parts side by side).
+TEST(hardware_msaa_takes_no_texel_past_a_polygon_s_edge) {
+  constexpr int kScale = 4;
+  Hardware3D& h = hardware();
+  for (const auto filter : {PolygonRenderer::TextureFilter::Nearest, PolygonRenderer::TextureFilter::Bilinear}) {
+    h.set_anti_aliasing(4);
+    Frame f;
+    f.r.set_texture_filter(filter);
+    // Red in its left half, green in its right.
+    f.video.set_control(VideoMemory::kA, VideoMemory::kEnable);
+    for (u32 i = 0; i < 32 * 32; ++i) f.video.write(0x06800000 + i * 2, 2, i % 32 < 16 ? 0x801F : 0x83E0);
+    f.video.set_control(VideoMemory::kA, VideoMemory::kEnable | 3);
+    f.control(PolygonRenderer::kTextures);
+    const auto at = [&](int x, int y, int s, int t, int w) {
+      Vertex v = Frame::vertex(x, y, 0x3FFFF, 0x100000, w);
+      v.s = static_cast<std::int16_t>(s * 16), v.t = static_cast<std::int16_t>(t * 16);
+      return v;
+    };
+    // The red half alone, on a polygon whose sides slant.
+    const Vertex corners[4] = {at(30, 20, 0, 0, 0x1000), at(20, 150, 0, 32, 0x1200), at(70, 160, 16, 32, 0x1400),
+                               at(90, 30, 16, 0, 0x1300)};
+    f.polygon(corners, 4, kOpaque | number(1), 7u << 26 | 2u << 20 | 2u << 23);
+    const std::vector<u32> pixels = f.graphics_hardware(kScale);
+    int green = 0, red = 0;
+    for (const u32 p : pixels) {
+      green += ((p >> 8) & 255) != 0 ? 1 : 0;
+      red += (p & 255) != 0 ? 1 : 0;
+    }
+    if (green != 0) std::printf("    %d pixels have some of the green beside it\n", green);
+    CHECK(red > 50 * 100 * kScale * kScale);
+    CHECK(green == 0);
+  }
   h.set_anti_aliasing(1);
 }
 

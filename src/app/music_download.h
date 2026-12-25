@@ -6,8 +6,9 @@
 // Python's zipfile elsewhere (Python is there for the build), or unzip. All
 // of it happens in "music.download" in the user data folder, which is
 // removed afterwards. A music folder that has files in it already is kept
-// as "music.before-pack" (in place of an older one) before the pack takes
-// its place. The music is used from the next start of the game.
+// as "music.before-pack" (or "music.before-pack-2" and so on, beside older
+// ones) before the pack takes its place. The music is used from the next
+// start of the game.
 #pragma once
 
 #include <cstdint>
@@ -30,7 +31,7 @@ class MusicDownload {
 
   // Starts downloading `url` (a link as ui::download_url() makes it) for
   // the music folder of `user_data`, checking it against `sha256` unless
-  // that is empty.
+  // that is empty. False, with the reason (and Failed), if it cannot.
   bool start(const std::string& url, const std::string& sha256, const std::filesystem::path& user_data,
              std::string& error);
   // Moves it on.
@@ -57,6 +58,7 @@ class MusicDownload {
   std::unique_ptr<ChildProcess> child_;
   State state_ = State::Idle;
   std::string error_, result_;
+  std::string printed_;  // The first line the program running has written.
 };
 
 }  // namespace bd::app

@@ -237,10 +237,12 @@ in it yet. curl downloads it into
 `music.download` in the user data folder; Windows's tar, or elsewhere
 Python's `zipfile` (or `unzip`), unpacks it there. The music is the folder
 nearest the top of the archive with an `.ogg` file or `music.ini` in it. A
-music folder with files in it already is kept as `music.before-pack`. A web
+music folder with files in it already is kept as `music.before-pack` (then
+`music.before-pack-2` and so on: one kept before is never deleted). A web
 page in place of the archive (Google Drive's answer when the file is not
-shared with everyone, or was downloaded too often) is reported as such. The
-link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
+shared with everyone, or was downloaded too often) is reported as such, and
+so is an archive cut short (`ui::whole_zip`: on Windows curl's exit status is
+not known). The link is `kMusicPackLink` in `src/ui/music_download.h`: a Google Drive share
 link (`https://drive.google.com/file/d/<id>/view?usp=sharing`), which is
 turned into the file's direct download. It is empty until the pack is made,
 and the button then says that the pack is not available yet. Set
@@ -426,10 +428,13 @@ colour target. The depths and polygon numbers stay as the first pass draws
 them, one point a pixel, so fog and outlines are as without it; that pass
 leaves out the colour (`scene.frag` with `NO_COLOUR`). The numbers' alpha (1
 where an opaque polygon is drawn) is resolved too, into `coverage_`: how
-much of each pixel opaque polygons cover. Compose puts such a pixel over
-the 2D below it by that much (`covers()` in `compose.frag`), where the DS's
-rule would put a pixel of the 3D in whole, so that a model's edge is smooth
-over a 2D background too. A device without the count asked for gets the
+much of each pixel opaque polygons cover; and their blue (1 where anything
+of the scene is, translucent polygons too): how much of it the scene covers
+at all. Compose puts a pixel that opaque polygons cover in part over the 2D
+below it by as much as the scene covers (`covers()` in `compose.frag`),
+where the DS's rule would put a pixel of the 3D in whole, so that a model's
+edge is smooth over a 2D background too, and the 2D does not show along an
+edge with something translucent behind it. A device without the count asked for gets the
 nearest it has (a software Vulkan device has 4x alone), and the log says
 so. The 2D stays sharp. In battles the 3D reaches the screen through display
 captures, which the graphics hardware makes and keeps at the resolution it
@@ -952,8 +957,10 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   textures have no see-through texel (`whole`) has a shader that never
   leaves a pixel out: with one that may, some devices test the depth only
   at the end. Polygons drawn where they are as near (above) still write
-  their depth, with MSAA less how far it slopes in half a pixel, so that a
-  glow on steep ground is not broken up. The order drawn is the DS's: what
+  their depth, with MSAA nearer by as far as the depth kept (z, or 1 / w)
+  goes in half a pixel, so that a glow on steep ground is not broken up (not
+  by how far w goes, which has no end at the horizon). The order drawn is the
+  DS's: what
   is drawn from far to near is not left out. Measured on made-up scenes of 1
   to 4 sheets over the whole picture, 4x, llvmpipe, sync mode, the median of
   the 3D pass (the lower of two runs, before and after; two runs differ by

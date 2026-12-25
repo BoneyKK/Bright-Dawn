@@ -31,7 +31,8 @@ struct SceneUniforms {
   float options[4];  // The alpha under which nothing is drawn; 1 for highlight; 1 for opaque; 1 for depth by w.
   float edge[4];     // x: how many pixels a DS pixel is wide (a pixel that near a polygon's side is on its edge);
                      // y: how much further a polygon drawn where it is as near may be (its margin, 0 to 1);
-                     // z: 1 where the depth buffer holds 1 / w; w: 1 for MSAA.
+                     // z: 1 where the depth buffer holds 1 / w; w: 1 for such a polygon with MSAA, over depths
+                     // of the graphics hardware's own.
   // The textures read from a kept capture (Scene::Texture::capture), by
   // their index in kCapturedShift's bits less 1: the pixel of the bank
   // that texel (0, 0) is in, and how many texels are the capture's.
@@ -215,14 +216,15 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     // The colour, and the depths and fog marks (the depth where the
     // polygon keeps its depth, the mark times the polygon's: kept where
     // every polygon drawn on the pixel takes fog), and the numbers of
-    // opaque polygons (for outlines above the DS's resolution).
+    // opaque polygons (for outlines above the DS's resolution), with a
+    // mark in blue for any polygon (for MSAA's coverage).
     std::array<SDL_GPUColorTargetDescription, 3> targets{};
     SDL_GPUColorTargetDescription& target = targets[0];
     for (SDL_GPUColorTargetDescription& t : targets) t.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     SDL_GPUColorTargetBlendState& fog = targets[1].blend_state;
     if (kind != Kind::Opaque) {
       targets[2].blend_state.enable_color_write_mask = true;
-      targets[2].blend_state.color_write_mask = 0;
+      targets[2].blend_state.color_write_mask = coloured ? SDL_GPU_COLORCOMPONENT_B : 0;
     }
     if (!coloured) {
       fog.enable_color_write_mask = true;
@@ -268,6 +270,9 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;  // The geometry engine has culled.
     info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    // The device is made without depth clamping (SDL's renderer leaves it
+    // off), and every depth is within the picture's.
+    info.rasterizer_state.enable_depth_clip = true;
     info.depth_stencil_state.enable_depth_test = kind != Kind::ShadowClear && kind != Kind::ShadowGuard;
     info.depth_stencil_state.enable_depth_write = kind == Kind::Opaque || kind == Kind::Translucent;
     info.depth_stencil_state.compare_op =
@@ -326,7 +331,7 @@ bool Hardware3D::make_scene_pipelines(SDL_GPUSampleCount samples, SDL_GPUGraphic
   return made;
 }
 
-bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
+bool Hardware3D::open(SDL_Renderer* renderer, std::string& error, bool float_depth) {
   SDL_GPUDevice* device = SDL_GetGPURendererDevice(renderer);
   if (device == nullptr) {
     error = "the window is not drawn through SDL's GPU API";
@@ -383,6 +388,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
   for (SDL_GPUTextureFormat f : {SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
                                  SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM,
                                  SDL_GPU_TEXTUREFORMAT_D16_UNORM}) {
+    if (!float_depth && (f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT || f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT)) continue;
     if (SDL_GPUTextureSupportsFormat(device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
       depth_format_ = f;
       stencil_ = f == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT || f == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
@@ -407,6 +413,7 @@ bool Hardware3D::open(SDL_Renderer* renderer, std::string& error) {
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.rasterizer_state.enable_depth_clip = true;
     info.target_info.color_target_descriptions = &target;
     info.target_info.num_color_targets = 1;
     compose_pipeline_ = SDL_CreateGPUGraphicsPipeline(device, &info);
@@ -1708,10 +1715,11 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     colours[1].clear_color = {static_cast<float>(clear_depth >> 16) / 255.0f,
                               static_cast<float>((clear_depth >> 8) & 255) / 255.0f,
                               static_cast<float>(clear_depth & 255) / 255.0f, scene.clear_fog ? 1.0f : 0.0f};
-    // The clear plane's polygon number; no opaque polygon there yet.
+    // The clear plane's polygon number; no opaque polygon there yet; in
+    // blue, whether it is part of the picture itself.
     colours[2] = colour;
     colours[2].texture = numbers_;
-    colours[2].clear_color = {static_cast<float>(scene.clear_number & 63) / 63.0f, 0.0f, 0.0f, 0.0f};
+    colours[2].clear_color = {static_cast<float>(scene.clear_number & 63) / 63.0f, 0.0f, a > 0.0f ? 1.0f : 0.0f, 0.0f};
     SDL_GPUDepthStencilTargetInfo depth{};
     depth.texture = depth_;
     // Depths by w as 1 / w (keeps_inverse_w), of 24 bits.
@@ -1746,7 +1754,6 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
       uniforms.options[3] = scene.depth_is_w ? 1.0f : 0.0f;
       uniforms.edge[0] = static_cast<float>(scale_);
       uniforms.edge[2] = inverse_w ? 1.0f : 0.0f;
-      uniforms.edge[3] = msaa ? 1.0f : 0.0f;
       // x times this: the DS's screen in the middle of a wide picture. The
       // triangle over all of it for a shadow mask stays as it is.
       const float across[4] = {static_cast<float>(kScreenWidth * scale_) / static_cast<float>(width_),
@@ -1762,6 +1769,9 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
         // (a glow on the ground) is lost where their depths differ a little,
         // as in a scene drawn between two of the game's.
         uniforms.edge[1] = run.depth_equal ? (scene.depth_is_w ? 255.0f : 512.0f) / 16777216.0f : 0.0f;
+        // Where the shader writes every polygon's depth (by w, without a
+        // floating point depth buffer), all have one depth a pixel.
+        uniforms.edge[3] = msaa && run.depth_equal && (inverse_w || !scene.depth_is_w) ? 1.0f : 0.0f;
         SDL_BindGPUGraphicsPipeline(pass, pipelines[(scene.depth_is_w ? kScenePipelines / 2 : 0) +
                                                     (run.whole && !run.depth_equal
                                                          ? kWholePipeline
@@ -1783,7 +1793,8 @@ bool Hardware3D::run(const nds::HardwareScene* given, const Picture& picture, SD
     draw_runs(pass, msaa ? marks_pipelines_ : scene_pipelines_, false);
     SDL_EndGPURenderPass(pass);
     // The numbers' alpha (1 where an opaque polygon is drawn, 0 cleared) is
-    // resolved into coverage_: how much of each pixel they cover.
+    // resolved into coverage_: how much of each pixel they cover; and their
+    // blue: how much of it anything of the scene covers.
     covered_now_ = false;
     if (msaa) {
       std::array<SDL_GPUColorTargetInfo, 3> many = colours;

@@ -41,6 +41,11 @@ enum class DownloadKind {
 };
 DownloadKind kind_of_download(std::string_view first_bytes);
 
+// Whether a ZIP archive is there to its end, where it says what is in it. One
+// cut short (the connection lost, the disk full) starts like a whole one, and
+// Windows's tar unpacks what there is of it.
+bool whole_zip(const std::filesystem::path& file);
+
 // Where the music is in an unpacked pack: the folder nearest the top (the
 // top itself, or a folder at most three down) with an .ogg file or a
 // music.ini in it. Folders whose name starts with "." or "__" (as "__MACOSX")

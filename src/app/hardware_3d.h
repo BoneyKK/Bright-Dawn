@@ -96,8 +96,10 @@ class Hardware3D {
   ~Hardware3D();
 
   // Makes what it needs on the renderer's GPU device. False, with the
-  // reason, where the renderer has none or it cannot be used.
-  bool open(SDL_Renderer* renderer, std::string& error);
+  // reason, where the renderer has none or it cannot be used. For tests,
+  // without `float_depth`: as on a device that has no floating point depth
+  // buffer.
+  bool open(SDL_Renderer* renderer, std::string& error, bool float_depth = true);
   bool is_open() const { return device_ != nullptr; }
 
   // Widescreen (see above), at `aspect` (nds::kNotWide: off). Changing it
@@ -473,9 +475,10 @@ class Hardware3D {
   SDL_GPUTexture* msaa_fog_ = nullptr;      // buffer with msaa_samples_ points a pixel; only the
   SDL_GPUTexture* msaa_numbers_ = nullptr;  // colour is kept (resolved into scene_target_).
   SDL_GPUTexture* msaa_depth_ = nullptr;
-  // MSAA: how much of each pixel opaque polygons cover (alpha), from
-  // msaa_numbers_. Compose puts a pixel they cover in part over what is
-  // below it by that much, where the DS rule would put it in whole.
+  // MSAA: how much of each pixel opaque polygons cover (alpha), and how much
+  // the scene covers at all (blue), from msaa_numbers_. Compose puts a pixel
+  // the opaque ones cover in part over what is below it by as much as the
+  // scene covers, where the DS rule would put it in whole.
   SDL_GPUTexture* coverage_ = nullptr;
   bool covered_now_ = false;  // coverage_ is the scene in scene_target_'s.
   SDL_GPUSampler* nearest_ = nullptr;

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <deque>
+#include <fstream>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -67,6 +69,34 @@ DownloadKind kind_of_download(std::string_view first_bytes) {
   const std::string start = lower(first_bytes.substr(at, 64));
   if (starts_with(start, "<!doctype html") || starts_with(start, "<html")) return DownloadKind::Page;
   return DownloadKind::Other;
+}
+
+bool whole_zip(const std::filesystem::path& file) {
+  // The end record: 22 bytes, then a comment of at most 65535.
+  constexpr std::uint64_t kRecord = 22, kLargestComment = 0xFFFF;
+  std::ifstream in(file, std::ios::binary | std::ios::ate);
+  if (!in) return false;
+  const auto size = static_cast<std::uint64_t>(in.tellg());
+  if (size < kRecord) return false;
+  const std::uint64_t from = size - std::min(size, kRecord + kLargestComment);
+  std::string end(static_cast<std::size_t>(size - from), '\0');
+  in.seekg(static_cast<std::streamoff>(from));
+  if (!in.read(end.data(), static_cast<std::streamsize>(end.size()))) return false;
+  const auto number = [&](std::size_t at, int bytes) {
+    std::uint64_t value = 0;
+    for (int i = 0; i < bytes; ++i)
+      value |= std::uint64_t{static_cast<unsigned char>(end[at + static_cast<std::size_t>(i)])} << (8 * i);
+    return value;
+  };
+  for (std::size_t at = end.size() - kRecord + 1; at-- > 0;) {
+    if (!starts_with(std::string_view(end).substr(at), std::string_view("PK\x05\x06", 4))) continue;
+    if (at + kRecord + number(at + 20, 2) != end.size()) continue;
+    // The list of its files ends where the record starts (in a large archive,
+    // ZIP64, another record says where it is).
+    const std::uint64_t list = number(at + 12, 4), start = number(at + 16, 4);
+    if (list == 0xFFFFFFFF || start == 0xFFFFFFFF || start + list <= from + at) return true;
+  }
+  return false;
 }
 
 std::optional<std::filesystem::path> pack_root(const std::filesystem::path& unpacked) {

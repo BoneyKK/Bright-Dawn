@@ -72,7 +72,8 @@ layout(set = 2, binding = 5) uniform sampler2D u_put;
 layout(set = 2, binding = 6) uniform sampler2D u_sides;
 const int kSide = 44;
 // MSAA (u_outline.y): how much of each of the scene's pixels opaque
-// polygons cover (alpha).
+// polygons cover (alpha), and how much of it the scene covers at all
+// (blue: translucent ones and a clear colour with an alpha too).
 layout(set = 2, binding = 7) uniform sampler2D u_coverage;
 // finish.comp's pixels: six bits each of red, green, blue and alpha, plus
 // 1 << 24 where they are to be taken.
@@ -196,11 +197,12 @@ bool scrolled(inout vec2 inside, float y) {
 // How much of the scene's pixel `scene` at `inside` is put over what is
 // below it where the DS puts a pixel of the 3D in whole: with MSAA, as far
 // as it is covered at an opaque polygon's edge (in part by opaque polygons),
-// so that the edge is smooth over the 2D too; else all of it.
+// so that the edge is smooth over the 2D too; else all of it. What is
+// translucent beside the edge is put in whole there, so it counts as covered.
 float covers(vec2 inside, vec4 scene) {
   if (u_outline.y == 0u) return 1.0;
-  const float k = texture(u_coverage, inside).a;
-  return k > 0.5 / 255.0 && k < 254.5 / 255.0 ? min(scene.a, 1.0) : 1.0;
+  const vec4 covered = texture(u_coverage, inside);
+  return covered.a > 0.5 / 255.0 && covered.a < 254.5 / 255.0 ? min(max(scene.a, covered.b), 1.0) : 1.0;
 }
 
 // The scene's pixel at `inside`: finish.comp's where it is to be taken.
