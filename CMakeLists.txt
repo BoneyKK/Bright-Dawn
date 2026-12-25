@@ -312,6 +312,7 @@ add_library(bd_game_files STATIC
   src/assets/shared_palette.cpp
   src/assets/sound_files.cpp
   src/assets/texture_names.cpp
+  src/assets/fine_picture.cpp
   src/assets/texture_paint.cpp
   src/assets/texture_set.cpp)
 target_link_libraries(bd_game_files PUBLIC bd_assets bd_nds bd_gfx)

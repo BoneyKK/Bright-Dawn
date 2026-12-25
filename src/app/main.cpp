@@ -539,6 +539,7 @@ Played play(App& a, const std::filesystem::path& source, bool can_go_back) {
   for (;;) {
     nds::Console console(loaded.value(), translation);
     if (rom) console.insert_cartridge(rom.value().bytes(), replacements.patches());
+    console.polygon_renderer().set_fine_textures(replacements.fine_textures());
     nds::UserSettings user = console.user_settings();
     user.language = ui::game_language(a.settings);
     console.set_user_settings(user);

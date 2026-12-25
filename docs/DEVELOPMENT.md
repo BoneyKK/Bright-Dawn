@@ -883,6 +883,37 @@ picture is the DS's, pixel for pixel (`bd_gpu_tests` compares them).
   mode 2 or a bitmap), which is put in at the capture's resolution already.
   `bd_gpu_tests` checks a quad textured with a capture at 4x, at 2x in
   16:9 and 16:10, mirrored and past the capture's lines.
+- *Finer textures of mods* (`nds/fine_textures.h`,
+  `HardwareScene::Texture::fine`, `Hardware3D::place_fine`, `scene.frag`'s
+  `finer_texel`; for players: [MODS.md](MODS.md#pictures-finer-than-the-games)):
+  a mod's picture 2 to 8 times as fine as a texture, drawn in its place above
+  1x. The game has a texture of its own size, made from it, wherever it puts
+  it, so the picture is known by what the texture decodes as.
+  `mods::Replacements` works that out from the files it made, with the palette
+  the game will use (for most characters a shared one), and
+  `PolygonRenderer` looks each texture up when it decodes it: once for new
+  contents, not each scene. The lookup is a hash and then a comparison of all
+  texels, so a changed palette or texel gives the ordinary texture, never
+  another's picture. Without finer textures the cost is one test of a pointer
+  for a texture decoded, and in the shader one of a number that is 0. The
+  scenes made between the game's (Frame rate) have them by
+  `PolygonRenderer::Registers`.
+  The pictures have an atlas of their own (4096 by 4096, 64 MiB, made when the
+  first is drawn); a texture's own texels are in the ordinary one too. When it
+  is full it starts again with the scene's, at once if half of it was others',
+  else at most every 60 scenes; what does not fit is drawn from the ordinary
+  texture. A vertex has the picture's place and how many times as fine it is
+  in bits that were not used (`HardwareScene::kFinerShift`). The shader wraps
+  the texel as before and takes the part of it the point is in; smoothing and
+  seams (below) go by the picture's own pixels. A pixel of the scene that
+  covers more than one of them has the average of up to 4 by 4 points; one that
+  covers a texel or more is drawn from the ordinary texture, which is that
+  average already. At a polygon without perspective, whose texels are the DS's
+  for each of its pixels, the picture is spread over that pixel. At 1x, by the
+  processor and for a texture that is a kept capture they are not used.
+  `bd_gpu_tests` checks each pixel at 2x, 3x, 4x and 8x, with each wrapping and
+  filter, smaller, past a seam, with more than fit, and that nothing changes
+  with another palette or texel or at 1x.
 - *The capture's mark alone in red's lowest bit*
   (`DisplayEngine::for_hardware`, `engine2d.frag`): a 2D picture handed to
   the graphics hardware with the marks carries, in red's lowest bit, whether
@@ -1739,7 +1770,7 @@ src/runtime    Runs translated code, with the interpreter behind it
 src/nds        The console around the processor: memory, registers, interrupts, timing, BIOS calls
 src/assets     The game's own formats decoded: the menus' font and screen-sized pictures; 3D
                textures, models, animations and samples, and their export (bdtool export);
-               painted textures put back
+               painted textures put back, also finer than the game's
 src/gfx        Where the screens go in a window; their pixels for the window system
 src/audio      The replacement music: which files, and their loops
 src/input      Bindings of keys and controller buttons, scripted input
