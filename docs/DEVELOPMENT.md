@@ -1309,8 +1309,25 @@ of a pixel with MSAA) and `screens_reused`.
   pixels), less than was sent to the GPU for it before.
   `tests/test_hardware_3d.cpp` changes each of these alone and compares
   the picture with one drawn anew, and checks that no pass runs with
-  nothing changed. How often a screen stands still in the game has not been
-  measured: `screens_reused` says it.
+  nothing changed. In the game (the European release, a new game, 4x, 61 to
+  101 frames of each scene; compose passes, of those without the reuse):
+
+  | Scene | Left out | All passes |
+  | --- | --- | --- |
+  | The makers' logos | 87 of 162 | 492 to 318 |
+  | The title | 74 of 202 | 277 to 179 |
+  | The menu before the name entry | 90 of 122 | 275 to 95 |
+  | The name entry | 285 of 384 | 865 to 295 |
+  | The story's first page | 120 of 162 | 242 to 122 |
+  | The story's end, and the title again | 90 of 182 | 231 to 141 |
+  | The first field scenes (2D on the top screen moves) | 65 of 264 | 796 to 666 |
+  | There, with a tip over the field | 69 of 142 | 415 to 277 |
+  | There, with talk | 30 of 122 | 368 to 308 |
+  | All | 910 of 1742 | 3961 to 2401 |
+
+  The window's pictures (every third frame) were the same with the reuse,
+  without it, and by the version before it. Of the rest of the game nothing
+  was measured (battles, menus on the field).
 
 - **A screen with only 2D on it is made at the DS's size.** With no scene,
   no kept capture and nothing at a wide picture's sides, compose has only
