@@ -6,6 +6,8 @@
 #include <iterator>
 #include <system_error>
 
+#include "core/utf8_path.h"
+
 namespace bd::audio {
 namespace {
 
@@ -127,10 +129,10 @@ MusicPack MusicPack::from(const std::filesystem::path& folder, std::string_view 
   // The files, by their names in capitals.
   std::map<std::string, std::filesystem::path> by_name;
   for (const auto& f : files) {
-    by_name[upper(f.filename().string())] = f;
-    if (upper(f.extension().string()) != ".OGG") continue;
+    by_name[upper(utf8(f.filename()))] = f;
+    if (upper(utf8(f.extension())) != ".OGG") continue;
     PackTrack t;
-    t.sequence = sequence_key(f.stem().string());
+    t.sequence = sequence_key(utf8(f.stem()));
     t.file = f;
     pack.tracks_[t.sequence] = t;
   }
@@ -220,7 +222,7 @@ MusicPack MusicPack::scan(const std::filesystem::path& folder, std::vector<std::
     if (entry.is_regular_file(ec)) files.push_back(entry.path());
   std::string manifest;
   for (const auto& f : files) {
-    if (upper(f.filename().string()) != upper(kManifest)) continue;
+    if (upper(utf8(f.filename())) != upper(kManifest)) continue;
     std::ifstream in(f, std::ios::binary);
     manifest.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     if (manifest.size() > 1 << 20) {

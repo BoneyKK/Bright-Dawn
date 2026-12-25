@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdio>
 
+#include "core/utf8_path.h"
+
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
@@ -22,11 +24,11 @@ std::FILE* open_for_reading(const std::filesystem::path& path) {
 
 Result<std::unique_ptr<VorbisFile>> VorbisFile::open(const std::filesystem::path& path) {
   std::FILE* file = open_for_reading(path);
-  if (file == nullptr) return Error{ErrorCode::Io, "cannot open " + path.string()};
+  if (file == nullptr) return Error{ErrorCode::Io, "cannot open " + utf8(path)};
   int error = 0;
   // The library closes the file when it is done with it, or when it fails.
   stb_vorbis* v = stb_vorbis_open_file(file, 1, &error, nullptr);
-  if (v == nullptr) return Error{ErrorCode::Corrupt, path.string() + " is not an Ogg Vorbis file (error " + std::to_string(error) + ")"};
+  if (v == nullptr) return Error{ErrorCode::Corrupt, utf8(path) + " is not an Ogg Vorbis file (error " + std::to_string(error) + ")"};
   std::unique_ptr<VorbisFile> f(new VorbisFile());
   f->vorbis_ = v;
   const stb_vorbis_info info = stb_vorbis_get_info(v);
@@ -35,7 +37,7 @@ Result<std::unique_ptr<VorbisFile>> VorbisFile::open(const std::filesystem::path
   const stb_vorbis_int64 length = stb_vorbis_stream_length_in_samples64(v);
   f->length_ = length > 0 ? static_cast<std::uint64_t>(length) : 0;
   if (f->rate_ <= 0 || f->rate_ > 384000 || f->channels_ <= 0 || f->length_ == 0)
-    return Error{ErrorCode::Unsupported, path.string() + ": no sound in it, or a sample rate that cannot be played"};
+    return Error{ErrorCode::Unsupported, utf8(path) + ": no sound in it, or a sample rate that cannot be played"};
   const stb_vorbis_comment comments = stb_vorbis_get_comment(v);
   for (int i = 0; i < comments.comment_list_length; ++i) {
     const std::string entry = comments.comment_list[i] != nullptr ? comments.comment_list[i] : "";

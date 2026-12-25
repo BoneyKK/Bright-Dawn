@@ -7,6 +7,8 @@
 #include <sstream>
 #include <string>
 
+#include "core/utf8_path.h"
+
 namespace bd::nds {
 namespace {
 
@@ -16,14 +18,14 @@ constexpr std::size_t kHeaderCopySize = 0x170;
 Result<std::vector<std::uint8_t>> read_file(const std::filesystem::path& path) {
   std::error_code ec;
   const std::uintmax_t size = std::filesystem::file_size(path, ec);
-  if (ec) return Error{ErrorCode::Io, "cannot open " + path.string()};
+  if (ec) return Error{ErrorCode::Io, "cannot open " + utf8(path)};
   // Program files are a few megabytes at most; anything larger is a mistake.
-  if (size > (std::uintmax_t{64} << 20)) return Error{ErrorCode::Corrupt, path.string() + " is too large to be program code"};
+  if (size > (std::uintmax_t{64} << 20)) return Error{ErrorCode::Corrupt, utf8(path) + " is too large to be program code"};
   std::ifstream in(path, std::ios::binary);
-  if (!in) return Error{ErrorCode::Io, "cannot open " + path.string()};
+  if (!in) return Error{ErrorCode::Io, "cannot open " + utf8(path)};
   std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
   if (size > 0 && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-    return Error{ErrorCode::Io, "cannot read " + path.string()};
+    return Error{ErrorCode::Io, "cannot read " + utf8(path)};
   return bytes;
 }
 
@@ -102,7 +104,7 @@ Result<Program> program_from_rom(const rom::Rom& rom) {
 Result<Program> program_from_directory(const std::filesystem::path& directory) {
   const std::filesystem::path manifest_path = directory / "manifest.txt";
   std::ifstream in(manifest_path);
-  if (!in) return Error{ErrorCode::Io, "cannot open " + manifest_path.string()};
+  if (!in) return Error{ErrorCode::Io, "cannot open " + utf8(manifest_path)};
 
   Program program;
   bool have_arm9 = false;
@@ -146,7 +148,7 @@ Result<Program> program_from_directory(const std::filesystem::path& directory) {
       auto bytes = read_file(path.value());
       if (!bytes) return bytes.error();
       if (bytes.value().size() != size) {
-        return Error{ErrorCode::Corrupt, path.value().string() + " is " + std::to_string(bytes.value().size()) +
+        return Error{ErrorCode::Corrupt, utf8(path.value()) + " is " + std::to_string(bytes.value().size()) +
                                              " bytes, but the manifest says " + std::to_string(size)};
       }
       code.id = static_cast<int>(id);
@@ -155,8 +157,8 @@ Result<Program> program_from_directory(const std::filesystem::path& directory) {
     }
     // Other kinds (the ARM7 program, anything added later) are not needed here.
   }
-  if (in.bad()) return Error{ErrorCode::Io, "cannot read " + manifest_path.string()};
-  if (!have_arm9) return Error{ErrorCode::Corrupt, manifest_path.string() + " has no 'arm9' line"};
+  if (in.bad()) return Error{ErrorCode::Io, "cannot read " + utf8(manifest_path)};
+  if (!have_arm9) return Error{ErrorCode::Corrupt, utf8(manifest_path) + " has no 'arm9' line"};
   return program;
 }
 

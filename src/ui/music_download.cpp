@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/checksum.h"
+#include "core/utf8_path.h"
 
 namespace bd::ui {
 namespace {
@@ -40,7 +41,7 @@ std::string id_after(std::string_view link, std::string_view marker) {
 }
 
 bool is_music(const std::filesystem::path& file) {
-  const std::string name = lower(file.filename().string());
+  const std::string name = lower(utf8(file.filename()));
   return name == "music.ini" || (name.size() > 4 && name.ends_with(".ogg"));
 }
 
@@ -235,7 +236,7 @@ std::optional<std::filesystem::path> pack_root(const std::filesystem::path& unpa
       const std::filesystem::path& p = it->path();
       if (it->is_symlink(ec)) continue;
       if (it->is_directory(ec)) {
-        const std::string name = p.filename().string();
+        const std::string name = utf8(p.filename());
         if (!starts_with(name, ".") && !starts_with(name, "__")) inside.push_back(p);
       } else if (it->is_regular_file(ec) && is_music(p)) {
         music = true;
@@ -253,7 +254,7 @@ std::size_t music_files(const std::filesystem::path& folder) {
   std::error_code ec;
   std::size_t count = 0;
   for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-    const std::string name = lower(it->path().filename().string());
+    const std::string name = lower(utf8(it->path().filename()));
     if (it->is_regular_file(ec) && name.size() > 4 && name.ends_with(".ogg")) ++count;
   }
   return count;

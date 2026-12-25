@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "core/checksum.h"
+#include "core/utf8_path.h"
 #include "rom/compression.h"
 
 namespace bd::rom {
@@ -32,20 +33,20 @@ Result<Rom> Rom::open(const std::filesystem::path& path) {
   std::error_code ec;
   const auto status = std::filesystem::status(path, ec);
   if (ec || !std::filesystem::exists(status))
-    return Error{ErrorCode::Io, "ROM file does not exist: " + path.string()};
+    return Error{ErrorCode::Io, "ROM file does not exist: " + utf8(path)};
   if (!std::filesystem::is_regular_file(status))
-    return Error{ErrorCode::Io, "not a regular file: " + path.string()};
+    return Error{ErrorCode::Io, "not a regular file: " + utf8(path)};
   const std::uintmax_t size = std::filesystem::file_size(path, ec);
-  if (ec) return Error{ErrorCode::Io, "cannot determine the size of " + path.string()};
+  if (ec) return Error{ErrorCode::Io, "cannot determine the size of " + utf8(path)};
   if (size > kMaxRomSize)
     return Error{ErrorCode::NotNds, "file is larger than any Nintendo DS cartridge"};
 
   std::ifstream in(path, std::ios::binary);
-  if (!in) return Error{ErrorCode::Io, "cannot open " + path.string() + " for reading"};
+  if (!in) return Error{ErrorCode::Io, "cannot open " + utf8(path) + " for reading"};
   std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
   if (size > 0 && !in.read(reinterpret_cast<char*>(bytes.data()),
                            static_cast<std::streamsize>(bytes.size()))) {
-    return Error{ErrorCode::Io, "failed while reading " + path.string()};
+    return Error{ErrorCode::Io, "failed while reading " + utf8(path)};
   }
   return from_bytes(std::move(bytes));
 }

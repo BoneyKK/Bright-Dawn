@@ -8,6 +8,8 @@
 #include <vorbis/codec.h>
 #include <vorbis/vorbisenc.h>
 
+#include "core/utf8_path.h"
+
 namespace bd::audio {
 
 namespace {
@@ -48,7 +50,7 @@ bool write_page(std::ofstream& out, const ogg_page& page) {
 
 Status write_ogg(const std::filesystem::path& file, const std::int16_t* samples, std::size_t frames, int channels,
                  int rate, const std::vector<OggTag>& tags, float quality) {
-  const std::string name = file.filename().string();
+  const std::string name = utf8(file.filename());
   if (frames == 0 || samples == nullptr) return Error{ErrorCode::InvalidArgument, name + ": no sound to write"};
   if (channels != 1 && channels != 2) return Error{ErrorCode::InvalidArgument, name + ": only 1 or 2 channels"};
   Encoder e;
@@ -70,7 +72,7 @@ Status write_ogg(const std::filesystem::path& file, const std::int16_t* samples,
   std::filesystem::path part = file;
   part += ".part";
   std::ofstream out(part, std::ios::binary | std::ios::trunc);
-  if (!out) return Error{ErrorCode::Io, "cannot write " + part.string()};
+  if (!out) return Error{ErrorCode::Io, "cannot write " + utf8(part)};
 
   ogg_packet header, comments, codebooks;
   vorbis_analysis_headerout(&e.dsp, &e.comment, &header, &comments, &codebooks);
@@ -114,12 +116,12 @@ Status write_ogg(const std::filesystem::path& file, const std::int16_t* samples,
   std::error_code ec;
   if (!good || !out) {
     std::filesystem::remove(part, ec);
-    return Error{ErrorCode::Io, "cannot write " + part.string()};
+    return Error{ErrorCode::Io, "cannot write " + utf8(part)};
   }
   std::filesystem::rename(part, file, ec);
   if (ec) {
     std::filesystem::remove(part, ec);
-    return Error{ErrorCode::Io, "cannot rename " + part.string() + ": " + ec.message()};
+    return Error{ErrorCode::Io, "cannot rename " + utf8(part) + ": " + ec.message()};
   }
   return {};
 }

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/utf8_path.h"
+
 namespace bd::app {
 
 struct FoundTool {
@@ -47,7 +49,7 @@ std::optional<Download> python_download();
 std::filesystem::path game_library_path(const std::filesystem::path& user_data);
 
 // A path as UTF-8 text, for showing and for passing to programs.
-std::string utf8(const std::filesystem::path& path);
+using bd::utf8;
 std::filesystem::path from_utf8(const std::string& text);
 
 }  // namespace bd::app

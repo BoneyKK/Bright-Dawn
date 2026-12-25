@@ -4,7 +4,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
+#include "audio/music_pack.h"
+#include "audio/vorbis_file.h"
+#include "core/utf8_path.h"
+#include "rom/rom.h"
 #include "test.h"
 #include "ui/music_download.h"
 
@@ -117,4 +122,28 @@ TEST(music_download_finds_the_music_in_the_pack) {
     CHECK(!bd::ui::pack_root(g.path).has_value());
     CHECK(bd::ui::music_files(g.path / "missing") == 0);
   }
+}
+
+// Names of any language, as a player's own files have: on Windows most are
+// not in the system's code page, and none may end the program. ("Music" in
+// Russian and in Japanese.)
+TEST(music_folder_takes_names_of_any_language) {
+  Folder f("bd-test-pack-names");
+  const std::filesystem::path russian(u8"\u043c\u0443\u0437\u044b\u043a\u0430.OGG"), japanese(u8"\u97f3\u697d");
+  touch(f.path / russian);
+  touch(f.path / japanese / "SEQ_MAP1.ogg");
+  CHECK(bd::ui::music_files(f.path) == 1);
+  CHECK(bd::ui::pack_root(f.path) == f.path);
+  std::filesystem::remove(f.path / russian);
+  CHECK(bd::ui::pack_root(f.path) == f.path / japanese);
+  touch(f.path / japanese / russian);
+  std::vector<std::string> problems;
+  const bd::audio::MusicPack pack = bd::audio::MusicPack::scan(f.path / japanese, problems);
+  CHECK(pack.size() == 2 && problems.empty());
+  CHECK(pack.find("SEQ_MAP1") != nullptr);
+  // And what is said of a file that is not there.
+  const std::filesystem::path missing = f.path / japanese / u8"\u0438\u0433\u0440\u0430.nds";
+  const auto rom = bd::rom::Rom::open(missing);
+  CHECK(!rom.ok() && rom.error().message == "ROM file does not exist: " + bd::utf8(missing));
+  CHECK(!bd::audio::VorbisFile::open(missing).ok());
 }
